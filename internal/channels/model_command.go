@@ -42,23 +42,24 @@ func (s *Service) runModelCommand(ctx context.Context, connectionID string, in I
 	}
 	// owner is the conversation the Session is bound to.
 	sessionID, owner, scope := "", "", "new topics in this group"
-	switch {
-	case group.SessionStrategy == SessionStrategyShared:
+	if group.SessionStrategy == SessionStrategyShared {
 		sessionID, owner, scope = group.SessionID, group.ID, "this group's shared session"
 		if sessionID == "" {
 			scope = "this group's shared session, created on the next mention"
 		}
-	case !in.StartsConversation:
+	}
+	if !in.StartsConversation {
 		s.configMu.RLock()
-		topic, err := s.store.GetConversationByScope(ctx, connectionID, in.ChatID, in.RootID)
+		topic, err := s.store.GetMessageTopic(ctx, group, in)
 		s.configMu.RUnlock()
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return s.commandFailure(connectionID, "read this topic", err)
 		}
-		if topic.SessionID == "" {
+		if err == nil {
+			sessionID, owner, scope = topic.SessionID, topic.ID, "this topic's session"
+		} else if group.SessionStrategy != SessionStrategyShared {
 			return "This topic has no session yet. Mention me with a request first, or send /model as a new message to change the model for new topics."
 		}
-		sessionID, owner, scope = topic.SessionID, topic.ID, "this topic's session"
 	}
 
 	if len(choice) == 0 {
@@ -124,6 +125,7 @@ func (s *Service) runModelCommand(ctx context.Context, connectionID string, in I
 			return ConversationInput{}, errBindingChanged
 		}
 		input := conversationInputFrom(latest)
+		input.RuntimeMode = OverrideReplace
 		input.Agent, input.ProfileName, input.Model, input.ReasoningEffort = &runtime.Agent, &runtime.ProfileName, &runtime.Model, &runtime.ReasoningEffort
 		return input, nil
 	}, binder.ValidateChannelBinding, current)

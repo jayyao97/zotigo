@@ -20,7 +20,7 @@ func isBindTargetID(value string) bool {
 	return strings.HasPrefix(value, sessionIDPrefix) || strings.HasPrefix(value, workspaceIDPrefix)
 }
 
-func normalizeBindAliases(aliases []BindAlias) ([]BindAlias, error) {
+func normalizeBindAliases(aliases, previous []BindAlias) ([]BindAlias, error) {
 	out := make([]BindAlias, 0, len(aliases))
 	seen := map[string]bool{}
 	for _, alias := range aliases {
@@ -44,7 +44,23 @@ func normalizeBindAliases(aliases []BindAlias) ([]BindAlias, error) {
 			return nil, errors.New("bind alias names must be unique")
 		}
 		seen[key] = true
-		out = append(out, BindAlias{Name: name, Target: target})
+		// Clients predating alias runtimes send only name and target on every save.
+		if alias.Runtime == nil {
+			for _, old := range previous {
+				if strings.EqualFold(name, old.Name) && target == old.Target {
+					alias.Runtime = old.Runtime
+					break
+				}
+			}
+		}
+		runtime, err := normalizeRuntimeDefault(alias.Runtime)
+		if err != nil {
+			return nil, fmt.Errorf("bind alias %q: %w", name, err)
+		}
+		if runtime != nil && strings.HasPrefix(target, sessionIDPrefix) {
+			return nil, fmt.Errorf("bind alias %q: a session target uses its existing runtime", name)
+		}
+		out = append(out, BindAlias{Name: name, Target: target, Runtime: runtime})
 	}
 	return out, nil
 }
@@ -96,9 +112,11 @@ const (
 	commandBind   = "/bind"
 	commandUnbind = "/unbind"
 	commandModel  = "/model"
+	commandMode   = "/mode"
+	commandNew    = "/new"
 )
 
-// parseGroupCommand recognizes /bind, /unbind and /model. They only apply to a group
+// Group management commands only apply to a group
 // message that mentions the bot and comes from an application owner; anything
 // else is an ordinary message.
 func parseGroupCommand(connection Connection, in InboundMessage) (command, argument string, ok bool) {
@@ -111,11 +129,8 @@ func parseGroupCommand(connection Connection, in InboundMessage) (command, argum
 	}
 	command = strings.ToLower(fields[0])
 	switch {
-	case command == commandBind && len(fields) <= 2:
-		if len(fields) == 2 {
-			argument = fields[1]
-		}
-		return command, argument, true
+	case command == commandBind || command == commandMode || command == commandNew:
+		return command, strings.Join(fields[1:], " "), true
 	case command == commandUnbind && len(fields) == 1:
 		return command, "", true
 	case command == commandModel && len(fields) <= 3:
@@ -261,6 +276,9 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 			err = s.store.PutGroupConversationName(ctx, connectionID, in.ChatID, in.ChatName)
 		}
 	}
+	if err == nil && in.ChatMode != "" {
+		err = s.store.PutGroupConversationMode(ctx, connectionID, in.ChatID, in.ChatMode)
+	}
 	var group Conversation
 	if err == nil {
 		group, err = s.store.GetConversationByScope(ctx, connectionID, in.ChatID, "")
@@ -270,8 +288,38 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 		return s.commandFailure(connectionID, "read this group's binding", err)
 	}
 	switch {
+	case command == commandNew:
+		return s.resetSharedSession(ctx, connectionID, in, group, argument, current)
+	case command == commandMode:
+		if !group.Enabled || group.WorkspaceID == "" {
+			return "This group is not bound. Use /bind first."
+		}
+		if argument == "" {
+			return fmt.Sprintf("Current session mode: %s.", group.SessionStrategy)
+		}
+		if hint := modeUsage(group, argument, "/mode"); hint != "" {
+			return hint
+		}
+		s.mu.Lock()
+		binder, ok := s.dispatcher.(ChannelBinder)
+		s.mu.Unlock()
+		if !ok {
+			return "Changing mode from the chat is unavailable on this daemon."
+		}
+		bound, err := s.updateConversation(ctx, group.ID, func(latest Conversation) (ConversationInput, error) {
+			if err := bindingChangedSince(group, latest); err != nil {
+				return ConversationInput{}, err
+			}
+			input := conversationInputFrom(latest)
+			input.SessionStrategy = argument
+			return input, nil
+		}, binder.ValidateChannelBinding, current)
+		if err != nil {
+			return s.commandFailure(connectionID, "change this group's mode", err)
+		}
+		return describeBinding(connection, bound)
 	case command == commandModel:
-		return s.runModelCommand(ctx, connectionID, in, group, strings.Fields(argument), current)
+		return s.runModelCommand(ctx, connectionID, in, withEffectiveRuntime(connection, group), strings.Fields(argument), current)
 	case command == commandBind && argument == "":
 		return describeBinding(connection, group)
 	case command == commandUnbind:
@@ -294,6 +342,18 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 		}
 		return "This group is unbound. Zotigo ignores its messages until an owner runs /bind again."
 	}
+	args := strings.Fields(argument)
+	if len(args) > 2 {
+		return fmt.Sprintf("Unexpected argument %q. Use /bind <target> [shared|topic].", args[2])
+	}
+	argument = args[0]
+	mode := ""
+	if len(args) == 2 {
+		mode = args[1]
+		if hint := modeUsage(group, mode, "/bind "+argument); hint != "" {
+			return hint
+		}
+	}
 	targetID, ok := resolveBindTarget(connection, argument)
 	if !ok {
 		return fmt.Sprintf("%q is not a Session ID, Workspace ID or alias.%s", argument, aliasHint(connection))
@@ -308,6 +368,12 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 	if err != nil {
 		return s.commandFailure(connectionID, "bind this group", err)
 	}
+	if target.SessionID != "" && group.ChatMode == "" {
+		return modeUsage(group, SessionStrategyShared, "/bind "+argument)
+	}
+	if target.SessionID != "" && (mode == SessionStrategyTopic || group.ChatMode == ChatModeTopic) {
+		return "An existing session requires shared mode in an ordinary group. For topic mode, bind a workspace."
+	}
 	bound, err := s.updateConversation(ctx, group.ID, func(latest Conversation) (ConversationInput, error) {
 		if err := bindingChangedSince(group, latest); err != nil {
 			return ConversationInput{}, err
@@ -318,16 +384,25 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 		input.Enabled = true
 		input.WorkspaceID = target.WorkspaceID
 		input.SessionID = target.SessionID
-		input.SessionStrategy = SessionStrategyTopic
+		input.SessionStrategy = mode
+		if input.SessionStrategy == "" {
+			input.SessionStrategy = SessionStrategyTopic
+			if latest.Enabled && latest.WorkspaceID == target.WorkspaceID {
+				input.SessionStrategy = latest.SessionStrategy
+			}
+		}
+		if latest.WorkspaceID == target.WorkspaceID && input.SessionStrategy == SessionStrategyShared && target.SessionID == "" {
+			input.SessionID = latest.SessionID
+		}
+		alias := ""
+		if target.SessionID == "" && !isBindTargetID(argument) {
+			alias = strings.ToLower(argument)
+		}
+		input.BindAlias = &alias
 		if target.SessionID != "" {
 			input.SessionStrategy = SessionStrategyShared
 			agent, profile, model, effort := target.Runtime.Agent, target.Runtime.ProfileName, target.Runtime.Model, target.Runtime.ReasoningEffort
 			input.Agent, input.ProfileName, input.Model, input.ReasoningEffort = &agent, &profile, &model, &effort
-		} else if latest.WorkspaceID != target.WorkspaceID || latest.SessionStrategy == SessionStrategyShared {
-			// Profiles belong to a Workspace, and a shared Session's profile was its
-			// own; new topics start from the target Workspace's default profile.
-			empty := ""
-			input.ProfileName = &empty
 		}
 		// A group that was never configured has no senders yet; start with the owners.
 		if latest.SenderPolicy == SenderPolicySelected && len(normalizeIDs(latest.AllowedSenderIDs)) == 0 {
@@ -387,7 +462,7 @@ func conversationInputFrom(c Conversation) ConversationInput {
 	agent, profile, model, effort, policy := c.Agent, c.ProfileName, c.Model, c.ReasoningEffort, c.SenderPolicy
 	approval := c.ApprovalPolicy
 	return ConversationInput{
-		ApprovalPolicy: &approval, DisplayName: c.DisplayName, SessionStrategy: c.SessionStrategy, SessionID: c.SessionID, WorkspaceID: c.WorkspaceID,
+		preserveRuntime: true, ApprovalPolicy: &approval, DisplayName: c.DisplayName, SessionStrategy: c.SessionStrategy, SessionID: c.SessionID, WorkspaceID: c.WorkspaceID,
 		Agent: &agent, ProfileName: &profile, Model: &model, ReasoningEffort: &effort, Enabled: c.Enabled, SenderPolicy: &policy,
 		AllowedSenderIDs: append([]string(nil), c.AllowedSenderIDs...), AgentInstructionsMode: c.AgentInstructionsMode, AgentInstructions: c.AgentInstructions,
 		ApprovalInstructionsMode: c.ApprovalInstructionsMode, ApprovalInstructions: c.ApprovalInstructions, ReviewAllTools: c.ReviewAllTools,
@@ -400,9 +475,77 @@ func describeBinding(connection Connection, group Conversation) string {
 	}
 	senders := map[string]string{SenderPolicyOwners: "application owners", SenderPolicyAll: "everyone in the group", SenderPolicySelected: "selected members"}[group.SenderPolicy]
 	if group.SessionStrategy == SessionStrategyShared {
+		if group.SessionID == "" {
+			return fmt.Sprintf("Shared mode in Workspace %s. The next group mention creates the shared session.", group.WorkspaceID)
+		}
 		return fmt.Sprintf("This group shares Session %s (Workspace %s). Messages from %s are handled.", group.SessionID, group.WorkspaceID, senders)
 	}
 	return fmt.Sprintf("This group is bound to Workspace %s; each topic gets its own Session. Messages from %s are handled.", group.WorkspaceID, senders)
+}
+
+// modeUsage returns a correction users can paste directly into the same chat.
+func modeUsage(group Conversation, mode, command string) string {
+	if group.ChatMode == ChatModeTopic && mode != SessionStrategyTopic {
+		return fmt.Sprintf("This topic group only supports topic mode. Use %s topic.", command)
+	}
+	if mode != SessionStrategyShared && mode != SessionStrategyTopic {
+		return fmt.Sprintf("Invalid session mode %q. Use %s shared or %s topic. Binding unchanged.", mode, command, command)
+	}
+	if mode == SessionStrategyShared && group.ChatMode == "" {
+		return "The group type could not be confirmed. Refresh the group list and try again."
+	}
+	return ""
+}
+
+type sharedSessionIdleGuard interface {
+	GuardIdleChannelSession(ctx context.Context, sessionID string) (release func(), err error)
+}
+
+func (s *Service) resetSharedSession(ctx context.Context, connectionID string, in InboundMessage, group Conversation, argument string, current func() error) string {
+	if argument != "" {
+		return "Unexpected arguments. Use /new in the group's main chat."
+	}
+	if !group.Enabled || group.SessionStrategy != SessionStrategyShared || !in.StartsConversation {
+		return "Use /new in the group's main chat in shared mode."
+	}
+	s.mu.Lock()
+	guard, ok := s.dispatcher.(sharedSessionIdleGuard)
+	s.mu.Unlock()
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	_, err := s.updateConversation(ctx, group.ID, func(latest Conversation) (ConversationInput, error) {
+		if err := bindingChangedSince(group, latest); err != nil {
+			return ConversationInput{}, err
+		}
+		input := conversationInputFrom(latest)
+		if latest.SessionID != "" {
+			var active bool
+			if err := s.store.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channel_messages WHERE conversation_id=? AND trigger_status IN ('received','claimed','running'))`, latest.ID).Scan(&active); err != nil {
+				return input, err
+			}
+			if active {
+				return input, NewChatError(nil, "the shared session is still running; retry after it finishes")
+			}
+			if !ok {
+				return input, NewChatError(nil, "the daemon cannot check whether the shared session is idle")
+			}
+			var err error
+			release, err = guard.GuardIdleChannelSession(ctx, latest.SessionID)
+			if err != nil {
+				return input, err
+			}
+		}
+		input.SessionID = ""
+		return input, nil
+	}, nil, current)
+	if err != nil {
+		return s.commandFailure(connectionID, "reset the shared session", err)
+	}
+	return "The next group mention will start a new shared session. Previous session history is preserved."
 }
 
 func aliasHint(connection Connection) string {

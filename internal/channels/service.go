@@ -340,9 +340,16 @@ func (s *Service) PutConnection(ctx context.Context, id string, input Connection
 			return Connection{}, errors.New("cot_domain must be a hostname without scheme, port or path")
 		}
 	}
+	defaultRuntime := old.DefaultRuntime
+	if input.DefaultRuntime != nil {
+		defaultRuntime, err = normalizeRuntimeDefault(input.DefaultRuntime)
+		if err != nil {
+			return Connection{}, err
+		}
+	}
 	bindAliases := old.BindAliases
 	if input.BindAliases != nil {
-		if bindAliases, err = normalizeBindAliases(*input.BindAliases); err != nil {
+		if bindAliases, err = normalizeBindAliases(*input.BindAliases, old.BindAliases); err != nil {
 			return Connection{}, err
 		}
 	}
@@ -351,7 +358,7 @@ func (s *Service) PutConnection(ctx context.Context, id string, input Connection
 	if input.OwnerSenderIDs != nil {
 		ownerSenderIDs = *input.OwnerSenderIDs
 	}
-	value := Connection{ApprovalPolicy: policy, ID: id, Provider: provider, Name: strings.TrimSpace(input.Name), AppID: strings.TrimSpace(input.AppID), Enabled: input.Enabled, Status: "stopped", AllowChatIDs: input.AllowChatIDs, OwnerSenderIDs: ownerSenderIDs, AgentInstructions: input.AgentInstructions, ApprovalInstructions: input.ApprovalInstructions, ReviewAllTools: input.ReviewAllTools, ProgressMode: progressMode, ProgressDetail: progressDetail, COTDomain: domain, BindAliases: bindAliases, CreatedAt: created}
+	value := Connection{DefaultRuntime: defaultRuntime, ApprovalPolicy: policy, ID: id, Provider: provider, Name: strings.TrimSpace(input.Name), AppID: strings.TrimSpace(input.AppID), Enabled: input.Enabled, Status: "stopped", AllowChatIDs: input.AllowChatIDs, OwnerSenderIDs: ownerSenderIDs, AgentInstructions: input.AgentInstructions, ApprovalInstructions: input.ApprovalInstructions, ReviewAllTools: input.ReviewAllTools, ProgressMode: progressMode, ProgressDetail: progressDetail, COTDomain: domain, BindAliases: bindAliases, CreatedAt: created}
 	if input.ClearSecret && input.AppSecret != nil {
 		return Connection{}, errors.New("clear_secret and app_secret cannot be set together")
 	}
@@ -643,7 +650,25 @@ func (s *Service) ListConversations(ctx context.Context, connectionID string) ([
 	if s.closed {
 		return nil, errors.New("channel service is closed")
 	}
-	return s.store.ListConversations(ctx, connectionID)
+	rows, err := s.store.ListConversations(ctx, connectionID)
+	if err != nil || len(rows) == 0 {
+		return rows, err
+	}
+	connections, err := s.store.ListConnections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]Connection, len(connections))
+	for _, conn := range connections {
+		byID[conn.ID] = conn
+	}
+	for i, row := range rows {
+		rows[i] = withEffectiveRuntime(byID[row.ConnectionID], row)
+	}
+	if err := s.refreshBoundRuntimes(ctx, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (s *Service) ListGroups(ctx context.Context, connectionID string) ([]Group, error) {
@@ -686,7 +711,7 @@ func (s *Service) ListGroups(ctx context.Context, connectionID string) ([]Group,
 	if s.closed {
 		return nil, errors.New("channel service is closed")
 	}
-	if _, err := s.store.GetConnection(ctx, connection.ID); err != nil {
+	if connection, err = s.store.GetConnection(ctx, connection.ID); err != nil {
 		return nil, err
 	}
 	if discoveryGeneration != 0 && !s.isRunActive(connection.ID, run, discoveryGeneration) {
@@ -727,10 +752,11 @@ func (s *Service) ListGroups(ctx context.Context, connectionID string) ([]Group,
 	if err != nil {
 		return nil, err
 	}
+	conversations = slices.DeleteFunc(conversations, func(c Conversation) bool { return c.RootID != "" || c.ChatType != "group" })
+	if err := s.refreshBoundRuntimes(ctx, conversations); err != nil {
+		return nil, err
+	}
 	for _, conversation := range conversations {
-		if conversation.RootID != "" || conversation.ChatType != "group" {
-			continue
-		}
 		group := discovered[conversation.ChatID]
 		group.ChatID = conversation.ChatID
 		if group.Name == "" {
@@ -739,6 +765,8 @@ func (s *Service) ListGroups(ctx context.Context, connectionID string) ([]Group,
 		if group.ChatMode == "" {
 			group.ChatMode = conversation.ChatMode
 		}
+		conversation = withEffectiveRuntime(connection, conversation)
+		group.RuntimeMode, group.RuntimeSource, group.BindAlias = conversation.RuntimeMode, conversation.RuntimeSource, conversation.BindAlias
 		group.ConversationID = conversation.ID
 		group.SessionStrategy = conversation.SessionStrategy
 		group.SessionID = conversation.SessionID
@@ -794,7 +822,17 @@ func (s *Service) GetConversation(ctx context.Context, id string) (Conversation,
 	if s.closed {
 		return Conversation{}, errors.New("channel service is closed")
 	}
-	return s.store.GetConversation(ctx, id)
+	c, err := s.store.GetConversation(ctx, id)
+	if err != nil {
+		return c, err
+	}
+	conn, err := s.store.GetConnection(ctx, c.ConnectionID)
+	if err != nil {
+		return c, err
+	}
+	rows := []Conversation{withEffectiveRuntime(conn, c)}
+	err = s.refreshBoundRuntimes(ctx, rows)
+	return rows[0], err
 }
 
 // WithResolvedSessionPrompt resolves the current group and Connection prompt
@@ -843,7 +881,10 @@ func (s *Service) GuardSessionUnbinding(ctx context.Context, sessionID string) (
 	}
 	conversation, err := s.store.GetConversationBySession(ctx, sessionID)
 	if errors.Is(err, ErrNotFound) {
-		return func() error { return nil }, s.configMu.Unlock, nil
+		return func() error {
+			_, err := s.store.db.ExecContext(ctx, `UPDATE channel_conversations SET parked_session_id='' WHERE parked_session_id=?`, sessionID)
+			return err
+		}, s.configMu.Unlock, nil
 	}
 	if err != nil {
 		s.configMu.Unlock()
@@ -897,10 +938,21 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 	if err != nil {
 		return c, err
 	}
+	connection, err := s.store.GetConnection(ctx, c.ConnectionID)
+	if err != nil {
+		return c, err
+	}
+	snapshot := conversationRuntime(c)
+	rows := []Conversation{withEffectiveRuntime(connection, c)}
+	if err := s.refreshBoundRuntimes(ctx, rows); err != nil {
+		return c, err
+	}
+	c = rows[0]
 	input, err := build(c)
 	if err != nil {
 		return c, err
 	}
+	previousStrategy := c.SessionStrategy
 	previousSessionID := c.SessionID
 	previousWorkspaceID := c.WorkspaceID
 	previousRuntime := conversationRuntime(c)
@@ -938,20 +990,21 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 	if c.Agent == "" {
 		c.Agent = SessionAgentZotigo
 	}
-	switch c.Agent {
-	case SessionAgentZotigo:
-		if c.Model != "" || c.ReasoningEffort != "" {
-			return c, errors.New("model and reasoning_effort require agent codex")
-		}
-	case SessionAgentCodex:
-		if c.ProfileName != "" {
-			return c, errors.New("profile_name is only valid for agent zotigo")
-		}
-		if c.Model == "" || c.ReasoningEffort == "" {
-			return c, errors.New("codex channel sessions require model and reasoning_effort")
-		}
-	default:
-		return c, errors.New("unsupported channel session agent")
+	requestedRuntime := conversationRuntime(c)
+	// An older client can echo the original snapshot during a permission edit.
+	if previousSessionID != "" && c.SessionID == previousSessionID && requestedRuntime == snapshot {
+		requestedRuntime = previousRuntime
+		applyRuntimeSnapshot(&c, requestedRuntime)
+	}
+	if _, err := normalizeRuntimeDefault(&requestedRuntime); err != nil {
+		return c, err
+	}
+	if previousWorkspaceID != c.WorkspaceID {
+		c.BindAlias = ""
+		c.RuntimeOverride = nil
+	}
+	if input.BindAlias != nil {
+		c.BindAlias = *input.BindAlias
 	}
 	c.Enabled = input.Enabled
 	if input.SenderPolicy != nil {
@@ -984,8 +1037,30 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 		return c, err
 	}
 	if c.RootID == "" {
+		if !c.Enabled || c.WorkspaceID != previousWorkspaceID {
+			c.parkedSessionID = ""
+		}
 		if c.SessionStrategy == SessionStrategyTopic {
+			if c.Enabled && c.WorkspaceID == previousWorkspaceID && previousStrategy == SessionStrategyShared {
+				c.parkedSessionID = previousSessionID
+			}
 			c.SessionID = ""
+		} else if c.Enabled && previousStrategy == SessionStrategyTopic && c.SessionID == "" && c.parkedSessionID != "" {
+			c.SessionID = c.parkedSessionID
+			s.mu.Lock()
+			switcher, ok := s.dispatcher.(ChannelModelSwitcher)
+			s.mu.Unlock()
+			if ok {
+				runtime, err := switcher.ChannelSessionRuntime(ctx, c.SessionID)
+				if err != nil {
+					return c, err
+				}
+				applyRuntimeSnapshot(&c, runtime)
+			}
+		}
+		if c.SessionStrategy == SessionStrategyShared {
+			// An explicit replacement supersedes the previously parked binding.
+			c.parkedSessionID = ""
 		}
 		if c.Enabled && (c.WorkspaceID == "" || (c.SenderPolicy == SenderPolicySelected && len(normalizeIDs(c.AllowedSenderIDs)) == 0)) {
 			return c, errors.New("an enabled group requires a workspace and selected sender IDs when sender_policy is selected")
@@ -993,6 +1068,45 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 	} else if c.Enabled && c.SessionID == "" {
 		return c, errors.New("an enabled conversation requires a session")
 	}
+	if input.RuntimeOverride != nil && (c.RootID != "" || input.RuntimeMode != OverrideReplace) {
+		return c, errors.New("runtime_override requires a group and runtime_mode replace")
+	}
+	switch input.RuntimeMode {
+	case OverrideInherit:
+		c.RuntimeOverride = nil
+	case OverrideReplace:
+		override := input.RuntimeOverride
+		if override == nil && input.SessionID == "" {
+			override = &requestedRuntime
+		}
+		if override != nil {
+			override, err = normalizeRuntimeDefault(override)
+			if err != nil {
+				return c, err
+			}
+			if override == nil {
+				return c, errors.New("runtime_override requires an agent")
+			}
+			// An existing or restored session has its own runtime. Validate its
+			// group's default separately before persisting the two together.
+			if validateBinding != nil && c.SessionID != "" && (c.RuntimeOverride == nil || *c.RuntimeOverride != *override) {
+				group := c
+				group.SessionID = ""
+				if _, _, err := validateBinding(ctx, group, resolvePromptSnapshot(connection, group), *override); err != nil {
+					return c, err
+				}
+			}
+			c.RuntimeOverride = override
+		}
+	case "":
+		// Older clients send the flat runtime fields even for unrelated edits.
+		if !input.preserveRuntime && c.SessionID == "" && previousRuntime != requestedRuntime {
+			c.RuntimeOverride = &requestedRuntime
+		}
+	default:
+		return c, errors.New("runtime_mode must be inherit or replace")
+	}
+	c = withEffectiveRuntime(connection, c)
 	if c.SessionID != "" {
 		bound, bindErr := s.store.GetConversationBySession(ctx, c.SessionID)
 		if bindErr == nil && bound.ID != c.ID {
@@ -1001,10 +1115,6 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 		if bindErr != nil && !errors.Is(bindErr, ErrNotFound) {
 			return c, bindErr
 		}
-	}
-	connection, err := s.store.GetConnection(ctx, c.ConnectionID)
-	if err != nil {
-		return c, err
 	}
 	if c.RootID == "" && c.Enabled && c.SenderPolicy == SenderPolicyOwners && len(connection.OwnerSenderIDs) == 0 {
 		return c, NewChatError(nil, "application owner has not been resolved")
@@ -1044,7 +1154,8 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 	if c.RootID != "" && c.SessionID != "" && c.SessionID != previousSessionID {
 		applyPromptSnapshot(&c, prompt)
 	}
-	return s.store.PutConversation(ctx, c)
+	saved, err := s.store.PutConversation(ctx, c)
+	return withEffectiveRuntime(connection, saved), err
 }
 
 // GuardSessionProfileChange holds the binding stable until the session profile command is recorded.
@@ -1078,10 +1189,6 @@ func applyRuntimeSnapshot(conversation *Conversation, runtime SessionRuntimeConf
 	conversation.ProfileName = runtime.ProfileName
 	conversation.Model = runtime.Model
 	conversation.ReasoningEffort = runtime.ReasoningEffort
-}
-
-func groupRuntime(group Conversation) SessionRuntimeConfig {
-	return conversationRuntime(group)
 }
 
 func applyPromptSnapshot(conversation *Conversation, prompt SessionPromptConfig) {
@@ -1323,18 +1430,6 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		return errors.New("channel adapter returned an empty conversation key")
 	}
 	s.configMu.RLock()
-	initialGroup, initialGroupErr := s.store.GetConversationByScope(ctx, connectionID, in.ChatID, "")
-	s.configMu.RUnlock()
-	inboxKey := in.ConversationKey
-	if initialGroupErr == nil && initialGroup.SessionStrategy == SessionStrategyShared {
-		inboxKey = in.ChatID
-	}
-	unlockInbox := s.lockInbox(connectionID + "\x00" + inboxKey)
-	defer unlockInbox()
-	if !s.isGenerationActive(connectionID, generation) {
-		return nil
-	}
-	s.configMu.RLock()
 	if !s.isGenerationActive(connectionID, generation) {
 		s.configMu.RUnlock()
 		return nil
@@ -1365,7 +1460,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		s.configMu.RUnlock()
 		return nil
 	}
-	if group.ChatMode == ChatModeTopic && group.SessionStrategy == SessionStrategyShared {
+	if group.SessionStrategy == SessionStrategyShared && (group.ChatMode == ChatModeTopic || in.ChatMode == ChatModeTopic) {
 		s.configMu.RUnlock()
 		return nil
 	}
@@ -1373,14 +1468,19 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		s.configMu.RUnlock()
 		return nil
 	}
-	if group.SessionStrategy == SessionStrategyShared {
-		in.TriggerAllowed = in.MentionedBot
-		in.ReplyMode = ReplyModeDirect
-	}
+	recordedGroup := group
 	message, err := s.store.RecordMessage(ctx, connectionID, in)
 	s.configMu.RUnlock()
 	if err != nil {
 		return err
+	}
+	// Serialize admission on the durable destination. Two different topics can
+	// now arrive in shared mode and still own independent Sessions.
+	unlockInbox := s.lockInbox(message.ConversationID)
+	defer unlockInbox()
+	in.ReplyMode = message.ReplyMode
+	if message.ReplyMode == ReplyModeDirect {
+		in.TriggerAllowed = in.MentionedBot
 	}
 	claimed, err := s.store.ClaimMessage(ctx, message.ID)
 	if err != nil {
@@ -1417,6 +1517,17 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		s.configMu.RUnlock()
 		return reject("stale_message")
 	}
+	sharedDestination := conversation.RootID == ""
+	bindingChanged := group.WorkspaceID != recordedGroup.WorkspaceID || conversation.WorkspaceID != "" && conversation.WorkspaceID != group.WorkspaceID
+	if sharedDestination {
+		bindingChanged = bindingChanged || group.SessionStrategy != SessionStrategyShared || recordedGroup.SessionID != "" && recordedGroup.SessionID != conversation.SessionID
+	} else if group.SessionStrategy == SessionStrategyShared && (!conversation.Enabled || conversation.SessionID == "") {
+		bindingChanged = true
+	}
+	if bindingChanged {
+		s.configMu.RUnlock()
+		return reject("group_binding_changed")
+	}
 	if !in.TriggerAllowed {
 		s.configMu.RUnlock()
 		return reject("mention_required")
@@ -1428,7 +1539,8 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		s.mu.Unlock()
 		if group.Enabled && group.WorkspaceID != "" && senderAllowed(connection, group, in.Sender.ID) && canProvision {
 			prompt := resolvePromptSnapshot(connection, group)
-			provisionErr := provisioner.ProvisionChannelSession(ctx, group.WorkspaceID, conversation.DisplayName, prompt, groupRuntime(group), func(sessionID string, resolved SessionRuntimeConfig) error {
+			runtime, _ := configuredRuntime(connection, group)
+			provisionErr := provisioner.ProvisionChannelSession(ctx, group.WorkspaceID, conversation.DisplayName, prompt, runtime, func(sessionID string, resolved SessionRuntimeConfig) error {
 				conversation.SessionID = sessionID
 				conversation.WorkspaceID = group.WorkspaceID
 				conversation.Enabled = true
@@ -1747,7 +1859,8 @@ func (s *Service) withDeliveryAuthorization(ctx context.Context, run *adapterRun
 		return errors.New("channel destination is no longer allowed")
 	}
 	conversation, err := s.store.GetConversation(ctx, task.ConversationID)
-	if err != nil || !conversation.Enabled || conversation.SessionID != task.SessionID || conversation.ChatID != chatID {
+	if err != nil || !conversation.Enabled || conversation.ChatID != chatID || conversation.WorkspaceID != "" && group.WorkspaceID != conversation.WorkspaceID ||
+		(conversation.SessionID != task.SessionID && conversation.parkedSessionID != task.SessionID) {
 		return errors.New("channel binding is no longer active")
 	}
 	deliveryCtx, cancel := context.WithTimeout(ctx, s.deliveryTimeout)

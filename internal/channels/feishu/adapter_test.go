@@ -275,15 +275,15 @@ func TestReceiveResolvesAndCachesContainingChatName(t *testing.T) {
 			return nil
 		}},
 		bot: channeltypes.BotIdentity{OpenID: "bot-open-id"},
-		lookupChatName: func(_ context.Context, chatID string) (string, error) {
+		lookupChatName: func(_ context.Context, chatID string) (chatDetails, error) {
 			lookups++
 			if chatID != "allowed" {
 				t.Fatalf("chat=%q", chatID)
 			}
 			if lookups == 1 {
-				return "Shadow Test", nil
+				return chatDetails{name: "Shadow Test", mode: "topic"}, nil
 			}
-			return "Renamed Shadow Test", nil
+			return chatDetails{name: "Renamed Shadow Test", mode: "group"}, nil
 		},
 	}
 	for range 2 {
@@ -295,7 +295,7 @@ func TestReceiveResolvesAndCachesContainingChatName(t *testing.T) {
 		t.Fatalf("lookups=%d received=%d", lookups, len(received))
 	}
 	for _, message := range received {
-		if message.ChatName != "Shadow Test" {
+		if message.ChatName != "Shadow Test" || message.ChatMode != "topic" {
 			t.Fatalf("message=%+v", message)
 		}
 	}

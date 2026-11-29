@@ -516,6 +516,8 @@ func TestServiceDiscoversGroupsAndMergesWorkspaceBinding(t *testing.T) {
 	conversation.ReasoningEffort = "high"
 	conversation.Enabled = true
 	conversation.AllowedSenderIDs = []string{"owner-1"}
+	runtime := conversationRuntime(conversation)
+	conversation.RuntimeOverride = &runtime
 	if _, err = store.PutConversation(ctx, conversation); err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +690,7 @@ func TestServiceDeliversWithWorkspaceGroupBindingWithoutConnectionAllowlist(t *t
 	}
 }
 
-func TestServiceRechecksWorkspaceBindingBeforeProvisioning(t *testing.T) {
+func TestServiceRejectsPendingNewTopicWhenWorkspaceChanges(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	store, err := Open(t.TempDir())
@@ -733,13 +735,16 @@ func TestServiceRechecksWorkspaceBindingBeforeProvisioning(t *testing.T) {
 	if err = <-inboundDone; err != nil {
 		t.Fatal(err)
 	}
+	message, err := store.GetMessageByProviderID(ctx, "connection-1", "new-topic")
+	if err != nil || message.TriggerStatus != "rejected" || message.StatusDetail != "group_binding_changed" {
+		t.Fatalf("expected workspace change to reject the pending message, got %+v (%v)", message, err)
+	}
 	select {
 	case workspaceID := <-dispatcher.workspaceIDs:
-		if workspaceID != "workspace-2" {
-			t.Fatalf("session provisioned in stale workspace %q", workspaceID)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("session was not provisioned")
+		t.Fatalf("provisioned session in %s for a message received before rebind", workspaceID)
+	case task := <-dispatcher.called:
+		t.Fatalf("dispatched prior workspace's message: %+v", task)
+	default:
 	}
 }
 
@@ -983,6 +988,13 @@ func TestServiceSharedGroupUsesOneSessionAndRepliesInMainGroup(t *testing.T) {
 	release()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// A group converted to a topic group can be observed before the next group-list refresh.
+	if err = adapter.callbacks.Inbound(ctx, InboundMessage{MessageID: "converted", RootID: "converted", ChatID: "group-1", ChatType: "group", ChatMode: ChatModeTopic, Sender: Sender{ID: "owner-1"}, MentionedBot: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetMessageByProviderID(ctx, "connection-1", "converted"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("topic group message admitted under stale shared binding: %v", err)
 	}
 	inputs := []InboundMessage{
 		{MessageID: "message-0", ChatID: "group-1", ChatType: "group", ChatName: "Actual group", RootID: "old-topic", ThreadID: "thread-1", Sender: Sender{ID: "owner-1", DisplayName: "Owner"}, Text: "first", MentionedBot: true, CreatedAt: time.Now()},
