@@ -225,3 +225,17 @@ Set `ZOTIGO_DEBUG=1` before starting a process for verbose agent and provider
 logs. For an installed daemon, add `export ZOTIGO_DEBUG=1` to
 `PREFIX/config/daemon.env` and restart it. Diagnostic logs are described in
 [Installation](installation.md#local-diagnostic-logs).
+
+## Feishu channel sessions
+
+Connection settings can supply a default runtime for new sessions. Set a Zotigo profile or a Codex model and reasoning effort. A workspace alias may override that default, and a group may override the alias. Without an override at any level, new sessions use the workspace's default Zotigo profile. Binding an existing session uses its own runtime.
+
+A bot owner can mention the bot with these commands in a group:
+
+| Command | Effect |
+| --- | --- |
+| `/bind oncall shared` | Bind the workspace named by the alias and share a session for top-level mentions in an ordinary group. |
+| `/bind oncall topic` | Create a session per topic. This is the initial workspace binding default and the only mode allowed in a Feishu topic group. |
+| `/mode`, `/mode shared`, `/mode topic` | Show or change how new conversations start. Replies to previously bound topics in the same workspace continue their own session. Switching back to shared resumes the group's shared session. |
+| `/new` | In the main chat of a shared group, release the idle shared session. The next accepted mention creates its replacement. Session history and existing topics remain available. |
+| `/model` | Show the current runtime's choices. Use a Zotigo profile, or a Codex model and optional reasoning effort, within that runtime. |

@@ -74,8 +74,9 @@ func NormalizeProgressDetail(level string) (string, error) {
 // BindAlias names a bind target, so an owner can run "/bind oncall" in a group
 // instead of pasting a Session or Workspace ID.
 type BindAlias struct {
-	Name   string `json:"name"`
-	Target string `json:"target"`
+	Runtime *SessionRuntimeConfig `json:"runtime,omitempty"`
+	Name    string                `json:"name"`
+	Target  string                `json:"target"`
 }
 
 type OverrideMode string
@@ -86,46 +87,48 @@ const (
 )
 
 type Connection struct {
-	ApprovalPolicy       string      `json:"approval_policy,omitempty"`
-	ID                   string      `json:"id"`
-	Provider             string      `json:"provider"`
-	Name                 string      `json:"name"`
-	AppID                string      `json:"app_id"`
-	HasSecret            bool        `json:"has_secret"`
-	Enabled              bool        `json:"enabled"`
-	Status               string      `json:"status"`
-	LastError            string      `json:"last_error,omitempty"`
-	BotOpenID            string      `json:"bot_open_id,omitempty"`
-	BotName              string      `json:"bot_name,omitempty"`
-	AllowChatIDs         []string    `json:"allow_chat_ids"`
-	OwnerSenderIDs       []string    `json:"owner_sender_ids"`
-	AgentInstructions    string      `json:"agent_instructions"`
-	ApprovalInstructions string      `json:"approval_instructions"`
-	ReviewAllTools       bool        `json:"review_all_tools"`
-	ProgressMode         string      `json:"progress_mode"`
-	ProgressDetail       string      `json:"progress_detail"`
-	COTDomain            string      `json:"cot_domain"`
-	BindAliases          []BindAlias `json:"bind_aliases"`
-	CreatedAt            time.Time   `json:"created_at"`
-	UpdatedAt            time.Time   `json:"updated_at"`
-	COTAvailable         bool        `json:"cot_available"`
+	DefaultRuntime       *SessionRuntimeConfig `json:"default_runtime"`
+	ApprovalPolicy       string                `json:"approval_policy,omitempty"`
+	ID                   string                `json:"id"`
+	Provider             string                `json:"provider"`
+	Name                 string                `json:"name"`
+	AppID                string                `json:"app_id"`
+	HasSecret            bool                  `json:"has_secret"`
+	Enabled              bool                  `json:"enabled"`
+	Status               string                `json:"status"`
+	LastError            string                `json:"last_error,omitempty"`
+	BotOpenID            string                `json:"bot_open_id,omitempty"`
+	BotName              string                `json:"bot_name,omitempty"`
+	AllowChatIDs         []string              `json:"allow_chat_ids"`
+	OwnerSenderIDs       []string              `json:"owner_sender_ids"`
+	AgentInstructions    string                `json:"agent_instructions"`
+	ApprovalInstructions string                `json:"approval_instructions"`
+	ReviewAllTools       bool                  `json:"review_all_tools"`
+	ProgressMode         string                `json:"progress_mode"`
+	ProgressDetail       string                `json:"progress_detail"`
+	COTDomain            string                `json:"cot_domain"`
+	BindAliases          []BindAlias           `json:"bind_aliases"`
+	CreatedAt            time.Time             `json:"created_at"`
+	UpdatedAt            time.Time             `json:"updated_at"`
+	COTAvailable         bool                  `json:"cot_available"`
 }
 
 type ConnectionInput struct {
-	ApprovalPolicy       *string   `json:"approval_policy,omitempty"`
-	Provider             string    `json:"provider"`
-	Name                 string    `json:"name"`
-	AppID                string    `json:"app_id"`
-	AppSecret            *string   `json:"app_secret,omitempty"`
-	ClearSecret          bool      `json:"clear_secret,omitempty"`
-	Enabled              bool      `json:"enabled"`
-	AllowChatIDs         []string  `json:"allow_chat_ids"`
-	OwnerSenderIDs       *[]string `json:"owner_sender_ids,omitempty"`
-	AgentInstructions    string    `json:"agent_instructions"`
-	ApprovalInstructions string    `json:"approval_instructions"`
-	ReviewAllTools       bool      `json:"review_all_tools"`
-	ProgressMode         string    `json:"progress_mode"`
-	ProgressDetail       string    `json:"progress_detail,omitempty"`
+	DefaultRuntime       *SessionRuntimeConfig `json:"default_runtime,omitempty"`
+	ApprovalPolicy       *string               `json:"approval_policy,omitempty"`
+	Provider             string                `json:"provider"`
+	Name                 string                `json:"name"`
+	AppID                string                `json:"app_id"`
+	AppSecret            *string               `json:"app_secret,omitempty"`
+	ClearSecret          bool                  `json:"clear_secret,omitempty"`
+	Enabled              bool                  `json:"enabled"`
+	AllowChatIDs         []string              `json:"allow_chat_ids"`
+	OwnerSenderIDs       *[]string             `json:"owner_sender_ids,omitempty"`
+	AgentInstructions    string                `json:"agent_instructions"`
+	ApprovalInstructions string                `json:"approval_instructions"`
+	ReviewAllTools       bool                  `json:"review_all_tools"`
+	ProgressMode         string                `json:"progress_mode"`
+	ProgressDetail       string                `json:"progress_detail,omitempty"`
 	// Nil keeps the saved aliases.
 	COTDomain   *string      `json:"cot_domain,omitempty"`
 	BindAliases *[]BindAlias `json:"bind_aliases,omitempty"`
@@ -137,32 +140,37 @@ type Sender struct {
 }
 
 type Conversation struct {
-	ApprovalPolicy           string       `json:"approval_policy,omitempty"`
-	ID                       string       `json:"id"`
-	ConnectionID             string       `json:"connection_id"`
-	ChatID                   string       `json:"chat_id"`
-	RootID                   string       `json:"root_id,omitempty"`
-	ThreadID                 string       `json:"thread_id,omitempty"`
-	ChatType                 string       `json:"chat_type"`
-	ChatMode                 string       `json:"chat_mode,omitempty"`
-	ChatName                 string       `json:"chat_name,omitempty"`
-	DisplayName              string       `json:"display_name"`
-	SessionStrategy          string       `json:"session_strategy"`
-	SessionID                string       `json:"session_id,omitempty"`
-	WorkspaceID              string       `json:"workspace_id,omitempty"`
-	Agent                    string       `json:"agent"`
-	ProfileName              string       `json:"profile_name,omitempty"`
-	Model                    string       `json:"model,omitempty"`
-	ReasoningEffort          string       `json:"reasoning_effort,omitempty"`
-	Enabled                  bool         `json:"enabled"`
-	SenderPolicy             string       `json:"sender_policy"`
-	AllowedSenderIDs         []string     `json:"allowed_sender_ids"`
-	ObservedSenders          []Sender     `json:"observed_senders"`
-	AgentInstructionsMode    OverrideMode `json:"agent_instructions_mode"`
-	AgentInstructions        string       `json:"agent_instructions"`
-	ApprovalInstructionsMode OverrideMode `json:"approval_instructions_mode"`
-	ApprovalInstructions     string       `json:"approval_instructions"`
-	ReviewAllTools           *bool        `json:"review_all_tools,omitempty"`
+	parkedSessionID          string                // Same-workspace shared Session retained while topic mode is active.
+	RuntimeOverride          *SessionRuntimeConfig `json:"runtime_override,omitempty"`
+	RuntimeMode              OverrideMode          `json:"runtime_mode"`
+	RuntimeSource            string                `json:"runtime_source,omitempty"`
+	BindAlias                string                `json:"bind_alias,omitempty"`
+	ApprovalPolicy           string                `json:"approval_policy,omitempty"`
+	ID                       string                `json:"id"`
+	ConnectionID             string                `json:"connection_id"`
+	ChatID                   string                `json:"chat_id"`
+	RootID                   string                `json:"root_id,omitempty"`
+	ThreadID                 string                `json:"thread_id,omitempty"`
+	ChatType                 string                `json:"chat_type"`
+	ChatMode                 string                `json:"chat_mode,omitempty"`
+	ChatName                 string                `json:"chat_name,omitempty"`
+	DisplayName              string                `json:"display_name"`
+	SessionStrategy          string                `json:"session_strategy"`
+	SessionID                string                `json:"session_id,omitempty"`
+	WorkspaceID              string                `json:"workspace_id,omitempty"`
+	Agent                    string                `json:"agent"`
+	ProfileName              string                `json:"profile_name,omitempty"`
+	Model                    string                `json:"model,omitempty"`
+	ReasoningEffort          string                `json:"reasoning_effort,omitempty"`
+	Enabled                  bool                  `json:"enabled"`
+	SenderPolicy             string                `json:"sender_policy"`
+	AllowedSenderIDs         []string              `json:"allowed_sender_ids"`
+	ObservedSenders          []Sender              `json:"observed_senders"`
+	AgentInstructionsMode    OverrideMode          `json:"agent_instructions_mode"`
+	AgentInstructions        string                `json:"agent_instructions"`
+	ApprovalInstructionsMode OverrideMode          `json:"approval_instructions_mode"`
+	ApprovalInstructions     string                `json:"approval_instructions"`
+	ReviewAllTools           *bool                 `json:"review_all_tools,omitempty"`
 	// ProgressDetail overrides the connection level for a group; empty inherits it.
 	ProgressDetail string    `json:"progress_detail,omitempty"`
 	LastActivityAt time.Time `json:"last_activity_at"`
@@ -171,6 +179,10 @@ type Conversation struct {
 }
 
 type ConversationInput struct {
+	RuntimeOverride          *SessionRuntimeConfig `json:"runtime_override,omitempty"`
+	RuntimeMode              OverrideMode          `json:"runtime_mode,omitempty"`
+	BindAlias                *string               `json:"-"`
+	preserveRuntime          bool
 	ApprovalPolicy           *string      `json:"approval_policy,omitempty"`
 	DisplayName              string       `json:"display_name"`
 	SessionStrategy          string       `json:"session_strategy"`
@@ -197,25 +209,28 @@ type ConversationInput struct {
 // policy; rooted Conversations are the Sessions created from individual
 // Feishu topics.
 type Group struct {
-	ChatID           string   `json:"chat_id"`
-	ChatMode         string   `json:"chat_mode,omitempty"`
-	Name             string   `json:"name"`
-	Avatar           string   `json:"avatar,omitempty"`
-	Description      string   `json:"description,omitempty"`
-	External         bool     `json:"external"`
-	Available        bool     `json:"available"`
-	ConversationID   string   `json:"conversation_id,omitempty"`
-	SessionStrategy  string   `json:"session_strategy"`
-	SessionID        string   `json:"session_id,omitempty"`
-	WorkspaceID      string   `json:"workspace_id,omitempty"`
-	Agent            string   `json:"agent"`
-	ProfileName      string   `json:"profile_name,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	ReasoningEffort  string   `json:"reasoning_effort,omitempty"`
-	Enabled          bool     `json:"enabled"`
-	SenderPolicy     string   `json:"sender_policy"`
-	AllowedSenderIDs []string `json:"allowed_sender_ids"`
-	ProgressDetail   string   `json:"progress_detail,omitempty"`
+	RuntimeMode      OverrideMode `json:"runtime_mode"`
+	RuntimeSource    string       `json:"runtime_source,omitempty"`
+	BindAlias        string       `json:"bind_alias,omitempty"`
+	ChatID           string       `json:"chat_id"`
+	ChatMode         string       `json:"chat_mode,omitempty"`
+	Name             string       `json:"name"`
+	Avatar           string       `json:"avatar,omitempty"`
+	Description      string       `json:"description,omitempty"`
+	External         bool         `json:"external"`
+	Available        bool         `json:"available"`
+	ConversationID   string       `json:"conversation_id,omitempty"`
+	SessionStrategy  string       `json:"session_strategy"`
+	SessionID        string       `json:"session_id,omitempty"`
+	WorkspaceID      string       `json:"workspace_id,omitempty"`
+	Agent            string       `json:"agent"`
+	ProfileName      string       `json:"profile_name,omitempty"`
+	Model            string       `json:"model,omitempty"`
+	ReasoningEffort  string       `json:"reasoning_effort,omitempty"`
+	Enabled          bool         `json:"enabled"`
+	SenderPolicy     string       `json:"sender_policy"`
+	AllowedSenderIDs []string     `json:"allowed_sender_ids"`
+	ProgressDetail   string       `json:"progress_detail,omitempty"`
 }
 
 type Message struct {
@@ -245,6 +260,7 @@ type InboundMessage struct {
 	ParentMessageID    string
 	ChatID             string
 	ChatType           string
+	ChatMode           string
 	ChatName           string
 	RootID             string
 	ThreadID           string
@@ -292,10 +308,10 @@ type SessionPromptConfig struct {
 // topic Session. An empty Zotigo profile follows the Workspace default until
 // provisioning resolves it; rooted conversations retain the resolved value.
 type SessionRuntimeConfig struct {
-	Agent           string
-	ProfileName     string
-	Model           string
-	ReasoningEffort string
+	Agent           string `json:"agent,omitempty"`
+	ProfileName     string `json:"profile_name,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type Task struct {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jayyao97/zotigo/core/config"
+	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/channels"
 	zotigoruntime "github.com/jayyao97/zotigo/internal/runtime"
 )
@@ -19,7 +20,35 @@ func (h *handler) ChannelSessionRuntime(ctx context.Context, sessionID string) (
 	if err != nil {
 		return channels.SessionRuntimeConfig{}, err
 	}
-	return channels.SessionRuntimeConfig{Agent: session.Agent, ProfileName: session.ProfileName, Model: session.Model, ReasoningEffort: session.ReasoningEffort}, nil
+	return sessionRuntimeConfig(session), nil
+}
+
+// ChannelSessionRuntimes batches dormant bindings through the session metadata
+// index. Live sessions are authoritative while a worker applies a model change.
+func (h *handler) ChannelSessionRuntimes(ctx context.Context, ids []string) (map[string]channels.SessionRuntimeConfig, error) {
+	runtimes := make(map[string]channels.SessionRuntimeConfig, len(ids))
+	var dormant []string
+	for _, id := range ids {
+		if session, ok := h.registry.Get(id); ok {
+			runtimes[id] = sessionRuntimeConfig(session)
+		} else {
+			dormant = append(dormant, id)
+		}
+	}
+	if len(dormant) > 0 && h.store != nil {
+		metadata, err := h.store.List(ctx, zotigosession.ListFilter{IDs: dormant})
+		if err != nil {
+			return nil, err
+		}
+		for _, meta := range metadata {
+			runtimes[meta.ID] = sessionRuntimeConfig(sessionFromMetadata(meta, SessionStateOffline, false))
+		}
+	}
+	return runtimes, nil
+}
+
+func sessionRuntimeConfig(session Session) channels.SessionRuntimeConfig {
+	return channels.SessionRuntimeConfig{Agent: session.Agent, ProfileName: session.ProfileName, Model: session.Model, ReasoningEffort: session.ReasoningEffort}
 }
 
 // ChannelRuntimeChoices lists the profiles of a Workspace, or the Codex models

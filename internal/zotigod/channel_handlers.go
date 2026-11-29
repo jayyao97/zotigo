@@ -297,6 +297,26 @@ func (h *handler) validateChannelWorkspaceBinding(ctx context.Context, workspace
 	return nil
 }
 
+// GuardIdleChannelSession keeps a desktop turn from starting between the idle
+// check and retiring the current shared binding.
+func (h *handler) GuardIdleChannelSession(ctx context.Context, sessionID string) (func(), error) {
+	unlock := h.sessionOps.lock(sessionID)
+	live, found := h.registry.Get(sessionID)
+	items, exists, err := h.items.LoadItems(ctx, sessionID)
+	if err != nil || !exists {
+		unlock()
+		if err != nil {
+			return nil, err
+		}
+		return nil, channels.NewChatError(nil, "shared session history is unavailable")
+	}
+	if (found && (live.Working || live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning)) || requireIdleSession(items) != nil || sessionlog.HasPendingHumanRequest(items) {
+		unlock()
+		return nil, channels.NewChatError(nil, "the shared session is still running; retry after it finishes")
+	}
+	return unlock, nil
+}
+
 func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID string, runtime channels.SessionRuntimeConfig) (channels.SessionRuntimeConfig, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return runtime, nil

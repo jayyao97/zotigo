@@ -155,8 +155,12 @@ CREATE INDEX IF NOT EXISTS channel_messages_by_conversation ON channel_messages(
 // schema version: an older daemon names the columns it reads and writes, so it
 // still opens the database and leaves these values in place.
 var optionalColumns = []struct{ table, column, definition string }{
+	{"channel_conversations", "parked_session_id", `TEXT NOT NULL DEFAULT ''`},
 	{"channel_connections", "progress_detail", `TEXT NOT NULL DEFAULT 'brief'`},
 	{"channel_connections", "cot_domain", `TEXT NOT NULL DEFAULT ''`},
+	{"channel_connections", "default_runtime", `TEXT NOT NULL DEFAULT 'null'`},
+	{"channel_conversations", "bind_alias", `TEXT NOT NULL DEFAULT ''`},
+	{"channel_conversations", "runtime_override", `TEXT NOT NULL DEFAULT ''`},
 	{"channel_connections", "bind_aliases", `TEXT NOT NULL DEFAULT '[]'`},
 	{"channel_conversations", "progress_detail", `TEXT NOT NULL DEFAULT ''`},
 }
@@ -231,12 +235,12 @@ func (s *Store) PutConnection(ctx context.Context, value Connection) (Connection
 	value.AllowChatIDs = normalizeIDs(value.AllowChatIDs)
 	value.OwnerSenderIDs = normalizeIDs(value.OwnerSenderIDs)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO channel_connections
-(id,provider,name,app_id,enabled,status,last_error,bot_open_id,bot_name,allow_chat_ids,owner_sender_ids,agent_instructions,approval_instructions,review_all_tools,progress_mode,approval_policy,progress_detail,bind_aliases,cot_domain,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,name=excluded.name,app_id=excluded.app_id,
+(id,provider,name,app_id,enabled,status,last_error,bot_open_id,bot_name,allow_chat_ids,owner_sender_ids,agent_instructions,approval_instructions,review_all_tools,progress_mode,approval_policy,progress_detail,bind_aliases,default_runtime,cot_domain,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider=excluded.provider,name=excluded.name,app_id=excluded.app_id,
 enabled=excluded.enabled,allow_chat_ids=excluded.allow_chat_ids,owner_sender_ids=excluded.owner_sender_ids,agent_instructions=excluded.agent_instructions,
 approval_instructions=excluded.approval_instructions,review_all_tools=excluded.review_all_tools,progress_mode=excluded.progress_mode,approval_policy=excluded.approval_policy,
-progress_detail=excluded.progress_detail,bind_aliases=excluded.bind_aliases,cot_domain=excluded.cot_domain,updated_at=excluded.updated_at`,
-		value.ID, value.Provider, value.Name, value.AppID, value.Enabled, value.Status, value.LastError, value.BotOpenID, value.BotName, jsonText(value.AllowChatIDs), jsonText(value.OwnerSenderIDs), value.AgentInstructions, value.ApprovalInstructions, value.ReviewAllTools, value.ProgressMode, value.ApprovalPolicy, value.ProgressDetail, jsonText(bindAliasesOrEmpty(value.BindAliases)), value.COTDomain, value.CreatedAt.Format(time.RFC3339Nano), value.UpdatedAt.Format(time.RFC3339Nano))
+progress_detail=excluded.progress_detail,bind_aliases=excluded.bind_aliases,default_runtime=excluded.default_runtime,cot_domain=excluded.cot_domain,updated_at=excluded.updated_at`,
+		value.ID, value.Provider, value.Name, value.AppID, value.Enabled, value.Status, value.LastError, value.BotOpenID, value.BotName, jsonText(value.AllowChatIDs), jsonText(value.OwnerSenderIDs), value.AgentInstructions, value.ApprovalInstructions, value.ReviewAllTools, value.ProgressMode, value.ApprovalPolicy, value.ProgressDetail, jsonText(bindAliasesOrEmpty(value.BindAliases)), jsonText(value.DefaultRuntime), value.COTDomain, value.CreatedAt.Format(time.RFC3339Nano), value.UpdatedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return Connection{}, fmt.Errorf("save channel connection: %w", err)
 	}
@@ -246,8 +250,8 @@ progress_detail=excluded.progress_detail,bind_aliases=excluded.bind_aliases,cot_
 func scanConnection(row interface{ Scan(...any) error }) (Connection, error) {
 	var c Connection
 	var enabled, review int
-	var allow, owners, aliases, created, updated string
-	err := row.Scan(&c.ID, &c.Provider, &c.Name, &c.AppID, &enabled, &c.Status, &c.LastError, &c.BotOpenID, &c.BotName, &allow, &owners, &c.AgentInstructions, &c.ApprovalInstructions, &review, &c.ProgressMode, &c.ApprovalPolicy, &c.ProgressDetail, &aliases, &c.COTDomain, &created, &updated)
+	var allow, owners, aliases, runtime, created, updated string
+	err := row.Scan(&c.ID, &c.Provider, &c.Name, &c.AppID, &enabled, &c.Status, &c.LastError, &c.BotOpenID, &c.BotName, &allow, &owners, &c.AgentInstructions, &c.ApprovalInstructions, &review, &c.ProgressMode, &c.ApprovalPolicy, &c.ProgressDetail, &aliases, &runtime, &c.COTDomain, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -258,7 +262,12 @@ func scanConnection(row interface{ Scan(...any) error }) (Connection, error) {
 	c.ReviewAllTools = review != 0
 	c.AllowChatIDs = parseList(allow)
 	c.OwnerSenderIDs = parseList(owners)
-	_ = json.Unmarshal([]byte(aliases), &c.BindAliases)
+	if err := json.Unmarshal([]byte(aliases), &c.BindAliases); err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal([]byte(runtime), &c.DefaultRuntime); err != nil {
+		return c, err
+	}
 	c.BindAliases = bindAliasesOrEmpty(c.BindAliases)
 	if c.ProgressDetail == "" {
 		c.ProgressDetail = ProgressDetailBrief
@@ -271,7 +280,7 @@ func scanConnection(row interface{ Scan(...any) error }) (Connection, error) {
 	return c, nil
 }
 
-const connectionColumns = `id,provider,name,app_id,enabled,status,last_error,bot_open_id,bot_name,allow_chat_ids,owner_sender_ids,agent_instructions,approval_instructions,review_all_tools,progress_mode,approval_policy,progress_detail,bind_aliases,cot_domain,created_at,updated_at`
+const connectionColumns = `id,provider,name,app_id,enabled,status,last_error,bot_open_id,bot_name,allow_chat_ids,owner_sender_ids,agent_instructions,approval_instructions,review_all_tools,progress_mode,approval_policy,progress_detail,bind_aliases,default_runtime,cot_domain,created_at,updated_at`
 
 func bindAliasesOrEmpty(aliases []BindAlias) []BindAlias {
 	if aliases == nil {
@@ -398,9 +407,9 @@ func conversationID(connectionID, chatID, rootID string) string {
 func scanConversation(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var enabled int
-	var allowed, observed, last, created, updated string
+	var runtimeOverride, allowed, observed, last, created, updated string
 	var review sql.NullBool
-	err := row.Scan(&c.ID, &c.ConnectionID, &c.ChatID, &c.RootID, &c.ThreadID, &c.ChatType, &c.ChatMode, &c.ChatName, &c.DisplayName, &c.SessionStrategy, &c.SessionID, &c.WorkspaceID, &c.Agent, &c.ProfileName, &c.Model, &c.ReasoningEffort, &enabled, &c.SenderPolicy, &allowed, &observed, &c.AgentInstructionsMode, &c.AgentInstructions, &c.ApprovalInstructionsMode, &c.ApprovalInstructions, &review, &c.ApprovalPolicy, &c.ProgressDetail, &last, &created, &updated)
+	err := row.Scan(&c.ID, &c.ConnectionID, &c.ChatID, &c.parkedSessionID, &c.RootID, &c.ThreadID, &c.ChatType, &c.ChatMode, &c.ChatName, &c.DisplayName, &c.SessionStrategy, &c.SessionID, &c.WorkspaceID, &c.Agent, &c.ProfileName, &c.Model, &c.ReasoningEffort, &enabled, &c.SenderPolicy, &allowed, &observed, &c.AgentInstructionsMode, &c.AgentInstructions, &c.ApprovalInstructionsMode, &c.ApprovalInstructions, &review, &c.ApprovalPolicy, &c.ProgressDetail, &c.BindAlias, &runtimeOverride, &last, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -413,6 +422,16 @@ func scanConversation(row interface{ Scan(...any) error }) (Conversation, error)
 	}
 	if c.SessionStrategy == "" {
 		c.SessionStrategy = SessionStrategyTopic
+	}
+	// Older rows persisted only the effective runtime. Preserve a customized
+	// unbound group selection while letting the historical empty default inherit.
+	if runtimeOverride != "" {
+		if err := json.Unmarshal([]byte(runtimeOverride), &c.RuntimeOverride); err != nil {
+			return c, err
+		}
+	} else if c.RootID == "" && c.SessionID == "" && (c.Agent == SessionAgentCodex || c.ProfileName != "") {
+		runtime := conversationRuntime(c)
+		c.RuntimeOverride = &runtime
 	}
 	if c.SenderPolicy == "" {
 		c.SenderPolicy = SenderPolicySelected
@@ -429,7 +448,7 @@ func scanConversation(row interface{ Scan(...any) error }) (Conversation, error)
 	return c, nil
 }
 
-const conversationColumns = `id,connection_id,chat_id,root_id,thread_id,chat_type,chat_mode,chat_name,display_name,session_strategy,session_id,workspace_id,session_agent,profile_name,model,reasoning_effort,enabled,sender_policy,allowed_sender_ids,observed_senders,agent_mode,agent_instructions,approval_mode,approval_instructions,review_all_tools,approval_policy,progress_detail,last_activity_at,created_at,updated_at`
+const conversationColumns = `id,connection_id,chat_id,parked_session_id,root_id,thread_id,chat_type,chat_mode,chat_name,display_name,session_strategy,session_id,workspace_id,session_agent,profile_name,model,reasoning_effort,enabled,sender_policy,allowed_sender_ids,observed_senders,agent_mode,agent_instructions,approval_mode,approval_instructions,review_all_tools,approval_policy,progress_detail,bind_alias,runtime_override,last_activity_at,created_at,updated_at`
 
 func (s *Store) GetConversation(ctx context.Context, id string) (Conversation, error) {
 	return scanConversation(s.db.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM channel_conversations WHERE id=?`, id))
@@ -440,6 +459,27 @@ func (s *Store) GetConversationBySession(ctx context.Context, sessionID string) 
 func (s *Store) GetConversationByScope(ctx context.Context, connectionID, chatID, rootID string) (Conversation, error) {
 	return scanConversation(s.db.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id=?`, connectionID, chatID, rootID))
 }
+
+// GetMessageTopic finds an existing binding for a reply, even if the group now shares a Session.
+func (s *Store) GetMessageTopic(ctx context.Context, group Conversation, in InboundMessage) (Conversation, error) {
+	id, err := boundMessageTopicID(ctx, s.db, group.ConnectionID, in, group.WorkspaceID)
+	if err != nil {
+		return Conversation{}, err
+	}
+	return s.GetConversation(ctx, id)
+}
+
+func boundMessageTopicID(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, connectionID string, in InboundMessage, workspaceID string) (string, error) {
+	var id string
+	err := db.QueryRowContext(ctx, `SELECT id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id<>'' AND workspace_id=? AND enabled=1 AND session_id<>'' AND (root_id=? OR (?<>'' AND thread_id=?)) ORDER BY CASE WHEN root_id=? THEN 0 ELSE 1 END LIMIT 1`, connectionID, in.ChatID, workspaceID, in.RootID, in.ThreadID, in.ThreadID, in.RootID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return id, err
+}
+
 func (s *Store) ListConversations(ctx context.Context, connectionID string) ([]Conversation, error) {
 	q := `SELECT ` + conversationColumns + ` FROM channel_conversations`
 	args := []any{}
@@ -487,7 +527,7 @@ func (s *Store) PutConversation(ctx context.Context, c Conversation) (Conversati
 		return Conversation{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	result, err := tx.ExecContext(ctx, `UPDATE channel_conversations SET chat_mode=?,chat_name=?,display_name=?,session_strategy=?,session_id=?,workspace_id=?,session_agent=?,profile_name=?,model=?,reasoning_effort=?,enabled=?,sender_policy=?,allowed_sender_ids=?,agent_mode=?,agent_instructions=?,approval_mode=?,approval_instructions=?,review_all_tools=?,approval_policy=?,progress_detail=?,updated_at=? WHERE id=?`, c.ChatMode, c.ChatName, c.DisplayName, c.SessionStrategy, c.SessionID, c.WorkspaceID, c.Agent, c.ProfileName, c.Model, c.ReasoningEffort, c.Enabled, c.SenderPolicy, jsonText(c.AllowedSenderIDs), c.AgentInstructionsMode, c.AgentInstructions, c.ApprovalInstructionsMode, c.ApprovalInstructions, c.ReviewAllTools, c.ApprovalPolicy, c.ProgressDetail, now.Format(time.RFC3339Nano), c.ID)
+	result, err := tx.ExecContext(ctx, `UPDATE channel_conversations SET parked_session_id=?,chat_mode=?,chat_name=?,display_name=?,session_strategy=?,session_id=?,workspace_id=?,session_agent=?,profile_name=?,model=?,reasoning_effort=?,enabled=?,sender_policy=?,allowed_sender_ids=?,agent_mode=?,agent_instructions=?,approval_mode=?,approval_instructions=?,review_all_tools=?,approval_policy=?,progress_detail=?,bind_alias=?,runtime_override=?,updated_at=? WHERE id=?`, c.parkedSessionID, c.ChatMode, c.ChatName, c.DisplayName, c.SessionStrategy, c.SessionID, c.WorkspaceID, c.Agent, c.ProfileName, c.Model, c.ReasoningEffort, c.Enabled, c.SenderPolicy, jsonText(c.AllowedSenderIDs), c.AgentInstructionsMode, c.AgentInstructions, c.ApprovalInstructionsMode, c.ApprovalInstructions, c.ReviewAllTools, c.ApprovalPolicy, c.ProgressDetail, c.BindAlias, jsonText(c.RuntimeOverride), now.Format(time.RFC3339Nano), c.ID)
 	if err != nil {
 		return Conversation{}, err
 	}
@@ -495,6 +535,12 @@ func (s *Store) PutConversation(ctx context.Context, c Conversation) (Conversati
 		return Conversation{}, err
 	} else if count == 0 {
 		return Conversation{}, ErrNotFound
+	}
+	// Binding the Session elsewhere supersedes a parked link.
+	if c.SessionID != "" {
+		if _, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET parked_session_id='' WHERE parked_session_id=?`, c.SessionID); err != nil {
+			return Conversation{}, err
+		}
 	}
 	updated, err := scanConversation(tx.QueryRowContext(ctx, `SELECT `+conversationColumns+` FROM channel_conversations WHERE id=?`, c.ID))
 	if err != nil {
@@ -532,6 +578,7 @@ func (s *Store) RecordMessage(ctx context.Context, connectionID string, in Inbou
 	groupConversationID := ""
 	groupSessionStrategy := SessionStrategyTopic
 	groupChatMode := ""
+	groupWorkspaceID := ""
 	if in.ChatType == "group" && rootID != "" {
 		groupID := conversationID(connectionID, in.ChatID, "")
 		_, err = tx.ExecContext(ctx, `INSERT INTO channel_conversations(id,connection_id,chat_id,root_id,chat_type,chat_name,display_name,last_activity_at,created_at,updated_at)
@@ -539,7 +586,7 @@ func (s *Store) RecordMessage(ctx context.Context, connectionID string, in Inbou
 		if err != nil {
 			return Message{}, err
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT id,session_strategy,chat_mode FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id=''`, connectionID, in.ChatID).Scan(&groupConversationID, &groupSessionStrategy, &groupChatMode); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT id,session_strategy,chat_mode,workspace_id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id=''`, connectionID, in.ChatID).Scan(&groupConversationID, &groupSessionStrategy, &groupChatMode, &groupWorkspaceID); err != nil {
 			return Message{}, err
 		}
 		if in.ChatName != "" {
@@ -549,17 +596,27 @@ func (s *Store) RecordMessage(ctx context.Context, connectionID string, in Inbou
 		}
 	}
 	convID := ""
-	currentRootID := ""
-	if groupSessionStrategy == SessionStrategyShared {
+	useShared := groupSessionStrategy == SessionStrategyShared
+	if useShared && !in.StartsConversation {
+		topicID, topicErr := boundMessageTopicID(ctx, tx, connectionID, in, groupWorkspaceID)
+		if topicErr == nil {
+			useShared = false
+			convID = topicID
+		} else if !errors.Is(topicErr, ErrNotFound) {
+			return Message{}, topicErr
+		}
+	}
+	if useShared {
+		in.ReplyMode = ReplyModeDirect
 		convID = groupConversationID
 		_, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET last_activity_at=?,updated_at=? WHERE id=?`, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), convID)
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT id,root_id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND (root_id=? OR (?<>'' AND thread_id=?)) ORDER BY CASE WHEN root_id=? THEN 0 ELSE 1 END LIMIT 1`, connectionID, in.ChatID, rootID, in.ThreadID, in.ThreadID, rootID).Scan(&convID, &currentRootID)
+	} else if convID == "" {
+		err = tx.QueryRowContext(ctx, `SELECT id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND (root_id=? OR (?<>'' AND thread_id=?)) ORDER BY CASE WHEN root_id=? THEN 0 ELSE 1 END LIMIT 1`, connectionID, in.ChatID, rootID, in.ThreadID, in.ThreadID, rootID).Scan(&convID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		convID = conversationID(connectionID, in.ChatID, rootID)
 		_, err = tx.ExecContext(ctx, `INSERT INTO channel_conversations(id,connection_id,chat_id,root_id,thread_id,chat_type,chat_mode,chat_name,display_name,last_activity_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, convID, connectionID, in.ChatID, rootID, in.ThreadID, in.ChatType, groupChatMode, in.ChatName, in.ConversationName, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
-	} else if err == nil && groupSessionStrategy != SessionStrategyShared {
+	} else if err == nil && !useShared {
 		_, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET root_id=?,thread_id=CASE WHEN ?<>'' THEN ? ELSE thread_id END,chat_mode=CASE WHEN chat_mode='' THEN ? ELSE chat_mode END,chat_name=CASE WHEN ?<>'' THEN ? ELSE chat_name END,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,last_activity_at=?,updated_at=? WHERE id=?`, rootID, in.ThreadID, in.ThreadID, groupChatMode, in.ChatName, in.ChatName, in.ConversationName, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), convID)
 	}
 	if err != nil {

@@ -154,23 +154,27 @@ func (Factory) New(connection channels.Connection, secret string, callbacks chan
 		}
 		return referencedMessageFromAPI(item, chatID)
 	}
-	adapter.lookupChatName = func(ctx context.Context, chatID string) (string, error) {
+	adapter.lookupChatName = func(ctx context.Context, chatID string) (chatDetails, error) {
 		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		resp, err := apiClient.Im.Chat.Get(lookupCtx, larkim.NewGetChatReqBuilder().ChatId(chatID).UserIdType("open_id").Build())
 		if err != nil {
-			return "", fmt.Errorf("get chat details: %w", err)
+			return chatDetails{}, fmt.Errorf("get chat details: %w", err)
 		}
 		if resp == nil || !resp.Success() || resp.Data == nil {
 			if resp == nil {
-				return "", errors.New("get chat details: response missing")
+				return chatDetails{}, errors.New("get chat details: response missing")
 			}
-			return "", fmt.Errorf("get chat details: %s", resp.Msg)
+			return chatDetails{}, fmt.Errorf("get chat details: %s", resp.Msg)
 		}
-		if resp.Data.Name == nil {
-			return "", nil
+		details := chatDetails{}
+		if resp.Data.Name != nil {
+			details.name = strings.TrimSpace(*resp.Data.Name)
 		}
-		return strings.TrimSpace(*resp.Data.Name), nil
+		if resp.Data.ChatMode != nil {
+			details.mode = strings.TrimSpace(*resp.Data.ChatMode)
+		}
+		return details, nil
 	}
 	adapter.listGroups = func(ctx context.Context) ([]channels.Group, error) {
 		listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -432,7 +436,7 @@ type Adapter struct {
 	removeProcessingReaction func(context.Context, string, string) error
 	lookupMessageDetails     func(context.Context, string, string) (messageDetails, error)
 	lookupReferencedMessage  func(context.Context, string, string) (channels.ReferencedMessage, error)
-	lookupChatName           func(context.Context, string) (string, error)
+	lookupChatName           func(context.Context, string) (chatDetails, error)
 	listGroups               func(context.Context) ([]channels.Group, error)
 	listGroupMembers         func(context.Context, string) ([]channels.Sender, error)
 	resolveOwnerIDs          func(context.Context) ([]string, error)
@@ -547,8 +551,10 @@ func referencedMessageFromAPI(item *larkim.Message, expectedChatID string) (chan
 	return message, nil
 }
 
+type chatDetails struct{ name, mode string }
+
 type chatNameCacheEntry struct {
-	name      string
+	chatDetails
 	expiresAt time.Time
 }
 
@@ -677,12 +683,12 @@ func (a *Adapter) receive(ctx context.Context, event *larkim.P2MessageReceiveV1)
 	if threadID == "" {
 		threadID = details.threadID
 	}
-	chatName := ""
+	var chat chatDetails
 	if normalized.ChatType == "group" {
-		chatName, _ = a.resolveChatName(ctx, normalized.ChatID)
+		chat, _ = a.resolveChatDetails(ctx, normalized.ChatID)
 	}
 	startsConversation := normalized.ChatType == "group" && rootID == normalized.MessageID
-	in := channels.InboundMessage{EventID: normalized.EventID, MessageID: normalized.MessageID, ParentMessageID: rawParentID, ChatID: normalized.ChatID, ChatType: normalized.ChatType, ChatName: chatName, RootID: rootID, ThreadID: threadID, Sender: channels.Sender{ID: normalized.UserID, DisplayName: details.senderName}, Text: strings.TrimSpace(text), Images: images, MentionedBot: mentioned, ConversationKey: normalized.ChatID + "\x00" + rootID, StartsConversation: startsConversation, TriggerAllowed: !startsConversation || mentioned, CreatedAt: created}
+	in := channels.InboundMessage{EventID: normalized.EventID, MessageID: normalized.MessageID, ParentMessageID: rawParentID, ChatID: normalized.ChatID, ChatType: normalized.ChatType, ChatName: chat.name, ChatMode: chat.mode, RootID: rootID, ThreadID: threadID, Sender: channels.Sender{ID: normalized.UserID, DisplayName: details.senderName}, Text: strings.TrimSpace(text), Images: images, MentionedBot: mentioned, ConversationKey: normalized.ChatID + "\x00" + rootID, StartsConversation: startsConversation, TriggerAllowed: !startsConversation || mentioned, CreatedAt: created}
 	if in.RootID != "" {
 		in.ConversationName = topicDisplayName(in.Text)
 	}
@@ -712,38 +718,39 @@ func (a *Adapter) ResolveInboundImages(ctx context.Context, images []channels.In
 	return resolved, nil
 }
 
-func (a *Adapter) resolveChatName(ctx context.Context, chatID string) (string, error) {
+func (a *Adapter) resolveChatDetails(ctx context.Context, chatID string) (chatDetails, error) {
 	now := time.Now()
 	a.mu.RLock()
 	cached, found := a.chatNames[chatID]
 	a.mu.RUnlock()
-	if found && cached.name != "" && now.Before(cached.expiresAt) {
-		return cached.name, nil
+	if found && cached.chatDetails != (chatDetails{}) && now.Before(cached.expiresAt) {
+		return cached.chatDetails, nil
 	}
 	if a.lookupChatName == nil {
-		return "", nil
+		return chatDetails{}, nil
 	}
 	value, err, _ := a.chatLookup.Do(chatID, func() (any, error) {
 		resolved, lookupErr := a.lookupChatName(ctx, chatID)
-		if lookupErr == nil && resolved != "" {
+		if lookupErr == nil && resolved != (chatDetails{}) {
 			a.mu.Lock()
 			if a.chatNames == nil {
 				a.chatNames = make(map[string]chatNameCacheEntry)
 			}
-			a.chatNames[chatID] = chatNameCacheEntry{name: resolved, expiresAt: time.Now().Add(chatNameCacheTTL)}
+			a.chatNames[chatID] = chatNameCacheEntry{chatDetails: resolved, expiresAt: time.Now().Add(chatNameCacheTTL)}
 			a.mu.Unlock()
 		}
 		return resolved, lookupErr
 	})
 	if err != nil {
-		return "", err
+		return chatDetails{}, err
 	}
-	name, _ := value.(string)
+	name, _ := value.(chatDetails)
 	return name, nil
 }
 
 func (a *Adapter) ResolveConversationName(ctx context.Context, chatID string) (string, error) {
-	return a.resolveChatName(ctx, chatID)
+	details, err := a.resolveChatDetails(ctx, chatID)
+	return details.name, err
 }
 
 func topicDisplayName(text string) string {

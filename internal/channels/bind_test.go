@@ -168,7 +168,7 @@ func startBindingService(t *testing.T, aliases []BindAlias) (*Service, *Store, *
 }
 
 func groupMessage(id, sender, text string, mentioned bool) InboundMessage {
-	return InboundMessage{MessageID: id, ChatID: "chat-1", ChatType: "group", ChatName: "Oncall room", Sender: Sender{ID: sender}, Text: text, MentionedBot: mentioned, CreatedAt: time.Now()}
+	return InboundMessage{MessageID: id, ChatID: "chat-1", ChatType: "group", ChatMode: ChatModeGroup, ChatName: "Oncall room", Sender: Sender{ID: sender}, Text: text, MentionedBot: mentioned, CreatedAt: time.Now()}
 }
 
 func TestOwnerBindsUnboundGroupFromChat(t *testing.T) {
@@ -537,7 +537,7 @@ func TestCommandFailureShowsOnlyPublicMessages(t *testing.T) {
 
 // Every alias name that can be saved must reach /bind as one word.
 func TestSavedAliasNamesAreReachableFromBind(t *testing.T) {
-	aliases, err := normalizeBindAliases([]BindAlias{{Name: "值班助手", Target: "workspace_a"}, {Name: "on-call_2", Target: "sess_b"}})
+	aliases, err := normalizeBindAliases([]BindAlias{{Name: "值班助手", Target: "workspace_a"}, {Name: "on-call_2", Target: "sess_b"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -856,5 +856,95 @@ func TestUnbindKeepsARebindMadeWhileItRuns(t *testing.T) {
 				t.Fatalf("after retry group = %+v err=%v", group, err)
 			}
 		})
+	}
+}
+
+type idleBindingDispatcher struct {
+	bindingDispatcher
+	busy bool
+}
+
+func (d idleBindingDispatcher) GuardIdleChannelSession(context.Context, string) (func(), error) {
+	if d.busy {
+		return nil, NewChatError(nil, "the shared session is still running")
+	}
+	return func() {}, nil
+}
+
+func TestOwnerSwitchesModesWithoutLosingTopicsOrSharedSession(t *testing.T) {
+	service, store, adapter, dispatcher, ctx := startBindingService(t, []BindAlias{{Name: "oncall", Target: "workspace_oncall"}})
+	n := 0
+	send := func(cmd, mode, want string, topLevel bool) {
+		t.Helper()
+		n++
+		in := groupMessage(fmt.Sprint(n), "owner-1", cmd, true)
+		in.ChatMode, in.StartsConversation = mode, topLevel
+		if !topLevel {
+			in.RootID = "root-1"
+		}
+		if err := adapter.callbacks.Inbound(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		if reply := adapter.waitReply(t, n); !strings.Contains(reply, want) {
+			t.Fatalf("%s: %s; want %s", cmd, reply, want)
+		}
+		if _, err := store.GetMessageByProviderID(ctx, "connection-1", in.MessageID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("command reached task flow: %v", err)
+		}
+	}
+	const group = ChatModeGroup
+	send("/bind oncall share", group, "/bind oncall shared", true)
+	send("/bind oncall share", ChatModeTopic, "only supports topic", true)
+	send("/bind oncall", group, "each topic", true)
+	<-dispatcher.validated
+	bindTopicSession(t, store)
+	send("/bind oncall shared", group, "next group mention", true)
+	send("/bind oncall", group, "next group mention", true)
+	root, err := store.GetConversationByScope(ctx, "connection-1", "chat-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.SessionID = "sess_shared"
+	if _, err = store.PutConversation(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	oldReply := groupMessage("reply", "owner-1", "continue", false)
+	oldReply.RootID, oldReply.TriggerAllowed = "root-1", true
+	if err := adapter.callbacks.Inbound(ctx, oldReply); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case task := <-dispatcher.called:
+		if task.SessionID != "sess_topic" {
+			t.Fatalf("routed to %s", task.SessionID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("old topic was not admitted")
+	}
+	send("/new", group, "main chat", false)
+	send("/mode topic", group, "each topic", true)
+	send("/new", group, "shared mode", true)
+	send("/mode shared", group, "shares Session sess_shared", true)
+	service.SetDispatcher(idleBindingDispatcher{dispatcher, true})
+	send("/new", group, "still running", true)
+	send("/mode", group, "shared", true)
+	service.SetDispatcher(idleBindingDispatcher{dispatcher, false})
+	send("/new", group, "next group mention", true)
+	send("/new", group, "next group mention", true)
+	root, err = store.GetConversationByScope(ctx, "connection-1", "chat-1", "")
+	if err != nil || root.SessionID != "" || root.parkedSessionID != "" {
+		t.Fatalf("reset=%+v err=%v", root, err)
+	}
+	// A chosen replacement on the topic -> shared transition supersedes even
+	// pending deliveries to the old parked Session.
+	root.SessionID = "sess_original"
+	if _, err = store.PutConversation(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	send("/mode topic", group, "each topic", true)
+	send("/bind sess_shared", group, "shares Session sess_shared", true)
+	root, err = store.GetConversationByScope(ctx, "connection-1", "chat-1", "")
+	if err != nil || root.parkedSessionID != "" || root.SessionID != "sess_shared" {
+		t.Fatalf("replaced=%+v err=%v", root, err)
 	}
 }

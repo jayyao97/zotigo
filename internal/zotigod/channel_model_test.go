@@ -104,6 +104,7 @@ func newChannelModelFixture(t *testing.T) (*handler, http.Handler, *zotigosessio
 // agent, so the queued work keeps the model it was sent with.
 func TestChannelModelSwitchRequiresAnIdleSession(t *testing.T) {
 	h, _, sessionStore, source := newChannelModelFixture(t)
+	h.channels.SetDispatcher(h)
 	ctx := context.Background()
 	for _, test := range []struct {
 		id     string
@@ -132,6 +133,28 @@ func TestChannelModelSwitchRequiresAnIdleSession(t *testing.T) {
 		if stored, _ := sessionStore.Get(ctx, test.id); !test.want(stored) {
 			t.Fatalf("%s after switch: %+v", test.id, stored.Metadata)
 		}
+		rows, err := h.channels.ListConversations(ctx, "connection-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row channels.Conversation
+		for _, candidate := range rows {
+			if candidate.SessionID == test.id {
+				row = candidate
+				break
+			}
+		}
+		current, err := h.ChannelSessionRuntime(ctx, test.id)
+		if err != nil || row.RuntimeSource != "session" || row.ProfileName != current.ProfileName || row.Model != current.Model || row.ReasoningEffort != current.ReasoningEffort {
+			t.Fatalf("binding after switch: %+v, current=%+v err=%v", row, current, err)
+		}
+		// An unrelated edit echoes the settings just returned by GET, including for
+		// a Session whose original Channel snapshot predates the model switch.
+		saved, err := h.channels.PutConversation(ctx, row.ID, channels.ConversationInput{Enabled: true, SessionID: row.SessionID, Agent: &row.Agent, Model: &row.Model, ReasoningEffort: &row.ReasoningEffort, ProfileName: &row.ProfileName, DisplayName: "renamed"})
+		if err != nil || saved.Model != row.Model || saved.ProfileName != row.ProfileName {
+			t.Fatalf("update after switch: %+v err=%v", saved, err)
+		}
+
 	}
 }
 
