@@ -14,6 +14,11 @@ import (
 func convertToAnthropicParams(msgs []protocol.Message, toolsList []tools.Tool, toolChoice providers.ToolChoice) (anthropic.MessageNewParams, error) {
 	msgs = providers.MergeConsecutiveUserMessages(msgs)
 
+	toolByName := make(map[string]tools.Tool, len(toolsList))
+	for _, t := range toolsList {
+		toolByName[t.Name()] = t
+	}
+
 	var anthropicMsgs []anthropic.MessageParam
 	var systemTexts []string
 
@@ -71,10 +76,10 @@ func convertToAnthropicParams(msgs []protocol.Message, toolsList []tools.Tool, t
 				case protocol.ContentTypeToolCall:
 					if p.ToolCall != nil {
 						tc := p.ToolCall
-						// Best-effort parse: a malformed argument string falls
-						// back to nil and the SDK rejects it downstream.
-						var inputMap map[string]interface{}
-						_ = json.Unmarshal([]byte(tc.Arguments), &inputMap)
+						inputMap, err := providers.ParseToolCallInputObject(tc.ID, tc.Name, tc.Arguments, toolByName[tc.Name])
+						if err != nil {
+							return anthropic.MessageNewParams{}, err
+						}
 
 						parts = append(parts, anthropic.ContentBlockParamUnion{
 							OfToolUse: &anthropic.ToolUseBlockParam{

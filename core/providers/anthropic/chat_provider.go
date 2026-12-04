@@ -2,6 +2,8 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/jayyao97/zotigo/core/protocol"
@@ -58,6 +60,11 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 	}
 	applyThinkingConfig(&params, level)
 
+	toolByName := make(map[string]tools.Tool, len(toolsList))
+	for _, t := range toolsList {
+		toolByName[t.Name()] = t
+	}
+
 	stream := p.client.Messages.NewStreaming(ctx, params)
 
 	ch := make(chan protocol.Event)
@@ -69,6 +76,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		contentIndex := 0
 		toolCallIndex := 0
 		currentToolCall := &protocol.ToolCall{}
+		currentToolStartInput := ""
 		inToolUse := false
 		inThinking := false
 		var thinkingText string
@@ -107,6 +115,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 						ID:    event.ContentBlock.ID,
 						Name:  event.ContentBlock.Name,
 					}
+					currentToolStartInput = encodeNonEmptyStartInput(event.ContentBlock.Input)
 					ch <- protocol.Event{
 						Type:  protocol.EventTypeToolCallDelta,
 						Index: toolCallIndex,
@@ -155,6 +164,13 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 
 			case "content_block_stop":
 				if inToolUse {
+					if strings.TrimSpace(currentToolCall.Arguments) == "" && currentToolStartInput != "" {
+						currentToolCall.Arguments = currentToolStartInput
+					}
+					currentToolCall.Arguments = providers.NormalizeToolCallArguments(
+						currentToolCall.Arguments,
+						toolByName[currentToolCall.Name],
+					)
 					ch <- protocol.Event{
 						Type:     protocol.EventTypeToolCallEnd,
 						Index:    toolCallIndex,
@@ -162,6 +178,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 					}
 					toolCallIndex++
 					inToolUse = false
+					currentToolStartInput = ""
 				} else if inThinking {
 					ch <- protocol.Event{
 						Type:  protocol.EventTypeContentEnd,
@@ -209,6 +226,18 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 	}()
 
 	return ch, nil
+}
+
+func encodeNonEmptyStartInput(input any) string {
+	obj, ok := input.(map[string]any)
+	if !ok || len(obj) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func applyThinkingConfig(params *anthropic.MessageNewParams, level string) {

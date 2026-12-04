@@ -293,11 +293,16 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 					break
 				}
 
-				outCh <- evt
-
 				if evt.Type == protocol.EventTypeToolCallEnd && evt.ToolCall != nil {
-					currentToolCalls = append(currentToolCalls, evt.ToolCall)
+					tc := *evt.ToolCall
+					a.mu.RLock()
+					tool := a.tools[tc.Name]
+					a.mu.RUnlock()
+					tc.Arguments = providers.NormalizeToolCallArguments(tc.Arguments, tool)
+					evt.ToolCall = &tc
+					currentToolCalls = append(currentToolCalls, &tc)
 				}
+				outCh <- evt
 				if evt.Type == protocol.EventTypeContentDelta && evt.ContentPartDelta != nil {
 					if evt.ContentPartDelta.Type == protocol.ContentTypeReasoning {
 						currentReasoning += evt.ContentPartDelta.Text
