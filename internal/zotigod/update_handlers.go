@@ -1,10 +1,42 @@
 package zotigod
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/jayyao97/zotigo/internal/update"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 )
+
+// backgroundTaskRef is a Codex command still running after its turn. Applying
+// a daemon update restarts the daemon, which ends these commands.
+type backgroundTaskRef struct {
+	SessionID    string `json:"session_id"`
+	SessionTitle string `json:"session_title,omitempty"`
+	ItemID       string `json:"item_id"`
+}
+
+type updateStatusResponse struct {
+	update.Status
+	AffectedBackgroundTasks []backgroundTaskRef `json:"affected_background_tasks,omitempty"`
+}
+
+func (h *handler) backgroundTasks(ctx context.Context) []backgroundTaskRef {
+	if h.workers == nil {
+		return nil
+	}
+	var tasks []backgroundTaskRef
+	for _, entry := range h.workers.AllBackgroundTerminals() {
+		task := backgroundTaskRef{SessionID: entry.SessionID, ItemID: entry.Terminal.ItemID}
+		if h.catalog != nil {
+			if organization, err := h.catalog.GetSessionOrganization(ctx, entry.SessionID); err == nil && organization.Title != nil {
+				task.SessionTitle = *organization.Title
+			}
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks
+}
 
 func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 	if h.updater == nil {
@@ -17,7 +49,7 @@ func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 500, err.Error())
 			return
 		}
-		writeAPIJSON(w, 200, status)
+		writeAPIJSON(w, 200, updateStatusResponse{Status: status, AffectedBackgroundTasks: h.backgroundTasks(r.Context())})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -27,19 +59,29 @@ func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Action  string `json:"action"`
 		Channel string `json:"channel"`
+		// InterruptBackgroundTasks acknowledges that running background
+		// commands will end when the daemon restarts.
+		InterruptBackgroundTasks bool `json:"interrupt_background_tasks"`
 	}
 	if err := readOptionalJSON(r, &request); err != nil {
 		writeAPIError(w, 400, "invalid update request")
 		return
 	}
-	var result any
+	var result update.Status
 	var err error
 	switch request.Action {
 	case "check":
 		result, err = h.updater.Check(r.Context())
 	case "channel":
 		result, err = h.updater.SetChannel(request.Channel)
-	case "prepare", "apply":
+	case "prepare":
+		result, err = h.updater.Start(request.Action)
+	case "apply":
+		if tasks := h.backgroundTasks(r.Context()); len(tasks) > 0 && !request.InterruptBackgroundTasks {
+			// The caller re-reads GET /updates for the current list to confirm.
+			writeAPIErrorCode(w, http.StatusConflict, "background_tasks_active", "running background commands will end when the daemon restarts; confirm interrupt_background_tasks to update anyway")
+			return
+		}
 		result, err = h.updater.Start(request.Action)
 	case "cancel":
 		result, err = h.updater.CancelWaiting()
@@ -51,7 +93,7 @@ func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 409, err.Error())
 		return
 	}
-	writeAPIJSON(w, 200, result)
+	writeAPIJSON(w, 200, updateStatusResponse{Status: result, AffectedBackgroundTasks: h.backgroundTasks(r.Context())})
 }
 
 func (h *handler) handleUpdateDrain(w http.ResponseWriter, r *http.Request) {

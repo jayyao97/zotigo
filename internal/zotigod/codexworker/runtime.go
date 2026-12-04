@@ -16,34 +16,38 @@ import (
 )
 
 type Runtime struct {
-	cfg                  Config
-	store                zotigosession.Store
-	writer               *workerbase.Writer
-	app                  codexapp.RPC
-	threadID             string
-	activeTurnID         string
-	commandSequence      uint64
-	messagePending       bool
-	turnStarted          time.Time
-	turnModel            string
-	turnUsage            protocol.Usage
-	totalUsage           protocol.Usage
-	hasTotalUsage        bool
-	messages             map[string]string
-	messageOrder         []string
-	displayItems         map[string]codexActiveDisplayItem
-	toolNames            map[string]string
-	toolArguments        map[string]string
-	toolNativeNames      map[string]string
-	toolOrder            []string
-	hooks                workerbase.HookDispatcher
-	skills               *skills.SkillManager
-	skillTempDir         string
-	skillPaths           map[string]string
-	interactions         map[string]codexPendingInteraction
-	approvals            map[string]codexPendingApproval
-	runtimeToolResults   <-chan wire.RuntimeToolResult
-	activeRequestContext *protocol.RequestContext
+	cfg                     Config
+	store                   zotigosession.Store
+	writer                  *workerbase.Writer
+	app                     codexapp.RPC
+	threadID                string
+	activeTurnID            string
+	commandSequence         uint64
+	messagePending          bool
+	turnStarted             time.Time
+	turnModel               string
+	turnUsage               protocol.Usage
+	totalUsage              protocol.Usage
+	hasTotalUsage           bool
+	messages                map[string]string
+	messageOrder            []string
+	displayItems            map[string]codexActiveDisplayItem
+	toolNames               map[string]string
+	toolArguments           map[string]string
+	toolNativeNames         map[string]string
+	toolOrder               []string
+	hooks                   workerbase.HookDispatcher
+	skills                  *skills.SkillManager
+	skillTempDir            string
+	skillPaths              map[string]string
+	interactions            map[string]codexPendingInteraction
+	approvals               map[string]codexPendingApproval
+	runtimeToolResults      <-chan wire.RuntimeToolResult
+	activeRequestContext    *protocol.RequestContext
+	background              map[string]*backgroundCommand
+	backgroundReported      []wire.BackgroundTerminal
+	backgroundReportPending bool
+	idleDeferred            bool
 }
 
 // RuntimeForTest carries the parts NewRuntimeForTest assembles.
@@ -208,7 +212,7 @@ func (r *Runtime) Close() error {
 			return errors.Join(interruptErr, err)
 		}
 	}
-	if err := r.finishPendingTools("codex worker disconnected"); err != nil {
+	if err := r.finishPendingToolsWithReason("codex worker disconnected"); err != nil {
 		return errors.Join(interruptErr, err)
 	}
 	duration := int64(0)

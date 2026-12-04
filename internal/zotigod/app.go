@@ -322,6 +322,10 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 					handler.workers.SendRuntimeToolResult(sessionID, generation, result)
 				}()
 			}
+		case wire.MessageBackgroundTerminals:
+			if msg.BackgroundTerminals != nil {
+				handler.workers.UpdateBackgroundTerminals(sessionID, generation, *msg.BackgroundTerminals)
+			}
 		case wire.MessageIdle:
 			if msg.Idle != nil {
 				idle := *msg.Idle

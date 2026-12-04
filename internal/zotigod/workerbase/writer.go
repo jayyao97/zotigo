@@ -179,6 +179,20 @@ func (w *Writer) SendIdle(ctx context.Context, idle wire.Idle) error {
 	}
 }
 
+func (w *Writer) SendBackgroundTerminals(ctx context.Context, state wire.BackgroundTerminals) error {
+	sendCtx, cancel := context.WithTimeout(ctx, HTTPTimeout)
+	defer cancel()
+	msg := wire.Message{Type: wire.MessageBackgroundTerminals, BackgroundTerminals: &state}
+	select {
+	case <-sendCtx.Done():
+		return sendCtx.Err()
+	case <-w.done:
+		return errors.New("worker connection is closed")
+	case w.sendCh <- msg:
+		return nil
+	}
+}
+
 func (w *Writer) SendWorking(ctx context.Context) error {
 	workingCtx, cancel := context.WithTimeout(ctx, HTTPTimeout)
 	defer cancel()

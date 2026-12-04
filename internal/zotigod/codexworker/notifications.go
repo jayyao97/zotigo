@@ -185,6 +185,10 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if err := sonic.Unmarshal(message.Params, &completed); err != nil {
 			return err
 		}
+		// Late completion for a commandExecution that outlived its turn.
+		if command, tracked := r.background[completed.Item.ID]; tracked && completed.ThreadID == r.threadID && !r.matchesActiveItem(completed.ThreadID, completed.TurnID, completed.Item.ID) {
+			return r.completeBackgroundCommand(ctx, completed.Item, command)
+		}
 		if !r.matchesActiveItem(completed.ThreadID, completed.TurnID, completed.Item.ID) {
 			return nil
 		}
@@ -248,6 +252,11 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			}
 			r.dispatchPostToolUse(ctx, completed.Item.ID, result, codexToolResultStatus(completed.Item.Status, result))
 			r.forgetTool(completed.Item.ID)
+			// A poll during the turn may already track this command.
+			if _, tracked := r.background[completed.Item.ID]; tracked {
+				delete(r.background, completed.Item.ID)
+				r.reportBackground(ctx)
+			}
 			return nil
 		}
 	case "turn/completed":
@@ -291,7 +300,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if duration == 0 && !r.turnStarted.IsZero() {
 			duration = time.Since(r.turnStarted).Milliseconds()
 		}
-		if err := r.finishPendingTools("codex turn completed before tool result"); err != nil {
+		if err := r.finishPendingTools(ctx); err != nil {
 			return err
 		}
 		usage := r.turnUsage.Normalized()
@@ -320,10 +329,8 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		r.toolArguments = make(map[string]string)
 		r.toolNativeNames = make(map[string]string)
 		r.toolOrder = nil
-		if r.writer != nil && !r.messagePending {
-			if err := r.writer.SendIdle(ctx, wire.Idle{CommandSequence: commandSequence}); err != nil {
-				return err
-			}
+		if err := r.sendIdle(ctx, commandSequence); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -417,7 +424,7 @@ func (r *Runtime) forgetTool(itemID string) {
 	}
 }
 
-func (r *Runtime) finishPendingTools(reason string) error {
+func (r *Runtime) finishPendingToolsWithReason(reason string) error {
 	for _, itemID := range r.toolOrder {
 		name := r.toolNames[itemID]
 		if name == "" {
@@ -442,20 +449,120 @@ func (r *Runtime) finishPendingTools(reason string) error {
 	return nil
 }
 
+// finishPendingTools records every tool still open at turn/completed. A
+// command that Codex still lists is shown as running in the background; a
+// command whose liveness cannot be queried is tracked as unverified; anything
+// else is "exit status not received". turn/completed never implies failure.
+func (r *Runtime) finishPendingTools(ctx context.Context) error {
+	var list []codexBackgroundTerminal
+	var listErr error
+	queried := r.app != nil && r.threadID != "" && (len(r.toolOrder) > 0 || len(r.background) > 0)
+	if queried {
+		list, listErr = r.listBackgroundTerminals(ctx)
+	}
+	live := make(map[string]string, len(list))
+	for _, terminal := range list {
+		live[terminal.ItemID] = terminal.ProcessID
+	}
+	for _, itemID := range r.toolOrder {
+		name := r.toolNames[itemID]
+		if name == "" {
+			continue
+		}
+		tool := codexBackgroundToolContext{
+			TurnID:     r.activeTurnID,
+			ToolName:   name,
+			NativeName: r.toolNativeNames[itemID],
+			Arguments:  r.toolArguments[itemID],
+		}
+		if processID, alive := live[itemID]; alive {
+			r.trackBackground(itemID, &backgroundCommand{state: backgroundRunning, processID: processID, tool: tool})
+			if err := r.appendBackgroundRunning(itemID, name, processID); err != nil {
+				return err
+			}
+			continue
+		}
+		result := exitStatusUnknownResult(itemID, name)
+		if err := r.Append(zotigosession.DisplayItem{
+			Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
+			Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: result}},
+		}); err != nil {
+			return err
+		}
+		if listErr != nil && tool.NativeName == "commandExecution" {
+			// Provisional until a later query confirms or rules it out.
+			r.trackBackground(itemID, &backgroundCommand{state: backgroundUnverified, tool: tool})
+			continue
+		}
+		r.dispatchPostToolUseWithContext(context.Background(), itemID, result, "unknown", tool)
+	}
+	r.toolNames = make(map[string]string)
+	r.toolArguments = make(map[string]string)
+	r.toolNativeNames = make(map[string]string)
+	r.toolOrder = nil
+	if !queried {
+		return nil
+	}
+	// A successful snapshot also covers commands no tool call here tracked.
+	return r.reconcileBackground(ctx, list, listErr)
+}
+
+// completeBackgroundCommand records the real result of a command that
+// outlived its turn, using the context of the original tool call.
+func (r *Runtime) completeBackgroundCommand(ctx context.Context, item ThreadItem, command *backgroundCommand) error {
+	delete(r.background, item.ID)
+	toolName := command.tool.ToolName
+	if toolName == "" {
+		toolName = "shell"
+	}
+	result, ok, err := codexToolResult(item, toolName)
+	if err != nil {
+		return err
+	}
+	if ok {
+		cleanup, err := persistCodexToolResultMedia(context.Background(), r.store, r.cfg.SessionStoreRoot, r.cfg.SessionID, result)
+		if err != nil {
+			return err
+		}
+		if err := r.Append(zotigosession.DisplayItem{
+			Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
+			Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: result}},
+		}); err != nil {
+			cleanup()
+			return err
+		}
+		r.dispatchPostToolUseWithContext(ctx, item.ID, result, codexToolResultStatus(item.Status, result), command.tool)
+	}
+	r.reportBackground(ctx)
+	return nil
+}
+
 func (r *Runtime) dispatchPostToolUse(ctx context.Context, itemID string, result *zotigosession.DisplayToolResult, status string) {
+	r.dispatchPostToolUseWithContext(ctx, itemID, result, status, codexBackgroundToolContext{
+		TurnID:     r.activeTurnID,
+		ToolName:   r.toolNames[itemID],
+		NativeName: r.toolNativeNames[itemID],
+		Arguments:  r.toolArguments[itemID],
+	})
+}
+
+func (r *Runtime) dispatchPostToolUseWithContext(ctx context.Context, itemID string, result *zotigosession.DisplayToolResult, status string, toolCtx codexBackgroundToolContext) {
 	if r == nil || r.hooks == nil || result == nil {
 		return
 	}
 	name := result.ToolName
-	nativeName := r.toolNativeNames[itemID]
+	if name == "" {
+		name = toolCtx.ToolName
+	}
+	nativeName := toolCtx.NativeName
 	if nativeName == "" {
 		nativeName = name
 	}
 	event := hooks.NewEvent(hooks.PostToolUse, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory)
-	event.TurnID = r.activeTurnID
+	event.TurnID = toolCtx.TurnID
 	event.Tool = &hooks.ToolPayload{
 		CallID: itemID, Name: name, NativeName: nativeName,
-		Input:  hooks.DecodeToolInput(r.toolArguments[itemID]),
+		Input:  hooks.DecodeToolInput(toolCtx.Arguments),
 		Result: hooks.NewToolResult(status, result.Text),
 	}
 	r.hooks.Dispatch(ctx, event)

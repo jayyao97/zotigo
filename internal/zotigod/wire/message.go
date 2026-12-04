@@ -31,6 +31,7 @@ const (
 	MessageIdle                    MessageType = "idle"
 	MessageRuntimeToolRequest      MessageType = "runtime_tool_request"
 	MessageRuntimeToolResult       MessageType = "runtime_tool_result"
+	MessageBackgroundTerminals     MessageType = "background_terminals"
 )
 
 // Message is the single frame type of the daemon↔worker WebSocket. Type names
@@ -55,6 +56,21 @@ type Message struct {
 	Idle                    *Idle                    `json:"idle,omitempty"`
 	RuntimeToolRequest      *RuntimeToolRequest      `json:"runtime_tool_request,omitempty"`
 	RuntimeToolResult       *RuntimeToolResult       `json:"runtime_tool_result,omitempty"`
+	BackgroundTerminals     *BackgroundTerminals     `json:"background_terminals,omitempty"`
+}
+
+// BackgroundTerminal is a Codex command that outlived its turn. Verified is
+// false while the worker could not yet confirm it with a successful query.
+type BackgroundTerminal struct {
+	ItemID    string `json:"item_id"`
+	ProcessID string `json:"process_id,omitempty"`
+	Verified  bool   `json:"verified"`
+}
+
+// BackgroundTerminals is the worker's complete set of commands that keep it
+// alive. An empty set lets the daemon resume idle reclaim.
+type BackgroundTerminals struct {
+	Terminals []BackgroundTerminal `json:"terminals"`
 }
 
 type Idle struct {

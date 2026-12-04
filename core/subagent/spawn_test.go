@@ -676,6 +676,226 @@ func TestSpawnToolPropagatesManualPolicyWhenParentCanApprove(t *testing.T) {
 	}
 }
 
+func TestSpawnTool_SchemaIncludesOptionalProfile(t *testing.T) {
+	spawn := NewSpawnTool(config.ProfileConfig{}, nil)
+	schema, ok := spawn.Schema().(map[string]any)
+	if !ok {
+		t.Fatalf("Schema() = %T, want map[string]any", spawn.Schema())
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("properties = %T", schema["properties"])
+	}
+	profileProp, ok := props["profile"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing profile property in schema: %#v", props)
+	}
+	if profileProp["type"] != "string" {
+		t.Fatalf("profile.type = %v, want string", profileProp["type"])
+	}
+	required, _ := schema["required"].([]string)
+	for _, r := range required {
+		if r == "profile" {
+			t.Fatalf("profile must be optional, but found in required: %v", required)
+		}
+	}
+}
+
+func TestSpawnTool_ProfileOverrideIsolationAndErrors(t *testing.T) {
+	var mu sync.Mutex
+	var usedModels []string
+
+	providerName := "spawn_profile_override_test"
+	providers.Register(providerName, func(cfg config.ProfileConfig) (providers.Provider, error) {
+		mu.Lock()
+		usedModels = append(usedModels, cfg.Model)
+		mu.Unlock()
+		return &spawnRecordingProvider{
+			name:     providerName,
+			response: "report from " + cfg.Model,
+		}, nil
+	})
+
+	parentProfile := config.ProfileConfig{Provider: providerName, Model: "parent-claude"}
+	altProfile := config.ProfileConfig{Provider: providerName, Model: "gemini-2.5-pro"}
+	appCfg := &config.Config{
+		DefaultProfile: "parent",
+		Profiles: map[string]config.ProfileConfig{
+			"parent":      parentProfile,
+			"gemini-neon": altProfile,
+		},
+	}
+
+	spawn := NewSpawnTool(
+		parentProfile,
+		[]tools.Tool{&builtin.ReadFileTool{}, &builtin.WriteFileTool{}},
+		WithProfileResolver(func(_ string, name string) (config.ProfileConfig, error) {
+			_, resolved, err := appCfg.ResolveProfile(name)
+			return resolved, err
+		}),
+	)
+	exec := newSpawnTestExecutor(t)
+	ctx := context.Background()
+
+	// 1. Omitting profile uses parent's current profile.
+	resDefault, err := spawn.Execute(ctx, exec, `{"description":"default run","prompt":"Check default"}`)
+	if err != nil {
+		t.Fatalf("default Execute: %v", err)
+	}
+	if !strings.Contains(spawnTestOutputText(t, resDefault), "report from parent-claude") {
+		t.Fatalf("default output = %q", spawnTestOutputText(t, resDefault))
+	}
+
+	// 2. Explicit profile overrides only this call.
+	resOverride, err := spawn.Execute(ctx, exec, `{"description":"review","prompt":"Review code","profile":"gemini-neon","agent_type":"explore"}`)
+	if err != nil {
+		t.Fatalf("override Execute: %v", err)
+	}
+	if !strings.Contains(spawnTestOutputText(t, resOverride), "report from gemini-2.5-pro") {
+		t.Fatalf("override output = %q", spawnTestOutputText(t, resOverride))
+	}
+
+	// 3. Sibling spawn without profile still uses parent's profile (no pollution).
+	resSibling, err := spawn.Execute(ctx, exec, `{"description":"sibling run","prompt":"Check sibling"}`)
+	if err != nil {
+		t.Fatalf("sibling Execute: %v", err)
+	}
+	if !strings.Contains(spawnTestOutputText(t, resSibling), "report from parent-claude") {
+		t.Fatalf("sibling output = %q", spawnTestOutputText(t, resSibling))
+	}
+
+	// 4. Parent's stored cfg is untouched.
+	spawn.mu.RLock()
+	gotParentModel := spawn.cfg.Model
+	spawn.mu.RUnlock()
+	if gotParentModel != "parent-claude" {
+		t.Fatalf("parent SpawnTool.cfg.Model = %q, want parent-claude", gotParentModel)
+	}
+
+	// 5. Unknown profile returns a clear error without silently falling back.
+	_, err = spawn.Execute(ctx, exec, `{"description":"bad profile","prompt":"Test","profile":"does-not-exist"}`)
+	if err == nil {
+		t.Fatal("expected error for unknown profile, got nil")
+	}
+	if !strings.Contains(err.Error(), "does-not-exist") || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unexpected error for unknown profile: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	wantModels := []string{"parent-claude", "gemini-2.5-pro", "parent-claude"}
+	if len(usedModels) != len(wantModels) {
+		t.Fatalf("usedModels = %v, want %v", usedModels, wantModels)
+	}
+	for i := range wantModels {
+		if usedModels[i] != wantModels[i] {
+			t.Fatalf("usedModels[%d] = %q, want %q (full: %v)", i, usedModels[i], wantModels[i], usedModels)
+		}
+	}
+}
+
+func TestSpawnTool_ProfileOverrideResolvesFromProjectConfigWhenNoResolverInjected(t *testing.T) {
+	providerName := "spawn_profile_workdir_config_test"
+	providers.Register(providerName, func(cfg config.ProfileConfig) (providers.Provider, error) {
+		return &spawnRecordingProvider{
+			name:     providerName,
+			response: "workdir-report:" + cfg.Model,
+		}, nil
+	})
+
+	dir := t.TempDir()
+	cfgYAML := fmt.Sprintf("default_profile: main\nprofiles:\n  main:\n    provider: %s\n    model: main-model\n  gemini-neon:\n    provider: %s\n    model: gemini-neon-model\n", providerName, providerName)
+	if err := os.WriteFile(filepath.Join(dir, "zotigo.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exec, err := executor.NewLocalExecutor(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exec.Close()
+
+	spawn := NewSpawnTool(
+		config.ProfileConfig{Provider: providerName, Model: "main-model"},
+		[]tools.Tool{&builtin.ReadFileTool{}},
+	)
+	res, err := spawn.Execute(context.Background(), exec, `{"description":"review","prompt":"Inspect","profile":"gemini-neon"}`)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(spawnTestOutputText(t, res), "workdir-report:gemini-neon-model") {
+		t.Fatalf("output = %q", spawnTestOutputText(t, res))
+	}
+	if _, err := spawn.Execute(context.Background(), exec, `{"description":"bad","prompt":"Inspect","profile":"missing-profile"}`); err == nil || !strings.Contains(err.Error(), "missing-profile") {
+		t.Fatalf("expected error mentioning missing-profile, got %v", err)
+	}
+}
+
+func TestSpawnTool_ProfileOverridePreservesApprovalAndToolScope(t *testing.T) {
+	providerName := "spawn_profile_scope_test"
+	var recordedTools []string
+	var mu sync.Mutex
+	providers.Register(providerName, func(cfg config.ProfileConfig) (providers.Provider, error) {
+		p := &spawnTraceProvider{name: providerName, toolName: "low_risk_tool"}
+		return &spawnToolCapturingProvider{inner: p, onTools: func(ts []string) {
+			mu.Lock()
+			recordedTools = append([]string(nil), ts...)
+			mu.Unlock()
+		}}, nil
+	})
+
+	tool := &lowRiskSpawnTool{}
+	requests := 0
+	requester := spawnApprovalRequesterFunc(func(_ context.Context, request SpawnApprovalRequest) ([]transport.ApprovalResult, error) {
+		requests++
+		return []transport.ApprovalResult{{ToolCallID: request.Actions[0].ToolCallID, Approved: true}}, nil
+	})
+	altCfg := config.ProfileConfig{Provider: providerName, Model: "alt-model"}
+	spawn := NewSpawnTool(
+		config.ProfileConfig{Provider: providerName, Model: "parent-model"},
+		[]tools.Tool{tool, &builtin.ReadFileTool{}, &builtin.WriteFileTool{}},
+		WithApprovalPolicySource(func() agent.ApprovalPolicy { return agent.ApprovalPolicyManual }),
+		WithSpawnApprovalRequester(requester),
+		WithProfileResolver(func(_ string, name string) (config.ProfileConfig, error) {
+			if name == "gemini-neon" {
+				return altCfg, nil
+			}
+			return config.ProfileConfig{}, fmt.Errorf("profile %q not found", name)
+		}),
+	)
+
+	if _, err := spawn.Execute(context.Background(), newSpawnTestExecutor(t), `{"description":"gated review","prompt":"Run tool","profile":"gemini-neon"}`); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if requests != 1 || tool.calls != 1 {
+		t.Fatalf("approval requests = %d, tool calls = %d; want 1 each", requests, tool.calls)
+	}
+	mu.Lock()
+	gotTools := append([]string(nil), recordedTools...)
+	mu.Unlock()
+	if containsTool(gotTools, "spawn") {
+		t.Fatalf("child agent must not receive spawn tool: %v", gotTools)
+	}
+}
+
+type spawnToolCapturingProvider struct {
+	inner   providers.Provider
+	onTools func([]string)
+}
+
+func (p *spawnToolCapturingProvider) Name() string { return p.inner.Name() }
+
+func (p *spawnToolCapturingProvider) StreamChat(ctx context.Context, messages []protocol.Message, toolList []tools.Tool, opts ...providers.StreamChatOption) (<-chan protocol.Event, error) {
+	names := make([]string, 0, len(toolList))
+	for _, tool := range toolList {
+		names = append(names, tool.Name())
+	}
+	if p.onTools != nil {
+		p.onTools(names)
+	}
+	return p.inner.StreamChat(ctx, messages, toolList, opts...)
+}
+
 func spawnTestOutputText(t *testing.T, result any) string {
 	t.Helper()
 	withText, ok := result.(interface{ ToolOutputText() string })

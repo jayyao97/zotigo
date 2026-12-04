@@ -274,9 +274,15 @@ func (h *handler) handleCompletionTriggers(w http.ResponseWriter, r *http.Reques
 	}
 	items := make([]map[string]any, 0, len(values))
 	for _, value := range values {
+		callbackState, err := h.completionCallbackState(r.Context(), value)
+		if err != nil {
+			writeAPIError(w, 500, err.Error())
+			return
+		}
 		item := map[string]any{
 			"id": value.ID, "title": value.Title, "on_fire": value.OnFire,
 			"expires_at": value.ExpiresAt, "state": value.State,
+			"delivery_mode": value.DeliveryMode, "callback_state": callbackState,
 		}
 		if value.WatchSessionID != "" {
 			item["watch_session_id"] = value.WatchSessionID
@@ -284,4 +290,31 @@ func (h *handler) handleCompletionTriggers(w http.ResponseWriter, r *http.Reques
 		items = append(items, item)
 	}
 	writeAPIJSON(w, 200, map[string]any{"items": items})
+}
+
+// completionCallbackState reports where a trigger's callback is. A fired
+// trigger becomes a queued input; that input's state says whether the
+// callback is still queued, was delivered, or was removed from the queue.
+func (h *handler) completionCallbackState(ctx context.Context, value workspace.CompletionTrigger) (string, error) {
+	switch value.State {
+	case "pending":
+		return "waiting", nil
+	case "cancelled", "expired":
+		return value.State, nil
+	}
+	row, err := h.catalog.QueuedInputByID(ctx, value.SessionID, "completion:"+value.ID)
+	if err != nil {
+		return "", err
+	}
+	if row == nil {
+		// Delivered inputs leave the queue.
+		return "delivered", nil
+	}
+	switch row.State {
+	case "cancelled":
+		return "cancelled", nil
+	case "queued", "paused", "sending":
+		return "queued", nil
+	}
+	return "delivered", nil
 }

@@ -75,6 +75,11 @@ func (r *Runtime) handleCommand(ctx context.Context, command wire.Command, bound
 			return err
 		}
 		r.acknowledgeCommand(command.Sequence)
+		// The daemon cancelled its idle schedule when it sent this command and
+		// no turn will follow, so republish idle with the new sequence.
+		if r.activeTurnID == "" {
+			return r.sendIdle(ctx, r.commandSequence)
+		}
 		return nil
 	default:
 		return fmt.Errorf("codex runtime does not support command %q", command.Type)
@@ -100,10 +105,7 @@ func (r *Runtime) codexTurnIsTerminal(ctx context.Context, turnID string) (bool,
 }
 
 func (r *Runtime) sendIdleAfterPause(ctx context.Context, commandSequence uint64) error {
-	if r.writer == nil || r.messagePending {
-		return nil
-	}
-	return r.writer.SendIdle(ctx, wire.Idle{CommandSequence: commandSequence})
+	return r.sendIdle(ctx, commandSequence)
 }
 
 func (r *Runtime) setApprovalPolicy(ctx context.Context, commandID string, command *wire.ApprovalPolicyCommandPayload) error {
@@ -140,6 +142,24 @@ func (r *Runtime) setApprovalPolicy(ctx context.Context, commandID string, comma
 		return fmt.Errorf("record approval policy change: %w", err)
 	}
 	return nil
+}
+
+// applyQueuedCommand handles the head of the queue. Messages queued behind
+// it count as pending work, so a command that reports idle (such as an
+// approval policy change replayed on restart) does not announce idle ahead
+// of a message that is about to start a turn.
+func (r *Runtime) applyQueuedCommand(ctx context.Context, queue []wire.Command, boundResults <-chan wire.ConversationBoundResult) error {
+	r.messagePending = hasQueuedMessage(queue[1:])
+	return r.handleCommand(ctx, queue[0], boundResults)
+}
+
+func hasQueuedMessage(queue []wire.Command) bool {
+	for _, command := range queue {
+		if command.Type == wire.CommandMessage {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) canApplyCommand(command wire.Command) bool {

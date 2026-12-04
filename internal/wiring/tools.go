@@ -97,6 +97,19 @@ func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
 		if cfg.SpawnApprovalRequester != nil {
 			spawnOpts = append(spawnOpts, subagent.WithSpawnApprovalRequester(cfg.SpawnApprovalRequester))
 		}
+		if cfg.Config != nil {
+			fallbackCfg := cfg.Config
+			spawnOpts = append(spawnOpts, subagent.WithProfileResolver(func(workDir, name string) (config.ProfileConfig, error) {
+				if workDir != "" {
+					if liveCfg, err := config.NewManager().LoadForDir(workDir); err == nil {
+						_, resolved, resolveErr := liveCfg.ResolveProfile(name)
+						return resolved, resolveErr
+					}
+				}
+				_, resolved, err := fallbackCfg.ResolveProfile(name)
+				return resolved, err
+			}))
+		}
 		ag.RegisterTool(subagent.NewSpawnTool(cfg.Profile, childTools, spawnOpts...))
 	}
 
