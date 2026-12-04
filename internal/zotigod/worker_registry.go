@@ -183,7 +183,7 @@ func (r *workerRegistry) CloseWhenIdle(sessionID string, generation string, idle
 	worker.idleCommandSequence = idle.CommandSequence
 	worker.idleTimeout = timeout
 	worker.idlePending = true
-	if len(worker.inputRequests) > 0 {
+	if len(worker.inputRequests) > 0 || worker.hasBackgroundTerminals() {
 		worker.idleTimer = nil
 		r.mu.Unlock()
 		return true
@@ -209,7 +209,7 @@ func (r *workerRegistry) CloseWhenIdle(sessionID string, generation string, idle
 
 func (r *workerRegistry) closeIdleWorker(worker *workerConnection, idleEpoch uint64, commandSequence uint64) {
 	r.mu.Lock()
-	active := r.workers[worker.sessionID] == worker && !worker.closing && worker.idleTimer != nil && worker.idleEpoch == idleEpoch && len(worker.inputRequests) == 0 && worker.lastCommandSequence <= commandSequence
+	active := r.workers[worker.sessionID] == worker && !worker.closing && worker.idleTimer != nil && worker.idleEpoch == idleEpoch && len(worker.inputRequests) == 0 && !worker.hasBackgroundTerminals() && worker.lastCommandSequence <= commandSequence
 	if active {
 		worker.idleTimer = nil
 		worker.idleCommandSequence = 0
@@ -411,6 +411,7 @@ type workerConnection struct {
 	waiters             map[string]chan wire.ApprovalResult
 	interactionWaiters  map[string]chan wire.InteractionResult
 	inputWaiters        map[string]chan wire.InputResult
+	backgroundTerminals []wire.BackgroundTerminal
 	idleTimer           *time.Timer
 	idleEpoch           uint64
 	idleCommandSequence uint64
@@ -508,7 +509,7 @@ func (r *workerRegistry) finishInput(worker *workerConnection, requestID string,
 		worker.lastCommandSequence = command.Sequence
 	}
 	closeWorker := false
-	if len(worker.inputRequests) > 0 || !worker.idlePending {
+	if len(worker.inputRequests) > 0 || worker.hasBackgroundTerminals() || !worker.idlePending {
 		// No deferred idle transition needs to be restored.
 	} else if worker.lastCommandSequence > worker.idleCommandSequence {
 		worker.idleCommandSequence = 0

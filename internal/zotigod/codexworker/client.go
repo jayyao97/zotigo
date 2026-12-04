@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/gorilla/websocket"
@@ -198,18 +199,26 @@ func Run(ctx context.Context, cfg Config) (returnErr error) {
 	if err != nil {
 		return err
 	}
+	bgPoll := time.NewTicker(3 * time.Second)
+	defer bgPoll.Stop()
 	for {
 		if len(pendingCommands) > 0 && runtime.canApplyCommand(pendingCommands[0]) {
-			command := pendingCommands[0]
-			if err := runtime.handleCommand(ctx, command, channels.boundResults); err != nil {
+			if err := runtime.applyQueuedCommand(ctx, pendingCommands, channels.boundResults); err != nil {
 				runErr = err
 				return err
 			}
 			pendingCommands = pendingCommands[1:]
 			continue
 		}
-		runtime.messagePending = len(pendingCommands) > 0 && pendingCommands[0].Type == wire.CommandMessage
+		runtime.messagePending = hasQueuedMessage(pendingCommands)
 		select {
+		case <-bgPoll.C:
+			if runtime.needsBackgroundSync() {
+				if err := runtime.syncBackground(ctx); err != nil {
+					runErr = err
+					return runErr
+				}
+			}
 		case err := <-channels.errors:
 			runErr = err
 			if workerbase.IsExpectedClose(err) {

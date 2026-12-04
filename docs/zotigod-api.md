@@ -1344,7 +1344,14 @@ update channel, checked timestamp, candidate release and durable update phase.
 An unmanaged installation returns 501. These routes use the public owner bearer token;
 worker credentials are not accepted.
 
-`POST /updates` accepts `{ "action": "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development" }`.
+`GET /updates` and successful `POST /updates` responses also include
+`affected_background_tasks`: `[{ "session_id", "session_title"?, "item_id" }]`, the
+Codex commands still running after their turn. Restarting the Daemon ends them.
+
+`POST /updates` accepts `{ "action": "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development", "interrupt_background_tasks"?: boolean }`.
+While any background command is running, `apply` returns 409 with code
+`background_tasks_active` unless `interrupt_background_tasks` is `true`; re-read
+`GET /updates` for the current list to confirm. `prepare` is never blocked.
 The `channel` field is required only for the channel action. Changing it never installs a release.
 Prepare and apply return after submitting an independent update job; poll GET for its outcome.
 Cancel requests cancellation while waiting for idle, before activation begins.
@@ -1437,6 +1444,15 @@ invalid callback credentials return 401; unavailable targets or full queues retu
 explicit resume. This feature does not monitor files or run a background process
 on the model's behalf.
 
+In Codex sessions the script usually runs as a command the model started. If
+that command is still running when the turn ends, its tool call shows
+`background_running` and the session worker and Codex app-server stay up so the
+command keeps running; they are released after it exits. When the worker cannot
+confirm the command is still running, the call shows `exit_status_unknown`; the
+real result replaces either status if it arrives later. A Daemon restart or
+update ends such commands, so keep watchers short and retry the callback POST
+for a few minutes on connection errors.
+
 For queue mode, the model should end its turn after launching the background task
 or completing independent work; queued notifications cannot unblock an active
 turn. The mode is fixed at creation. A callback sender can provide only `text`,
@@ -1453,7 +1469,13 @@ cancelled, and expired records with their current `state`. The response includes
 all live pending notifications plus at most 100 terminal records ordered by expiry
 (most recent first). An optional `target` trigger ID also includes that historical
 record, only if it belongs to this session, so old tool-call links remain usable. Without that parameter,
-the endpoint continues to return only unexpired pending triggers. Old daemons
+the endpoint continues to return only unexpired pending triggers. Each item also
+reports `delivery_mode` and `callback_state`: `waiting` until the callback
+arrives, `queued` while its input waits in the session queue, `delivered` once
+the input left the queue for the session, and `cancelled` or `expired`. A fired
+callback whose queued input was deleted reports `cancelled`. Revoking a trigger
+only cancels the notification; it does not stop the script, whose later callback
+is rejected. Old daemons
 returning 404/405 show an unsupported message. Unfired expired records are retained for up to
 another week and pruned when a trigger is created. Fired records, including their
 callback text, remain available for queued delivery and durable replay.
