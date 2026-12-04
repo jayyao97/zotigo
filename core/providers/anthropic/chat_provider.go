@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
@@ -207,6 +208,19 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 					event.Usage.CacheReadInputTokens,
 					event.Usage.OutputTokens,
 				)
+				if event.Delta.StopReason == anthropic.StopReasonRefusal {
+					message := "Model provider refused this request"
+					if category := event.Delta.StopDetails.Category; category != "" {
+						message += " (" + string(category) + ")"
+					}
+					if explanation := event.Delta.StopDetails.Explanation; explanation != "" {
+						message += ": " + explanation
+					}
+					refusal := protocol.NewErrorEvent(errors.New(message))
+					refusal.Usage = &usage
+					ch <- refusal
+					return
+				}
 				if event.Delta.StopReason != "" {
 					reason := mapStopReason(event.Delta.StopReason)
 					finishEvt := protocol.NewFinishEvent(reason)
