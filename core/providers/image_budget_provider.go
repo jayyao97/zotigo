@@ -57,11 +57,12 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 			budget := &requestBudget{limit: limit}
 			attemptCtx, cancel := context.WithCancel(withRequestBudget(ctx, budget))
 			stream, callErr := p.Provider.StreamChat(attemptCtx, prepared, toolList, opts...)
+			terminal := protocol.NewErrorEvent(callErr)
 			emitted := false
 			if callErr == nil {
 				for event := range stream {
 					if event.Type == protocol.EventTypeError && event.Error != nil {
-						callErr = event.Error
+						terminal = event
 						cancel()
 						// Native adapters close their stream on error. Drain so none
 						// can be left blocked sending during retry/cancellation.
@@ -75,11 +76,11 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 			}
 			cancel()
 			debug.Logf("provider request budget: attempt=%d bytes=%d rejected=%v", attempt, budget.wireBytes.Load(), budget.tooLarge.Load())
-			if callErr == nil {
+			if terminal.Error == nil {
 				return
 			}
 			if !budget.tooLarge.Load() {
-				send(protocol.NewErrorEvent(callErr))
+				send(terminal)
 				return
 			}
 			// Never replay a partially delivered stream or replay tool execution.
