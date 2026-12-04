@@ -39,6 +39,7 @@ type SpawnTool struct {
 	reportDir            string
 	approvalPolicySource func() agent.ApprovalPolicy
 	approvalRequester    SpawnApprovalRequester
+	profileResolver      func(workDir, name string) (config.ProfileConfig, error)
 }
 
 // SpawnOption configures optional SpawnTool behavior.
@@ -79,6 +80,14 @@ func WithApprovalPolicySource(source func() agent.ApprovalPolicy) SpawnOption {
 func WithSpawnApprovalRequester(requester SpawnApprovalRequester) SpawnOption {
 	return func(tool *SpawnTool) {
 		tool.approvalRequester = requester
+	}
+}
+
+// WithProfileResolver resolves an explicit per-call profile override against
+// the parent session's live project/workspace profile configuration.
+func WithProfileResolver(resolver func(workDir, name string) (config.ProfileConfig, error)) SpawnOption {
+	return func(tool *SpawnTool) {
+		tool.profileResolver = resolver
 	}
 }
 
@@ -160,6 +169,10 @@ func (t *SpawnTool) Schema() any {
 				"enum":        []string{spawnAgentGeneral, spawnAgentExplore},
 				"description": "Subagent type to run (default: general-purpose)",
 			},
+			"profile": map[string]any{
+				"type":        "string",
+				"description": "Optional Zotigo profile name to run this subagent with, resolved from the parent session's configured profiles. Defaults to the parent session's current profile.",
+			},
 			"allow_parallel": map[string]any{
 				"default":     false,
 				"type":        "boolean",
@@ -216,6 +229,7 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 		Description   string `json:"description"`
 		Prompt        string `json:"prompt"`
 		AgentType     string `json:"agent_type"`
+		Profile       string `json:"profile"`
 		WorkDir       string `json:"workdir"`
 		TimeoutMs     int    `json:"timeout_ms"`
 		AllowParallel bool   `json:"allow_parallel"`
@@ -226,6 +240,7 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 	args.Name = strings.TrimSpace(args.Name)
 	args.Description = strings.TrimSpace(args.Description)
 	args.Prompt = strings.TrimSpace(args.Prompt)
+	args.Profile = strings.TrimSpace(args.Profile)
 	if args.Description == "" {
 		return nil, fmt.Errorf("description is required")
 	}
@@ -263,9 +278,10 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 		childExec = &spawnWorkDirExecutor{base: exec, workDir: childWorkDir}
 	}
 
-	t.mu.RLock()
-	profile := t.cfg
-	t.mu.RUnlock()
+	profile, err := t.resolveProfile(exec.WorkDir(), args.Profile)
+	if err != nil {
+		return nil, err
+	}
 	policy := agent.ApprovalPolicyAuto
 	if t.approvalPolicySource != nil {
 		parentPolicy := t.approvalPolicySource()
@@ -451,6 +467,31 @@ func (o spawnOutput) ToolOutputText() string {
 
 func (o spawnOutput) ToolResultMetadata() map[string]any {
 	return map[string]any{"usage": o.usage, "subagent": o.subagent}
+}
+
+func (t *SpawnTool) resolveProfile(parentWorkDir, requested string) (config.ProfileConfig, error) {
+	if requested == "" {
+		t.mu.RLock()
+		cfg := t.cfg
+		t.mu.RUnlock()
+		return cfg, nil
+	}
+	if t.profileResolver != nil {
+		cfg, err := t.profileResolver(parentWorkDir, requested)
+		if err != nil {
+			return config.ProfileConfig{}, fmt.Errorf("invalid subagent profile %q: %w", requested, err)
+		}
+		return cfg, nil
+	}
+	appCfg, err := config.NewManager().LoadForDir(parentWorkDir)
+	if err != nil {
+		return config.ProfileConfig{}, fmt.Errorf("load profiles for subagent profile %q: %w", requested, err)
+	}
+	_, cfg, err := appCfg.ResolveProfile(requested)
+	if err != nil {
+		return config.ProfileConfig{}, fmt.Errorf("invalid subagent profile %q: %w", requested, err)
+	}
+	return cfg, nil
 }
 
 func resolveSpawnWorkDir(parentWorkDir, requested string) string {

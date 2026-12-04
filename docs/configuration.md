@@ -208,6 +208,13 @@ Workspace. The result includes the path, so a truncated report can be read with
 `read_file` using `byte_offset` (4 KiB per read). These files are kept until you
 delete them. If saving fails, the result says so and still returns the report.
 
+`spawn` accepts an optional `profile` to run that one child with another
+profile configured for the parent's project or workspace, for example a cheaper
+model for a review. Without it the child uses the parent's current profile. An
+unknown name fails the call instead of falling back. The override applies only
+to that call; approvals, working directory and tool scope are unchanged, and a
+child still cannot spawn its own subagents.
+
 ## Observability
 
 Langfuse tracing is off unless enabled with both keys:
