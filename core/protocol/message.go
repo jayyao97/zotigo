@@ -38,6 +38,13 @@ type ContextInput struct {
 	PrefixTokens  int    `json:"prefix_tokens"`
 }
 
+// RequestSourceTrigger marks input the host delivers for a callback or
+// session watch, not text the user typed.
+const RequestSourceTrigger = "trigger"
+
+// RequestSourceSchedule marks input the host delivers for a scheduled run.
+const RequestSourceSchedule = "schedule"
+
 // RequestContext is host-attributed provenance for one user input. Roles in
 // this value must be resolved by the host; user-authored text is never parsed
 // to populate it.

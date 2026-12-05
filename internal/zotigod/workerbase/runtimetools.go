@@ -119,7 +119,7 @@ func (t *ChannelReadMessagesTool) Execute(ctx context.Context, _ executor.Execut
 // durable command replay performs this second RPC, avoiding recursive RLocks
 // while the daemon waits for a live worker admission.
 func AuthorizeRuntimeToolReplay(ctx context.Context, client *RuntimeToolClient, commandID string) error {
-	if !strings.HasPrefix(commandID, "session_tool:") && !strings.HasPrefix(commandID, "completion:") {
+	if !strings.HasPrefix(commandID, "session_tool:") && !strings.HasPrefix(commandID, "trigger:") {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

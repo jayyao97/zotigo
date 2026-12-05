@@ -28,7 +28,7 @@ type TurnUsageRecord struct {
 }
 
 // IsChannelRequest reports whether a turn was triggered from an IM channel.
-// Completion triggers also carry a request context but no connection.
+// Triggers also carry a request context but no connection.
 func IsChannelRequest(requestContext *protocol.RequestContext) bool {
 	return requestContext != nil && requestContext.ConnectionID != ""
 }

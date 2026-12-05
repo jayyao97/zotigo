@@ -110,6 +110,23 @@ remain readable and writable. Extension 2 adds managed repositories without movi
 user checkouts. New foreign keys must not prevent old project/source deletion,
 and workspace plans persist an immutable commit so old provisioning can retry them.
 
+Extension 9 replaces completion notifications with the `triggers` table and
+`trigger_` queue states. Pending callbacks, session watches and their queued
+deliveries are one-shot, so they are discarded instead of migrated. Pending
+client queue rows whose IDs already used the new `trigger:` prefix are
+cancelled; this runs once, so such rows queued by an automatically restored
+older daemon are not cancelled when the current daemon starts again. The emptied `completion_triggers` table and the `completion_` queue
+states remain so an automatically restored older daemon keeps creating and
+delivering its own notifications; the current daemon ignores them.
+
+Extension 9 also adds the `schedules` table and the `schedule` trigger kind.
+An older daemon ignores schedules; they resume when the current daemon starts.
+
+A notification already recorded in a session log but not yet started when the
+binary changes is replayed by the other version as ordinary input, without
+re-checking its registration receipt. It still runs under the session's
+current approval policy.
+
 New tables are not automatically behaviorally compatible: validate old writes,
 deletes, scheduling, queued payloads, and re-upgrade after old writes. Run the actual
 dev.31 daemon and updater when validating an epoch-1 release.

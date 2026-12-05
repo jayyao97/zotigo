@@ -57,3 +57,32 @@ func TestSessionToolTransportCancellation(t *testing.T) {
 		t.Fatalf("cancel error=%v", err)
 	}
 }
+
+func TestReplayAuthorizesHostCreatedInputs(t *testing.T) {
+	for _, id := range []string{"session_tool:a", "trigger:b"} {
+		writer := &Writer{sendCh: make(chan wire.Message, 1), done: make(chan struct{})}
+		results := make(chan wire.RuntimeToolResult, 1)
+		client := &RuntimeToolClient{Writer: writer, Results: results}
+		errCh := make(chan error, 1)
+		go func() { errCh <- AuthorizeRuntimeToolReplay(context.Background(), client, id) }()
+		request := (<-writer.sendCh).RuntimeToolRequest
+		if request == nil || request.Namespace != "host" || request.Name != "authorize_input" {
+			t.Fatalf("%s: request = %#v", id, request)
+		}
+		results <- wire.RuntimeToolResult{RequestID: request.RequestID, Error: "denied"}
+		if err := <-errCh; err == nil {
+			t.Fatalf("%s: denied replay was accepted", id)
+		}
+	}
+	// Pre-rename notifications have no receipt. Replaying them as ordinary
+	// input keeps the session usable instead of failing on every restart.
+	for _, id := range []string{"item_user", "completion:old"} {
+		writer := &Writer{sendCh: make(chan wire.Message, 1), done: make(chan struct{})}
+		if err := AuthorizeRuntimeToolReplay(context.Background(), &RuntimeToolClient{Writer: writer}, id); err != nil {
+			t.Fatalf("%s required authorization: %v", id, err)
+		}
+		if len(writer.sendCh) != 0 {
+			t.Fatalf("%s sent authorize_input", id)
+		}
+	}
+}

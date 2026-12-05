@@ -209,8 +209,8 @@ func StoreRoot(store any) string {
 
 // Recheck at admission as an approval can appear after the dispatcher observed
 // the active turn. Callback data must not act as a human approval response.
-func ValidateCompletionSteering(ctx context.Context, source ItemSource, id string, command wire.Command) error {
-	if !strings.HasPrefix(command.ID, "completion:") {
+func ValidateTriggerSteering(ctx context.Context, source ItemSource, id string, command wire.Command) error {
+	if !strings.HasPrefix(command.ID, "trigger:") {
 		return nil
 	}
 	items, _, err := source.LoadItems(ctx, id)

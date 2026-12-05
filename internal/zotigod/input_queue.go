@@ -51,8 +51,8 @@ func (h *handler) handleInputQueue(w http.ResponseWriter, r *http.Request, id st
 			writeAPIError(w, 400, "client_message_id prefix session_tool: is reserved for delegated messages")
 			return
 		}
-		if strings.HasPrefix(strings.TrimSpace(req.ClientMessageID), "completion:") {
-			writeAPIError(w, 400, "client_message_id prefix completion: is reserved for background notifications")
+		if strings.HasPrefix(strings.TrimSpace(req.ClientMessageID), "trigger:") {
+			writeAPIError(w, 400, "client_message_id prefix trigger: is reserved for trigger notifications")
 			return
 		}
 		images, err := validateMessageImages(req.Images)
@@ -216,8 +216,8 @@ func (h *handler) handleQueuedInput(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 409, "delegated messages have fixed content")
 			return
 		}
-		if r.Method == http.MethodPatch && strings.HasPrefix(row.ID, "completion:") {
-			writeAPIError(w, 409, "completion notifications have fixed content; cancel and send a new message instead")
+		if r.Method == http.MethodPatch && strings.HasPrefix(row.ID, "trigger:") {
+			writeAPIError(w, 409, "trigger notifications have fixed content; cancel and send a new message instead")
 			return
 		}
 		if r.Method == http.MethodPatch && req.ImageIndices != nil {
@@ -321,7 +321,7 @@ func (h *handler) handleSendQueuedInput(w http.ResponseWriter, r *http.Request) 
 	}
 	if err == nil {
 		row.BatchID = "queue_" + uuid.NewString()
-		if strings.HasPrefix(row.ID, "completion:") {
+		if strings.HasPrefix(row.ID, "trigger:") {
 			row.BatchID = row.ID
 		}
 		err = h.catalog.ClaimQueuedInput(ctx, id, itemID, req.Revision, row.BatchID)
@@ -431,10 +431,10 @@ func (h *handler) dispatchQueuedInputs(id string, resume, afterTurn bool) (resul
 		// Only explicitly opted-in callbacks may pass ordinary queued messages
 		// while a turn is active. Paused/uncertain batches above remain a fence.
 		for _, row := range rows {
-			if !strings.HasPrefix(row.ID, "completion:") {
+			if !strings.HasPrefix(row.ID, "trigger:") {
 				continue
 			}
-			trigger, err := h.catalog.CompletionTrigger(ctx, strings.TrimPrefix(row.ID, "completion:"))
+			trigger, err := h.catalog.Trigger(ctx, strings.TrimPrefix(row.ID, "trigger:"))
 			if err != nil {
 				return err
 			}
@@ -517,15 +517,15 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 					}
 				}
 			}
-			if strings.HasPrefix(command.ID, "completion:") {
+			if strings.HasPrefix(command.ID, "trigger:") {
 				var stored *zotigosession.Session
-				stored, err = h.validateCompletionInput(ctx, id, command.ID)
+				stored, err = h.validateTriggerInput(ctx, id, command.ID)
 				if err == nil {
-					var trigger workspace.CompletionTrigger
-					trigger, err = h.catalog.CompletionTrigger(ctx, strings.TrimPrefix(command.ID, "completion:"))
+					var trigger workspace.Trigger
+					trigger, err = h.catalog.Trigger(ctx, strings.TrimPrefix(command.ID, "trigger:"))
 					request.StartOnly = trigger.DeliveryMode != "steer"
 					if err == nil && !request.StartOnly {
-						err = sessionlog.ValidateCompletionSteering(ctx, h.items, id, command)
+						err = sessionlog.ValidateTriggerSteering(ctx, h.items, id, command)
 					}
 					request.RequiredApprovalPolicy = stored.ApprovalPolicy
 					request.RequiredPromptRevision = stored.PromptConfig.Revision
@@ -574,7 +574,7 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		releaseErr := h.catalog.ReleaseQueuedBatch(context.Background(), id, rows[0].BatchID)
 		// A concurrent ordinary send may win the idle boundary. Leave the queue
 		// eligible for that turn's completion instead of treating it as failure.
-		if (startOnly || strings.HasPrefix(command.ID, "completion:")) && (errors.Is(err, sessionlog.ErrActiveTurn) || errors.Is(err, errWorkerInputStopping)) && releaseErr == nil {
+		if (startOnly || strings.HasPrefix(command.ID, "trigger:")) && (errors.Is(err, sessionlog.ErrActiveTurn) || errors.Is(err, errWorkerInputStopping)) && releaseErr == nil {
 			return nil
 		}
 		return errors.Join(err, releaseErr)
@@ -636,7 +636,7 @@ func mergeQueuedInputs(rows []workspace.QueuedInput) (wire.Command, error) {
 		if input.Message == nil {
 			return command, fmt.Errorf("queued input %s has no message", row.ID)
 		}
-		if strings.HasPrefix(row.ID, "completion:") || row.Delegated {
+		if strings.HasPrefix(row.ID, "trigger:") || row.Delegated {
 			if len(rows) != 1 || row.BatchID != row.ID {
 				return command, fmt.Errorf("host-created input cannot be merged")
 			}

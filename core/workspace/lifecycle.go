@@ -659,6 +659,7 @@ func (s *Store) finishDelete(ctx context.Context, workspaceID string) error {
 	for _, statement := range []string{
 		`DELETE FROM workspace_checkouts WHERE workspace_id = ?`,
 		`DELETE FROM workspace_folders WHERE workspace_id = ?`,
+		`DELETE FROM schedules WHERE workspace_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, workspaceID); err != nil {
 			return err

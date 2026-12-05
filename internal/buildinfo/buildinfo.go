@@ -4,7 +4,7 @@ package buildinfo
 import "runtime/debug"
 
 // Version is the release version shared by zotigo and zotigod.
-const Version = "0.0.5-dev.5"
+const Version = "0.0.5-dev.6"
 
 func Current() (string, string) {
 	commit := "unknown"

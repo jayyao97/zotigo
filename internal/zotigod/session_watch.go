@@ -264,7 +264,7 @@ func (h *handler) reconcileSessionWatches(ctx context.Context, target string) {
 		}
 		text := fmt.Sprintf("Session %s, turn %s: %s.", w.WatchSessionID, terminal.Turn.ID, terminal.Type)
 		unlock := h.queueOps.lock(w.SessionID)
-		inserted, err := h.enqueueCompletion(ctx, w, text)
+		inserted, err := h.enqueueTrigger(ctx, w, text)
 		unlock()
 		if err == nil && inserted {
 			go func() { _ = h.dispatchQueuedInputs(w.SessionID, false, false) }()
