@@ -22,21 +22,21 @@ func (h *handler) authorizeDelegatedReplay(ctx context.Context, targetID string,
 	if err := decodeSessionToolArguments(raw, &input); err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(input.CommandID, "completion:") {
-		_, err := h.validateCompletionInput(ctx, targetID, input.CommandID)
+	if strings.HasPrefix(input.CommandID, "trigger:") {
+		_, err := h.validateTriggerInput(ctx, targetID, input.CommandID)
 		if err != nil {
 			return "", err
 		}
-		value, err := h.catalog.CompletionTrigger(ctx, strings.TrimPrefix(input.CommandID, "completion:"))
+		value, err := h.catalog.Trigger(ctx, strings.TrimPrefix(input.CommandID, "trigger:"))
 		if err != nil {
 			return "", err
 		}
-		_, found, err := sessionlog.FindExistingInput(ctx, h.items, targetID, wire.Command{ID: input.CommandID, Message: &wire.MessageCommandPayload{Text: completionPrompt(value.OnFire, value.CallbackText), RequestContext: completionOrigin(value)}}, h.sessionStoreRoot())
+		_, found, err := sessionlog.FindExistingInput(ctx, h.items, targetID, wire.Command{ID: input.CommandID, Message: &wire.MessageCommandPayload{Text: triggerText(value), RequestContext: triggerOrigin(value)}}, h.sessionStoreRoot())
 		if err != nil {
 			return "", err
 		}
 		if !found {
-			return "", errors.New("completion input is not durably admitted")
+			return "", errors.New("trigger input is not durably admitted")
 		}
 		return `{"authorized":true}`, nil
 	}

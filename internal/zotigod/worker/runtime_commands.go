@@ -114,7 +114,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest) (w
 		steering := sessionlog.SteeringCommandForRequest(request, turnID)
 		r.display.QueueSteering(steering)
 		err := r.agent.QueueTurnUserMessageWithAdmission(message, func() error {
-			if err := sessionlog.ValidateCompletionSteering(ctx, r.display.Items, r.sessionID, request.Command); err != nil {
+			if err := sessionlog.ValidateTriggerSteering(ctx, r.display.Items, r.sessionID, request.Command); err != nil {
 				return err
 			}
 			stored, appendErr := sessionlog.AppendAcceptedInput(ctx, r.display.Items, r.sessionID, steering)

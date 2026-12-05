@@ -98,8 +98,11 @@ func (i *sessionIndex) delete(ctx context.Context, id string) error {
 		return fmt.Errorf("delete session index: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM completion_triggers WHERE session_id = ?`, id); err != nil {
-		return fmt.Errorf("delete session completion triggers: %w", err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM triggers WHERE session_id = ?`, id); err != nil {
+		return fmt.Errorf("delete session triggers: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schedules WHERE session_id = ?`, id); err != nil {
+		return fmt.Errorf("delete session schedules: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_input_queue WHERE session_id = ?`, id); err != nil {
 		return fmt.Errorf("delete session input queue: %w", err)

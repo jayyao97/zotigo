@@ -20,6 +20,13 @@ func TestLastUserPrompt(t *testing.T) {
 	if got := LastUserPrompt(history); got != "latest" {
 		t.Fatalf("expected latest user prompt, got %q", got)
 	}
+	notification := protocol.NewUserMessage("Background task notification.")
+	notification.Metadata = &protocol.MessageMetadata{RequestContext: &protocol.RequestContext{Source: protocol.RequestSourceTrigger}}
+	legacy := protocol.NewUserMessage("Older background task notification.")
+	legacy.Metadata = &protocol.MessageMetadata{RequestContext: &protocol.RequestContext{Source: "completion_trigger"}}
+	if got := LastUserPrompt(append(history, legacy, notification)); got != "latest" {
+		t.Fatalf("trigger notification became the prompt preview: %q", got)
+	}
 	if got := LastUserPrompt([]protocol.Message{protocol.NewAssistantMessage("assistant")}); got != "" {
 		t.Fatalf("expected empty prompt without user messages, got %q", got)
 	}

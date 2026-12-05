@@ -76,15 +76,15 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 			// Host-created callback feedback contributes data, not a new principal.
 			// Preserve the initiating user's authority only for a verified receipt;
 			// callback-initiated turns still hit the delegation fence below.
-			if strings.HasPrefix(item.ID, "completion:") && h.catalog != nil {
-				trigger, err := h.catalog.CompletionTrigger(ctx, strings.TrimPrefix(item.ID, "completion:"))
+			if strings.HasPrefix(item.ID, "trigger:") && h.catalog != nil {
+				trigger, err := h.catalog.Trigger(ctx, strings.TrimPrefix(item.ID, "trigger:"))
 				if err != nil {
 					return caller, err
 				}
 				if trigger.SessionID != id || trigger.State != "fired" || trigger.DeliveryMode != "steer" ||
-					item.Command.Text != completionPrompt(trigger.OnFire, trigger.CallbackText) ||
-					!sessionlog.SameRequestContext(item.Command.RequestContext, completionOrigin(trigger)) {
-					return caller, errors.New("completion steering has no matching host receipt")
+					item.Command.Text != triggerText(trigger) ||
+					!sessionlog.SameRequestContext(item.Command.RequestContext, triggerOrigin(trigger)) {
+					return caller, errors.New("trigger steering has no matching host receipt")
 				}
 				continue
 			}
@@ -102,22 +102,25 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 	if sessionScope && strings.HasPrefix(input.ID, "session_tool:") {
 		return caller, errors.New("delegated tasks cannot invoke session tools again")
 	}
-	if sessionScope && strings.HasPrefix(input.ID, "completion:") {
+	if sessionScope && input.Command.RequestContext != nil && input.Command.RequestContext.Source == protocol.RequestSourceSchedule {
+		return caller, errors.New("scheduled runs cannot invoke session tools")
+	}
+	if sessionScope && strings.HasPrefix(input.ID, "trigger:") {
 		if watchReadID == "" || h.catalog == nil {
 			return caller, errors.New("delegated tasks cannot invoke session tools again")
 		}
-		trigger, err := h.catalog.CompletionTrigger(ctx, strings.TrimPrefix(input.ID, "completion:"))
+		trigger, err := h.catalog.Trigger(ctx, strings.TrimPrefix(input.ID, "trigger:"))
 		if err != nil {
 			return caller, err
 		}
 		if trigger.WatchSessionID != watchReadID || trigger.SessionID != id || trigger.State != "fired" ||
-			input.Command.Text != completionPrompt(trigger.OnFire, trigger.CallbackText) ||
-			!sessionlog.SameRequestContext(input.Command.RequestContext, completionOrigin(trigger)) {
-			return caller, errors.New("completion input has no matching watch receipt for the requested session")
+			input.Command.Text != triggerText(trigger) ||
+			!sessionlog.SameRequestContext(input.Command.RequestContext, triggerOrigin(trigger)) {
+			return caller, errors.New("trigger input has no matching watch receipt for the requested session")
 		}
 		// A verified session watch originated from a local user. Its receipt
 		// grants one target for read_session while that user's policy still holds.
-		if _, err := h.validateCompletionTarget(ctx, trigger); err != nil {
+		if _, err := h.validateTriggerTarget(ctx, trigger); err != nil {
 			return caller, err
 		}
 	} else {
@@ -215,15 +218,15 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			return "", err
 		}
 		queueTarget = input.SessionID
-	case "create_completion_trigger":
+	case "watch_session":
 		var input struct {
-			WatchSessionID string `json:"watch_session_id"`
+			SessionID string `json:"session_id"`
 		}
 		if err := json.Unmarshal(request.Arguments, &input); err != nil {
 			return "", err
 		}
-		if caller.Origin == nil && caller.Stored.Capabilities.ChannelToolsVersion == 0 {
-			queueTarget = input.WatchSessionID
+		if requireLocalUserTurn(caller) == nil {
+			queueTarget = input.SessionID
 		}
 	}
 	if queueTarget != "" {
@@ -268,8 +271,22 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			return errors.New("source workspace changed during authorization")
 		}
 		switch request.Name {
-		case "create_completion_trigger":
-			result, err = h.createCompletionTrigger(ctx, fresh, request)
+		case "create_callback":
+			result, err = h.createCallback(ctx, fresh, request)
+		case "watch_session":
+			result, err = h.watchSession(ctx, fresh, request)
+		case "list_triggers":
+			result, err = h.listTriggers(ctx, fresh, request)
+		case "cancel_trigger":
+			result, err = h.cancelTrigger(ctx, fresh, request)
+		case "create_schedule":
+			result, err = h.createScheduleTool(ctx, fresh, request)
+		case "list_schedules":
+			result, err = h.listSchedulesTool(ctx, fresh, request)
+		case "update_schedule":
+			result, err = h.updateScheduleTool(ctx, fresh, request)
+		case "delete_schedule":
+			result, err = h.deleteScheduleTool(ctx, fresh, request)
 		case "list_runtimes":
 			dir := fresh.Stored.WorkingDirectory
 			if destination != fresh.WorkspaceID {

@@ -1282,8 +1282,8 @@ gaps. Clients restore their regular timeline when leaving search. Message-ID
 lookup uses `(session_id, item_id)`.
 ## Queued session input
 
-The case-sensitive prefixes `completion:` and `session_tool:` are reserved for
-callbacks and delegated messages respectively. Public queue submissions using
+The case-sensitive prefixes `trigger:` and `session_tool:` are reserved for
+trigger notifications and delegated messages respectively. Public queue submissions using
 either prefix return 400.
 
 The cross-session tool `zotigo.send_message` returns `accepted` on immediate
@@ -1386,34 +1386,54 @@ own working directory and inherits the caller's approval and prompt settings.
 Forks keep their existing workspace/runtime requirements. Use `send_message`
 to continue an existing session in the caller's workspace.
 
-## One-shot completion callbacks
+## Triggers: callbacks and session watches
 
-`zotigo.create_completion_trigger` is a resident session tool in native workers
-and newly created Codex threads. Existing Codex threads retain their original
-dynamic tool definitions; start a new session to receive the added tool. Embedded
-hosts without a callback URL support internal session watches only. Channel and delegated or
-callback-initiated turns cannot create triggers.
+A trigger registers a follow-up instruction (`on_fire`) that the daemon delivers
+to the registering session once an event occurs. Four resident session tools in
+native workers and newly created Codex threads manage them:
 
-Arguments: `title` (1–200 bytes), `on_fire` (1–8192 bytes), and optional
-`expires_in_seconds` (60–604800, default 86400), and `delivery_mode` (`queue` by
-default, or `steer`). The daemon derives the target
-session/workspace from the active host turn. The result contains `trigger_id`,
-`callback_url`, `callback_token`, `expires_at`, `state`, and `delivery_mode`. Repeating the same tool
-call returns the same receipt; at most 16 unexpired pending triggers per session.
+| Tool | Purpose |
+|---|---|
+| `zotigo.create_callback` | One-shot HTTP callback for a background script |
+| `zotigo.watch_session` | One-shot notification when another session finishes an input |
+| `zotigo.list_triggers` | List this session's triggers (`include_history` adds terminal ones) |
+| `zotigo.cancel_trigger` | Cancel a pending trigger by `trigger_id` |
 
-To receive the end signal for work sent to another session, pass its
-`session_id` as `watch_session_id` and the returned `command_id` as
-`watch_command_id`. A queued message fires after its own root turn ends.
-The daemon also checks already completed, failed and interrupted turns on
-registration and reconciles pending watches after restart. A watch with only a
-session ID binds the latest submitted input, including a message still in the
-queue, or the first input of an empty session. Queued messages retain their
-original submission order when dispatched as a batch or sent as steering.
-Its receipt identifies the watched session and has no callback URL
-or credential. The notification carries the session ID, turn ID and terminal
-status. A turn started by a session watch may call `read_session` on the watched session while the source policy still permits it. HTTP callback turns and delegated tasks receive no such grant. The same expiry, cancellation and queue rules apply.
+These tools replace `create_completion_trigger`. Existing Codex threads retain
+their original dynamic tool definitions, so calls to the removed name fail; start
+a new session to receive the current tools. Upgrading to catalog extension 9
+drops pending completion triggers and their queued notifications, and the old
+`/completion-triggers` routes are removed. Embedded hosts without a callback URL
+support session watches only. Channel, delegated and trigger-initiated turns
+cannot use trigger tools.
 
-The background script sends `POST /completion-triggers/{trigger_id}/fire` with
+Both creation tools take `title` (1–200 bytes), `on_fire` (1–8192 bytes), and
+optional `expires_in_seconds` (60–604800, default 86400) and `delivery_mode`
+(`queue` by default, or `steer`). The daemon derives the target
+session/workspace from the active host turn. `create_callback` returns
+`trigger_id`, `callback_url`, `callback_token`, `expires_at`, `state`, and
+`delivery_mode`. Repeating the same tool call returns the same receipt; at most
+16 unexpired pending triggers per session.
+
+`watch_session` additionally requires the watched `session_id` and accepts the
+`command_id` returned by `send_message` or `create_session`. A queued message
+fires after its own root turn ends. The daemon also checks already completed,
+failed and interrupted turns on registration and reconciles pending watches
+after restart. A watch without `command_id` binds the latest submitted input,
+including a message still in the queue, or the first input of an empty session.
+Queued messages retain their original submission order when dispatched as a
+batch or sent as steering. Its receipt reports `watch_session_id` and the bound
+`watch_command_id`, and has no callback URL or credential. The notification
+carries the session ID, turn ID and terminal status. A turn started by a session
+watch may call `read_session` on the watched session while the source policy
+still permits it. HTTP callback turns and delegated tasks receive no such grant.
+The same expiry, cancellation and queue rules apply.
+
+`list_triggers` returns the same item shape as `GET /sessions/{id}/triggers`
+below. `cancel_trigger` only revokes the notification; it does not stop the
+background script or the watched session.
+
+The background script sends `POST /triggers/{trigger_id}/fire` with
 `Authorization: Bearer <callback_token>` and an empty body, `{}`, or a JSON object
 `{"text":"task results or additional context"}`. `text` is optional and limited
 to 16 KiB of UTF-8; the encoded HTTP body is limited to 100 KiB. Unknown fields,
@@ -1435,7 +1455,7 @@ start-or-steer admission to feed an active turn or start a new one when idle.
 Steer callbacks can pass ordinary queued inputs while a turn is active, but not
 paused/uncertain batches. Pending human input, stopping, and compaction defer
 delivery. Both modes retain their own command ID and
-`request_context.source: completion_trigger`; notifications are never merged
+`request_context.source: trigger`; notifications are never merged
 with user input. Workspace, archive, and approval/prompt
 constraints are checked again at admission and durable replay. Changed constraints
 leave the queue blocked for user inspection. Expired/cancelled triggers return 410;
@@ -1458,9 +1478,9 @@ or completing independent work; queued notifications cannot unblock an active
 turn. The mode is fixed at creation. A callback sender can provide only `text`,
 not switch delivery modes or supply a different target session.
 
-Authenticated clients can use `GET /sessions/{id}/completion-triggers` to list
-unexpired pending triggers and `DELETE /sessions/{id}/completion-triggers/{id}`
-to revoke one. No callback credential is included in that list. Once fired, use
+Authenticated clients can use `GET /sessions/{id}/triggers` to list
+unexpired pending triggers and `DELETE /sessions/{id}/triggers/{trigger_id}`
+to revoke one. Each item reports `kind` (`callback` or `session_watch`). No callback credential is included in that list. Once fired, use
 the ordinary queue delete/resume actions; callback queue content is immutable.
 Desktop/Web show callbacks in the session’s Background notifications side panel.
 The creation tool result links to its notification; ordinary queued messages remain
@@ -1493,6 +1513,84 @@ stop the daemon and all session workers, back up the complete state directory,
 and run the installer for the chosen release; startup performs the migration.
 Use the explicit offline downgrade or the consistent backup for rollback. An
 automatic upgrade path requires a migration-aware updater shipped beforehand.
+
+
+## Schedules
+
+A schedule runs a prompt at a time (`at`, RFC3339) or on a five-field cron
+expression (`cron` with an IANA `timezone`, default UTC). Recurring runs must be
+at least 5 minutes apart; a one-time `at` must be in the future. Each workspace
+holds at most 50 schedules that have not completed.
+
+A schedule has one of two targets:
+
+- **New session** (`target: new_session`, the default). Each run creates a
+  session in the schedule's workspace with the recorded runtime (`agent`,
+  `profile`, `model`, `reasoning_effort`), approval policy and prompt settings,
+  titles it `<title> · <MM-DD HH:MM>`, and submits the prompt. The schedule
+  belongs to the workspace.
+- **Into a session** (`target: this_session`, stored with `session_id`). Each
+  run queues the prompt in that session as a host input with its own command ID
+  `trigger:sr_<schedule>_…` and a trigger receipt of kind `schedule`, which
+  authorizes durable replay like other triggers. The schedule belongs to that
+  session: deleting the session deletes it. A run is skipped while an earlier
+  run of the same schedule is still queued. If the session's agent, approval or
+  prompt settings changed, or the session was archived or moved, the schedule
+  pauses with `paused_reason`; resuming it adopts the session's current settings.
+  Unstarted runs stay queued across daemon restarts.
+
+Runs carry `request_context.source: schedule` with the schedule title as
+`conversation_name`; they never become the session's prompt preview. A turn
+started by a schedule cannot use session tools. The daemon checks for due
+schedules every 15 seconds. Each run is claimed before it starts, so it happens
+at most once, using the schedule's definition at that moment; runs missed while
+the daemon was stopped collapse into one run. Editing only the title or prompt
+keeps the next run time. Runs already queued into a session are dispatched when
+the daemon starts. Schedule receipts are kept like other fired triggers.
+One-time schedules become `completed` once their run is claimed; a run that
+could not start records the reason. Consecutive runs stay at least 5 minutes
+apart, including across daylight-saving changes. Reopening a completed schedule counts
+toward the workspace limit. A new-session schedule
+pauses when its workspace is archived or deleted, or its runtime can no longer
+be resolved. Deleting a workspace or project deletes its schedules.
+
+Resident session tools, available only in Desktop/Web/mobile user turns:
+
+| Tool | Purpose |
+|---|---|
+| `zotigo.create_schedule` | Create a schedule; runtime options apply to new-session targets and default to the caller's |
+| `zotigo.list_schedules` | Schedules into this session plus new-session schedules of this workspace |
+| `zotigo.update_schedule` | Change fields, or set `state` to `paused`/`active` |
+| `zotigo.delete_schedule` | Delete a schedule; sessions it started are kept |
+
+A session's model cannot see or change schedules that belong to another session.
+Pausing a workspace schedule is always allowed; changing its prompt, timing or
+runtime, or resuming it, requires the caller's approval policy and prompt
+settings to match the schedule's, since runs use those. Other changes go
+through the client API. Repeating the same `create_schedule` call returns the
+original schedule. `cron` must be exactly five fields; descriptors such as
+`@daily` and embedded `TZ=` prefixes are rejected.
+
+Client endpoints list every schedule regardless of owner:
+
+- `GET /schedules?workspace_id=&session_id=` returns `{ "items": [...] }`.
+- `POST /schedules` with `workspace_id` creates a new-session schedule and also
+  accepts `agent`, `profile`, `model`, `reasoning_effort` and `approval_policy`;
+  with `session_id` it creates a schedule into that session.
+- `PATCH /schedules/{id}` accepts `title`, `prompt`, `at`, `cron`, `timezone`,
+  `state` and runtime fields. Setting `at` clears `cron` and vice versa. The
+  target cannot change.
+- `DELETE /schedules/{id}`.
+- `POST /schedules/{id}/run` runs once now without changing the timing and
+  returns the run. A paused schedule into a session must be resumed first (409).
+
+Each item reports `id`, `workspace_id`, `target`, optional `session_id`,
+`title`, `prompt`, `at` or `cron`/`timezone`, runtime and `approval_policy` for
+new-session targets, `created_by_session_id`, `state` (`active`, `paused` or
+`completed`), optional `paused_reason`, `next_run_at` while active,
+`created_at`, `updated_at`, and the last 20 `runs`. A run has `at`, `manual`,
+`status` (`started`, `queued`, `skipped` or `failed`), optional `session_id`,
+`command_id` and `error`.
 
 ## Managed repositories
 

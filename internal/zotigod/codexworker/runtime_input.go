@@ -63,7 +63,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest, bo
 			return wire.Command{}, sessionlog.ErrInputPolicyMismatch
 		}
 	}
-	if err := sessionlog.ValidateCompletionSteering(ctx, source, r.cfg.SessionID, request.Command); err != nil {
+	if err := sessionlog.ValidateTriggerSteering(ctx, source, r.cfg.SessionID, request.Command); err != nil {
 		return wire.Command{}, err
 	}
 	activeTurnID := r.activeTurnID

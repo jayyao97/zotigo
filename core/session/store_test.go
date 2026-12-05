@@ -286,7 +286,7 @@ func TestFileStore_GetNotFound(t *testing.T) {
 	}
 }
 
-func TestFileStoreDeleteRemovesCompletionReceipts(t *testing.T) {
+func TestFileStoreDeleteRemovesTriggerReceipts(t *testing.T) {
 	store, err := NewFileStore(catalogtest.NewRoot(t))
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestFileStoreDeleteRemovesCompletionReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, state := range []string{"pending", "fired", "cancelled"} {
-			if _, err := store.index.db.ExecContext(ctx, `INSERT INTO completion_triggers(id,session_id,payload,expires_at,state) VALUES(?,?,?,?,?)`, id+state, id, `{"on_fire":"private instruction","callback_text":"private results"}`, time.Now().Unix(), state); err != nil {
+			if _, err := store.index.db.ExecContext(ctx, `INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES(?,?,'callback',?,?,?)`, id+state, id, `{"on_fire":"private instruction","callback_text":"private results"}`, time.Now().Unix(), state); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -308,7 +308,7 @@ func TestFileStoreDeleteRemovesCompletionReceipts(t *testing.T) {
 	}
 	for id, want := range map[string]int{"deleted": 0, "kept": 3} {
 		var count int
-		if err := store.index.db.QueryRowContext(ctx, `SELECT count(*) FROM completion_triggers WHERE session_id=?`, id).Scan(&count); err != nil || count != want {
+		if err := store.index.db.QueryRowContext(ctx, `SELECT count(*) FROM triggers WHERE session_id=?`, id).Scan(&count); err != nil || count != want {
 			t.Fatalf("receipts for %s = %d want %d: %v", id, count, want, err)
 		}
 	}

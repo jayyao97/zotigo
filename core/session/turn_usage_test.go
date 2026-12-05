@@ -315,7 +315,7 @@ func TestUsageSessionsPaginatesByTotal(t *testing.T) {
 }
 
 func TestIsChannelRequest(t *testing.T) {
-	if IsChannelRequest(nil) || IsChannelRequest(&protocol.RequestContext{Source: "completion_trigger"}) {
+	if IsChannelRequest(nil) || IsChannelRequest(&protocol.RequestContext{Source: "trigger"}) {
 		t.Fatal("non-channel request classified as channel")
 	}
 	if !IsChannelRequest(&protocol.RequestContext{Source: "feishu", ConnectionID: "c1"}) {

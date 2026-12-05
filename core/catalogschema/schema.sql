@@ -221,16 +221,24 @@ CREATE TABLE session_input_queue (
   session_id TEXT NOT NULL,
   id TEXT NOT NULL,
   payload TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('queued', 'paused', 'sending', 'sent', 'cancelled', 'completion_queued', 'completion_paused', 'completion_sending', 'completion_sent', 'completion_cancelled', 'delegated_queued', 'delegated_paused', 'delegated_sending', 'delegated_sent', 'delegated_cancelled')),
+  state TEXT NOT NULL CHECK(state IN ('queued', 'paused', 'sending', 'sent', 'cancelled', 'completion_queued', 'completion_paused', 'completion_sending', 'completion_sent', 'completion_cancelled', 'trigger_queued', 'trigger_paused', 'trigger_sending', 'trigger_sent', 'trigger_cancelled', 'delegated_queued', 'delegated_paused', 'delegated_sending', 'delegated_sent', 'delegated_cancelled')),
   batch_id TEXT NOT NULL DEFAULT '',
   revision INTEGER NOT NULL DEFAULT 1,
   UNIQUE(session_id, id)
 );
 CREATE INDEX idx_session_input_queue ON session_input_queue(session_id, state, sequence);
 
+-- Emptied by extension 9 and retained for older daemons; see 000009_triggers.up.sql.
 CREATE TABLE completion_triggers (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, payload TEXT NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','fired','cancelled')));
 CREATE INDEX completion_triggers_session ON completion_triggers(session_id,state,expires_at);
 CREATE INDEX completion_triggers_watch ON completion_triggers(json_extract(payload,'$.watch_session_id'),expires_at) WHERE state='pending' AND json_extract(payload,'$.watch_session_id') IS NOT NULL;
+CREATE TABLE triggers (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('callback','session_watch','schedule')), payload TEXT NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','fired','cancelled')));
+CREATE INDEX triggers_session ON triggers(session_id,state,expires_at);
+CREATE INDEX triggers_watch ON triggers(json_extract(payload,'$.watch_session_id'),expires_at) WHERE state='pending' AND kind='session_watch';
+CREATE TABLE schedules (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','paused','completed')), next_run_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX schedules_due ON schedules(next_run_at) WHERE state='active';
+CREATE INDEX schedules_workspace ON schedules(workspace_id,session_id);
+CREATE INDEX schedules_session ON schedules(session_id) WHERE session_id<>'';
 
 CREATE TABLE turn_usage (
   session_id TEXT NOT NULL,

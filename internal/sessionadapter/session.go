@@ -6,11 +6,23 @@ import (
 	"github.com/jayyao97/zotigo/core/session"
 )
 
+// Trigger notifications and scheduled runs are host input, so they never become the session's
+// prompt preview, which clients also use as the fallback title. History may
+// still hold notifications recorded under the pre-rename source.
+func isHostSource(source string) bool {
+	return source == protocol.RequestSourceTrigger || source == protocol.RequestSourceSchedule || source == "completion_trigger"
+}
+
 func LastUserPrompt(history []protocol.Message) string {
 	for i := len(history) - 1; i >= 0; i-- {
-		if history[i].Role == protocol.RoleUser && !history[i].IsContextualUser() {
-			return history[i].DisplayString()
+		message := history[i]
+		if message.Role != protocol.RoleUser || message.IsContextualUser() {
+			continue
 		}
+		if message.Metadata != nil && message.Metadata.RequestContext != nil && isHostSource(message.Metadata.RequestContext.Source) {
+			continue
+		}
+		return message.DisplayString()
 	}
 	return ""
 }

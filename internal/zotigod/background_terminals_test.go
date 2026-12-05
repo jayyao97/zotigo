@@ -148,7 +148,7 @@ func TestDaemonApplyRequiresAcknowledgingBackgroundCommands(t *testing.T) {
 	}
 }
 
-func TestCompletionTriggerCallbackState(t *testing.T) {
+func TestTriggerCallbackState(t *testing.T) {
 	store, err := session.NewFileStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestCompletionTriggerCallbackState(t *testing.T) {
 	ctx := context.Background()
 	create := func(id string) {
 		t.Helper()
-		if _, _, err := catalog.CreateCompletionTrigger(ctx, workspace.CompletionTrigger{
+		if _, _, err := catalog.CreateTrigger(ctx, workspace.Trigger{
 			ID: id, SessionID: "sess_cb", WorkspaceID: "ws_1", Title: id, OnFire: "go", TTL: 3600,
 			ExpiresAt: time.Now().UTC().Add(time.Hour),
 		}); err != nil {
@@ -171,10 +171,10 @@ func TestCompletionTriggerCallbackState(t *testing.T) {
 	}
 	fire := func(id string) *workspace.QueuedInput {
 		t.Helper()
-		if _, err := catalog.FireCompletionTrigger(ctx, id, "ok", []byte(`{"id":"completion:`+id+`"}`)); err != nil {
+		if _, err := catalog.FireTrigger(ctx, id, "ok", []byte(`{"id":"trigger:`+id+`"}`)); err != nil {
 			t.Fatal(err)
 		}
-		row, err := catalog.QueuedInputByID(ctx, "sess_cb", "completion:"+id)
+		row, err := catalog.QueuedInputByID(ctx, "sess_cb", "trigger:"+id)
 		if err != nil || row == nil {
 			t.Fatalf("queued callback for %s: %v %v", id, row, err)
 		}
@@ -186,19 +186,19 @@ func TestCompletionTriggerCallbackState(t *testing.T) {
 	fire("cb_queued")
 	create("cb_queue_removed")
 	row := fire("cb_queue_removed")
-	if err := catalog.UpdateQueuedInput(ctx, "sess_cb", "completion:cb_queue_removed", row.Revision, nil, true); err != nil {
+	if err := catalog.UpdateQueuedInput(ctx, "sess_cb", "trigger:cb_queue_removed", row.Revision, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	create("cb_cancelled")
-	if err := catalog.CancelCompletionTrigger(ctx, "sess_cb", "cb_cancelled"); err != nil {
+	if err := catalog.CancelTrigger(ctx, "sess_cb", "cb_cancelled"); err != nil {
 		t.Fatal(err)
 	}
 
 	h := &handler{registry: newSessionRegistry(), items: sessionlog.StoredItemSource{Store: store}, store: store, catalog: catalog}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /sessions/{id}/completion-triggers", h.handleCompletionTriggers)
+	mux.HandleFunc("GET /sessions/{id}/triggers", h.handleSessionTriggers)
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/sessions/sess_cb/completion-triggers?include_history=true", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/sessions/sess_cb/triggers?include_history=true", nil))
 	if rec.Code != 200 {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body.String())
 	}

@@ -167,7 +167,7 @@ func TestRepositoryCloneDoesNotBlockCatalogOperations(t *testing.T) {
 	}
 	completed := make(chan error, 1)
 	go func() {
-		_, _, err := store.CreateCompletionTrigger(context.Background(), CompletionTrigger{ID: "during-clone", SessionID: "s", ExpiresAt: time.Now().Add(time.Hour)})
+		_, _, err := store.CreateTrigger(context.Background(), Trigger{ID: "during-clone", SessionID: "s", ExpiresAt: time.Now().Add(time.Hour)})
 		if err == nil {
 			_, err = createReadyRepository(store, context.Background(), remote, "fast")
 		}
@@ -179,7 +179,7 @@ func TestRepositoryCloneDoesNotBlockCatalogOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("slow clone blocked completion trigger or another repository")
+		t.Fatal("slow clone blocked trigger or another repository")
 	}
 	waitCtx, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer stop()

@@ -54,7 +54,7 @@ func TestLegacyReregisteredLocalSourceOverridesRetiredMapping(t *testing.T) {
 	}
 }
 
-func TestCompletionQueueStatesStayInvisibleToLegacyDispatcher(t *testing.T) {
+func TestTriggerQueueStatesStayInvisibleToLegacyDispatcher(t *testing.T) {
 	t.Parallel()
 	store, err := Open(t.TempDir())
 	if err != nil {
@@ -62,17 +62,17 @@ func TestCompletionQueueStatesStayInvisibleToLegacyDispatcher(t *testing.T) {
 	}
 	defer store.Close()
 	ctx := context.Background()
-	if err := store.QueueInput(ctx, "s", "completion:test", []byte(`{}`)); err != nil {
+	if err := store.QueueInput(ctx, "s", "trigger:test", []byte(`{}`)); err != nil {
 		t.Fatal(err)
 	}
 	assertHidden := func() {
 		t.Helper()
 		var state string
 		var count int
-		if err := store.db.QueryRow(`SELECT state FROM session_input_queue WHERE id='completion:test'`).Scan(&state); err != nil {
+		if err := store.db.QueryRow(`SELECT state FROM session_input_queue WHERE id='trigger:test'`).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(state, "completion_") {
+		if !strings.HasPrefix(state, "trigger_") {
 			t.Fatalf("lost callback authority isolation: %s", state)
 		}
 		if err := store.db.QueryRow(`SELECT count(*) FROM session_input_queue WHERE state IN ('queued','paused','sending')`).Scan(&count); err != nil || count != 0 {
@@ -101,7 +101,7 @@ func TestCompletionQueueStatesStayInvisibleToLegacyDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertHidden()
-	item, err := store.QueuedInputByID(ctx, "s", "completion:test")
+	item, err := store.QueuedInputByID(ctx, "s", "trigger:test")
 	if err != nil {
 		t.Fatal(err)
 	}

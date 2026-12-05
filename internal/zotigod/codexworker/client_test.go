@@ -141,7 +141,7 @@ func TestCodexStartOnlyRejectsActiveTurnWithoutRPCOrPersistence(t *testing.T) {
 	}
 }
 
-func TestCodexCompletionSteerDefersPendingApproval(t *testing.T) {
+func TestCodexTriggerSteerDefersPendingApproval(t *testing.T) {
 	rpc := &codexWorkerRPC{turnID: "turn-active"}
 	runtime, store := newCodexInputTestRuntime(t, "callback-approval", rpc)
 	runtime.activeTurnID = "turn-active"
@@ -153,7 +153,7 @@ func TestCodexCompletionSteerDefersPendingApproval(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result := runtime.AcceptInput(context.Background(), wire.InputRequest{Command: wire.Command{ID: "completion:cb", Type: wire.CommandMessage, Message: &wire.MessageCommandPayload{Text: "task completed"}}}, nil, nil)
+	result := runtime.AcceptInput(context.Background(), wire.InputRequest{Command: wire.Command{ID: "trigger:cb", Type: wire.CommandMessage, Message: &wire.MessageCommandPayload{Text: "task completed"}}}, nil, nil)
 	if result.ErrorCode != "active_turn" || len(rpc.methods) != 0 {
 		t.Fatalf("callback bypassed approval: %+v calls=%v", result, rpc.methods)
 	}
