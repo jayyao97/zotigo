@@ -37,10 +37,10 @@ type sessionToolCaller struct {
 // Resolve authority from durable host input, never from model arguments or the
 // worker's echoed RequestContext. A generation identifies a worker incarnation.
 func (h *handler) resolveSessionToolCaller(ctx context.Context, id, generation, turnID string) (sessionToolCaller, error) {
-	return h.resolveRuntimeToolCaller(ctx, id, generation, turnID, true, "")
+	return h.resolveRuntimeToolCaller(ctx, id, generation, turnID, true, "", "")
 }
 
-func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, turnID string, sessionScope bool, watchReadID string) (sessionToolCaller, error) {
+func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, turnID string, sessionScope bool, toolName, watchReadID string) (sessionToolCaller, error) {
 	caller := sessionToolCaller{SessionID: id, TurnID: turnID, Generation: generation}
 	if h.workers == nil || !h.workers.Matches(id, generation) || turnID == "" {
 		return caller, errors.New("runtime tool caller is not the active worker")
@@ -103,9 +103,28 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 		return caller, errors.New("delegated tasks cannot invoke session tools again")
 	}
 	if sessionScope && input.Command.RequestContext != nil && input.Command.RequestContext.Source == protocol.RequestSourceSchedule {
-		return caller, errors.New("scheduled runs cannot invoke session tools")
-	}
-	if sessionScope && strings.HasPrefix(input.ID, "trigger:") {
+		if toolName != "list_sessions" && toolName != "read_session" {
+			return caller, errors.New("scheduled runs may only list and read session history")
+		}
+		// A host-delivered schedule reads with local catalog scope. Authenticate
+		// queued inputs against their receipt before granting that scope.
+		origin := input.Command.RequestContext
+		if strings.HasPrefix(input.ID, "trigger:") && h.catalog != nil {
+			receipt, err := h.catalog.Trigger(ctx, strings.TrimPrefix(input.ID, "trigger:"))
+			if err != nil {
+				return caller, err
+			}
+			if receipt.Kind != "schedule" || receipt.SessionID != id || receipt.State != "fired" ||
+				input.Command.Text != triggerText(receipt) || !sessionlog.SameRequestContext(origin, triggerOrigin(receipt)) {
+				return caller, errors.New("scheduled input has no matching host receipt")
+			}
+			if _, err := h.validateTriggerTarget(ctx, receipt); err != nil {
+				return caller, err
+			}
+		} else if origin.ExternalMessageID == "" || !strings.HasPrefix(input.ID, "schedule:"+origin.ExternalMessageID+":") {
+			return caller, errors.New("invalid scheduled input")
+		}
+	} else if sessionScope && strings.HasPrefix(input.ID, "trigger:") {
 		if watchReadID == "" || h.catalog == nil {
 			return caller, errors.New("delegated tasks cannot invoke session tools again")
 		}
@@ -173,7 +192,7 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			}
 			turnID = sessionlog.LastOpenTurnID(items)
 		}
-		caller, err := h.resolveRuntimeToolCaller(ctx, id, generation, turnID, false, "")
+		caller, err := h.resolveRuntimeToolCaller(ctx, id, generation, turnID, false, "", "")
 		if err != nil {
 			return "", err
 		}
@@ -202,7 +221,7 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			return "", err
 		}
 	}
-	caller, err := h.resolveRuntimeToolCaller(ctx, id, generation, request.TurnID, true, readTarget.SessionID)
+	caller, err := h.resolveRuntimeToolCaller(ctx, id, generation, request.TurnID, true, request.Name, readTarget.SessionID)
 	if err != nil {
 		return "", err
 	}
@@ -263,7 +282,7 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 		if spaces[caller.WorkspaceID].Status != workspace.WorkspaceStatusReady || spaces[destination].Status != workspace.WorkspaceStatusReady {
 			return errors.New("source workspace is not ready")
 		}
-		fresh, err := h.resolveRuntimeToolCaller(ctx, id, generation, request.TurnID, true, readTarget.SessionID)
+		fresh, err := h.resolveRuntimeToolCaller(ctx, id, generation, request.TurnID, true, request.Name, readTarget.SessionID)
 		if err != nil {
 			return err
 		}

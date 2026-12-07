@@ -121,7 +121,7 @@ func TestScheduleToolsScopeAndSessionDelivery(t *testing.T) {
 		t.Fatalf("schedule run listed as notification: %v %v", triggers, err)
 	}
 
-	// A scheduled turn cannot use session tools, including schedule tools.
+	// Run the queued input with its original schedule metadata.
 	for _, item := range []session.DisplayItem{
 		{ID: command.ID, Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: command.Message.Text, RequestContext: command.Message.RequestContext}},
 		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: "scheduled"}},
@@ -132,11 +132,59 @@ func TestScheduleToolsScopeAndSessionDelivery(t *testing.T) {
 	}
 	scheduled := caller
 	scheduled.TurnID = "scheduled"
-	for _, name := range []string{"list_schedules", "list_sessions"} {
-		if _, err := invokeAs(scheduled, name, "x", `{}`); err == nil {
+	project, err := h.catalog.CreateProject(ctx, "Another project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	space, err := h.catalog.CreateWorkspace(ctx, project.ID, "History")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.catalog.ProvisionWorkspace(ctx, space.ID); err != nil {
+		t.Fatal(err)
+	}
+	target := newSession(space.RootPath, "channel-default")
+	if err := h.persistSession(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.AppendDisplayItem(ctx, target.ID, session.DisplayItem{Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{{Type: "text", Text: "Work summary"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.catalog.AssignSession(ctx, target.ID, space.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.catalog.SetSessionArchived(ctx, target.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	checkHistory := func(who sessionToolCaller) {
+		t.Helper()
+		list, err := invokeAs(who, "list_sessions", "list", `{"include_archived":true,"workspace_id":"`+space.ID+`"}`)
+		if err != nil || len(list["sessions"].([]any)) != 1 || list["sessions"].([]any)[0].(map[string]any)["session_id"] != target.ID {
+			t.Fatalf("scheduled history list: %v, %v", list, err)
+		}
+		page, err := invokeAs(who, "read_session", "read", `{"session_id":"`+target.ID+`"}`)
+		if err != nil || len(page["items"].([]any)) == 0 {
+			t.Fatalf("scheduled history read: %v, %v", page, err)
+		}
+	}
+	checkHistory(scheduled)
+	for _, name := range []string{"list_schedules", "create_schedule", "send_message", "watch_session"} {
+		if _, err := invokeAs(scheduled, name, "x", `{}`); err == nil || !strings.Contains(err.Error(), "scheduled runs may only") {
 			t.Fatalf("scheduled turn used %s", name)
 		}
 	}
+
+	// A new-session run uses a direct host command instead of a queued receipt.
+	for _, item := range []session.DisplayItem{
+		{ID: "schedule:" + value.ID + ":run", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: value.Prompt, RequestContext: scheduleOrigin(value.ID, value.Title)}},
+		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: "new-session-run"}},
+	} {
+		if _, err := h.store.AppendDisplayItem(ctx, caller.SessionID, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scheduled.TurnID = "new-session-run"
+	checkHistory(scheduled)
 
 	// Once the session policy changes, the next run pauses the schedule even
 	// while an earlier run is still queued.

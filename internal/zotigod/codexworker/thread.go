@@ -187,6 +187,9 @@ func codexAdditionalContext(requestContext *protocol.RequestContext) (map[string
 			"value": encoded,
 		},
 	}
+	if requestContext.Source == protocol.RequestSourceSchedule {
+		context["zotigo.schedule_history_guidance"] = map[string]any{"kind": "application", "value": workerbase.ScheduledSessionHistoryGuidance}
+	}
 	if guidance := requestContext.ChannelHistoryGuidance("channel.read_messages"); guidance != "" {
 		context["zotigo.channel_history_guidance"] = map[string]any{"kind": "application", "value": guidance}
 	}
