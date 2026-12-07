@@ -1541,7 +1541,10 @@ A schedule has one of two targets:
 
 Runs carry `request_context.source: schedule` with the schedule title as
 `conversation_name`; they never become the session's prompt preview. A turn
-started by a schedule cannot use session tools. The daemon checks for due
+started by either schedule target can use `list_sessions` and `read_session` with
+the same cross-workspace and archived-history scope as a local user turn. This
+also applies to existing schedules after a daemon upgrade. All other session
+tools, including schedule management and sending messages, remain unavailable. The daemon checks for due
 schedules every 15 seconds. Each run is claimed before it starts, so it happens
 at most once, using the schedule's definition at that moment; runs missed while
 the daemon was stopped collapse into one run. Editing only the title or prompt

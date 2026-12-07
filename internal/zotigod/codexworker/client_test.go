@@ -1374,6 +1374,23 @@ func TestCodexTurnStartOmitsAdditionalContextForLocalInput(t *testing.T) {
 	}
 }
 
+func TestCodexScheduledTurnIncludesCurrentHistoryGuidance(t *testing.T) {
+	t.Parallel()
+	rpc := &codexWorkerRPC{turnID: "turn-scheduled"}
+	runtime, _ := newCodexInputTestRuntime(t, "session-scheduled", rpc)
+	if _, _, err := runtime.callTurnStart(context.Background(), wire.Command{
+		ID: "scheduled", Message: &wire.MessageCommandPayload{Text: "Weekly report", RequestContext: &protocol.RequestContext{Source: protocol.RequestSourceSchedule}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	additional, _ := rpc.requests["turn/start"]["additionalContext"].(map[string]any)
+	entry, _ := additional["zotigo.schedule_history_guidance"].(map[string]any)
+	value, _ := entry["value"].(string)
+	if entry["kind"] != "application" || !strings.Contains(value, "list_sessions") || !strings.Contains(value, "read_session") {
+		t.Fatalf("scheduled turn history guidance = %#v", entry)
+	}
+}
+
 func TestCodexAdditionalContextOmitsReferenceGuidanceWithoutParent(t *testing.T) {
 	t.Parallel()
 	additional, err := codexAdditionalContext(&protocol.RequestContext{
