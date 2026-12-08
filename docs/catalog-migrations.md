@@ -122,6 +122,12 @@ delivering its own notifications; the current daemon ignores them.
 Extension 9 also adds the `schedules` table and the `schedule` trigger kind.
 An older daemon ignores schedules; they resume when the current daemon starts.
 
+Extension 10 adds `session_organization.auto_title` and `auto_title_stage` for
+daemon-side session naming. A title counts as automatic only while it equals
+`auto_title`, so a rename by an automatically restored older daemon, which
+never writes these columns, is treated as explicit and kept. Existing titles
+are marked final, except the old Desktop placeholder `New session`.
+
 A notification already recorded in a session log but not yet started when the
 binary changes is replayed by the other version as ordinary input, without
 re-checking its registration receipt. It still runs under the session's

@@ -490,6 +490,7 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		err = fmt.Errorf("%w: daemon is waiting to apply an update", errSessionUnavailable)
 	}
 	possiblyAdmitted := false
+	var admitted wire.Command
 	if err == nil {
 		err = h.hydrateQueuedImages(&command)
 	}
@@ -542,7 +543,7 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		operationUnlock()
 		if err == nil {
 			possiblyAdmitted = true
-			_, err = submission.Await(ctx)
+			admitted, err = submission.Await(ctx)
 			var rejected *workerInputError
 			if errors.As(err, &rejected) {
 				// A worker reply ends this admission attempt. Reconcile generic
@@ -563,6 +564,7 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 							(item.Command.Type == wire.CommandMessage || item.Command.Type == wire.CommandSteering) {
 							possiblyAdmitted = true
 							err = nil
+							admitted = wire.Command{ID: item.ID, Type: item.Command.Type}
 							break
 						}
 					}
@@ -580,6 +582,10 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		return errors.Join(err, releaseErr)
 	}
 	finishErr := h.catalog.FinishQueuedBatch(context.Background(), id, rows[0].BatchID, err == nil)
+	if err == nil {
+		// The worker decides: a send-now during a turn is admitted as steering.
+		h.requestAutoTitleForCommand(id, admitted)
+	}
 	return errors.Join(err, finishErr)
 }
 

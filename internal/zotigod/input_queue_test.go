@@ -76,7 +76,8 @@ func testQueuedInputsWaitForTurnAndMerge(t *testing.T, agent string, sendNow, fa
 	if _, err := source.AppendItem(ctx, sessionID, zotigosession.DisplayItem{ID: "turn-start", Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "old"}, CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	handler := newHandler(registry, source, handlerOptions{store: store, catalog: catalog})
+	titleRequests := make(chan string, 8)
+	handler := newHandler(registry, source, handlerOptions{store: store, catalog: catalog, titleRequests: titleRequests})
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	worker, generation := connectWorkerForActivation(t, server, sessionID, "0")
@@ -182,6 +183,12 @@ func testQueuedInputsWaitForTurnAndMerge(t *testing.T, agent string, sendNow, fa
 		case <-time.After(3 * time.Second):
 			t.Fatal("send now timed out")
 		}
+		// Admitted as steering into the running turn: no reason to name it.
+		select {
+		case id := <-titleRequests:
+			t.Fatalf("steering asked to name %q", id)
+		default:
+		}
 		if failAfterAdmission {
 			row, err := catalog.QueuedInputByID(ctx, sessionID, "b")
 			if err != nil || row == nil || row.BatchID != accepted.ID || row.State != "sent" {
@@ -234,8 +241,20 @@ func testQueuedInputsWaitForTurnAndMerge(t *testing.T, agent string, sendNow, fa
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Drain naming requests from earlier steps; the batch must add its own.
+	for len(titleRequests) > 0 {
+		<-titleRequests
+	}
 	if err := worker.WriteJSON(wire.Message{Type: wire.MessageInputResult, InputResult: &wire.InputResult{RequestID: input.InputRequest.RequestID, Command: &accepted}}); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case id := <-titleRequests:
+		if id != sessionID {
+			t.Fatalf("named %q", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a queued batch did not ask to name its session")
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {

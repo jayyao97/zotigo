@@ -111,6 +111,8 @@ CREATE TABLE session_organization (
   activity_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   deleted_workspace_id TEXT,
+  auto_title TEXT,
+  auto_title_stage INTEGER NOT NULL DEFAULT 0,
   CHECK((project_id IS NULL) = (workspace_id IS NULL)),
   CHECK((pinned_at IS NULL) = (pinned_position IS NULL))
 );

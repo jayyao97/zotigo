@@ -70,6 +70,13 @@ func TestActivityStreamTracksTurnAndReconcilesOnReconnect(t *testing.T) {
 	if ended.Revision <= started.Revision || len(ended.Active) != 0 {
 		t.Fatal(ended)
 	}
+	// A list change made by the daemon (a session it named) wakes the
+	// stream without counting as an activity change.
+	registry.NotifyCatalogChanged()
+	renamed := read(r)
+	if renamed.CatalogRevision != ended.CatalogRevision+1 || renamed.Revision != ended.Revision {
+		t.Fatalf("catalog change frame = %+v after %+v", renamed, ended)
+	}
 }
 
 func TestStoppingDaemonClosesActivityStream(t *testing.T) {

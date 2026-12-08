@@ -56,6 +56,8 @@ type handler struct {
 	catalog              *zotigoworkspace.Store
 	catalogErr           error
 	codexSync            *codexSessionSyncer
+	titles               *autoTitler
+	titleRequests        chan<- string
 	codexUnavailable     error
 	logger               *log.Logger
 	hooks                workerbase.HookDispatcher
@@ -101,6 +103,7 @@ type handlerOptions struct {
 	logger               *log.Logger
 	hooks                workerbase.HookDispatcher
 	channels             *channels.Service
+	titleRequests        chan<- string // tests: receives every session asked to be named
 }
 
 func newDefaultHandler(opts handlerOptions) http.Handler {
@@ -242,6 +245,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		callbackBaseURL:      options.callbackBaseURL,
 		titleSuggestion:      options.titleSuggestion,
 		titleTimeout:         options.titleTimeout,
+		titleRequests:        options.titleRequests,
 		events:               options.events,
 		catalog:              options.catalog,
 		catalogErr:           options.catalogErr,
@@ -345,10 +349,15 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 					_ = handler.dispatchQueuedInputs(sessionID, false, true)
 					handler.closeWorkerWhenIdle(sessionID, generation, idle)
 				}()
+				handler.requestAutoTitle(sessionID)
 			}
 		}
 	})
 	if options.serviceContext != nil && handler.catalog != nil {
+		handler.titles = newAutoTitler(handler, options.serviceContext)
+		if handler.codexSync != nil {
+			handler.codexSync.onTurnsSynced = handler.requestAutoTitle
+		}
 		go handler.maintainSessionWatches(options.serviceContext)
 		go handler.maintainSchedules(options.serviceContext)
 	}
@@ -522,11 +531,16 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	version, commit := buildinfo.Current()
-	writeAPIJSON(w, http.StatusOK, map[string]string{
+	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"version":          version,
 		"commit":           commit,
 		"process_id":       fmt.Sprint(os.Getpid()),
 		"status":           "ok",
 		"protocol_version": apiProtocolVersion,
+		"features":         daemonFeatures,
 	})
 }
+
+// daemonFeatures lets clients stop doing work the daemon took over without
+// comparing versions. session_titles: the daemon names sessions itself.
+var daemonFeatures = []string{"session_titles"}

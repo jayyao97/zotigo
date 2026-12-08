@@ -20,7 +20,7 @@ Desktop sends the token on every public request, including the SSE event stream:
 Authorization: Bearer <token>
 ```
 
-`GET /health` is intentionally unauthenticated so clients can distinguish an unreachable daemon from an authentication failure. Its data includes `status: "ok"`, `protocol_version: "1"`, and running build identity fields `version` (the code-owned release constant) and `commit` (optional Go VCS metadata, `unknown` when unavailable), plus `process_id` (the daemon PID as a string, for local service verification). These fields are additive; older daemons may omit them. All other public endpoints return `401` with code `unauthorized` when the token is missing or incorrect. Clients that discover an occupied daemon address must validate this complete health envelope; an arbitrary HTTP `200` is not a compatible zotigod. Starting on an address owned by another service fails immediately with `daemon_port_occupied` in the daemon log.
+`GET /health` is intentionally unauthenticated so clients can distinguish an unreachable daemon from an authentication failure. Its data includes `status: "ok"`, `protocol_version: "1"`, and running build identity fields `version` (the code-owned release constant) and `commit` (optional Go VCS metadata, `unknown` when unavailable), plus `process_id` (the daemon PID as a string, for local service verification), and `features`, a list of behaviors clients can rely on without comparing versions (`session_titles`: the daemon names sessions itself, see [Session titles](#session-titles)). These fields are additive; older daemons may omit them. All other public endpoints return `401` with code `unauthorized` when the token is missing or incorrect. Clients that discover an occupied daemon address must validate this complete health envelope; an arbitrary HTTP `200` is not a compatible zotigod. Starting on an address owned by another service fails immediately with `daemon_port_occupied` in the daemon log.
 
 Plain HTTP authenticates the caller but does not hide tokens, prompts, or results from the network. Use a trusted private network, a VPN, or an HTTPS reverse proxy when the network is not trusted. Do not put the token in a query parameter.
 
@@ -819,6 +819,38 @@ Status codes:
 - `404`: session not found.
 - `405`: method not allowed.
 
+## Session titles
+
+The daemon names sessions itself; clients do not need to. When input is
+accepted into a session that has no title yet (sent directly or from the
+queue, by a client, channel, schedule or session tool), it generates one from
+the session's opening message. After the session's first successfully
+completed turn it generates the final title from that turn's prompt and
+answer. Turns imported from Codex are named when they are synchronized. Each
+step runs once, in the background, with up to two retries; a failure never
+affects the session. A session has at most one naming job at a time, so its
+steps are written in order.
+
+A title set through `PUT /sessions/{id}/title`, by a channel, fork, schedule
+or session tool is explicit: automatic naming never replaces it. The write is
+conditional, so a rename that lands while a title is being generated wins.
+The one exception is the exact title `New session` sent without
+`"explicit": true`, which older Desktop builds write as a placeholder when
+they create a session: it is only stored when the session has no title, and
+stays replaceable. A client renaming a session sends
+`{"title": "...", "explicit": true}` so that any text, including
+`New session`, is stored as given. A client that generated a title for a
+daemon it believed does not name sessions sends `"suggested": true`; this
+daemon stores nothing and returns the session unchanged, so a client that
+checked before an upgrade can never turn its suggestion into a permanent
+explicit title. Older daemons ignore both fields.
+
+Titles are generated with `title_profile`, or the default profile when it is
+unset, read from the host's global configuration only: a project's
+configuration cannot change where session content is sent (see the
+configuration guide). Codex threads also receive the current title through
+`thread/name/set`, best effort.
+
 ## Generate a conversation title suggestion
 
 `POST /sessions/{id}/title-suggestion` generates a short title from the first successfully completed turn. The request has no body. Zotigod reads the first `user_message` associated with that turn and the last visible `assistant_message` before its `turn_completed` marker from the durable display log. Failed and interrupted turns are skipped.
@@ -831,7 +863,10 @@ Response data:
 }
 ```
 
-The endpoint uses the session's effective profile for a separate, tool-free provider request with low reasoning effort. It does not call the main Agent or append anything to `Agent.History`, `AgentSnapshot`, or the display log. It also does not start a worker, so a stored completed session can generate a suggestion while remaining offline.
+Automatic naming (above) makes calling this endpoint unnecessary; it remains
+for older clients and an explicit "regenerate" action. It uses the same
+profile as automatic naming (`title_profile` or the default profile, from
+the global configuration only) for a separate, tool-free provider request with low reasoning effort. It does not call the main Agent or append anything to `Agent.History`, `AgentSnapshot`, or the display log. It also does not start a worker, so a stored completed session can generate a suggestion while remaining offline.
 
 Only text content from the selected successfully completed turn is used. Reasoning, tool calls, tool results, steering, later turns, and dynamic user context are excluded. For an image-only prompt, the final assistant text may provide the title source.
 
@@ -1747,9 +1782,14 @@ sessions or their runtime states changes.
 
 ```text
 event: activity
-data: {"revision":12,"active":{"sess_a":"running","sess_b":"paused"}}
+data: {"revision":12,"active":{"sess_a":"running","sess_b":"paused"},"catalog_revision":3}
 
 ```
+
+`catalog_revision` advances when the daemon itself changes the session list,
+such as naming a session (see [Session titles](#session-titles)). A client
+that shows the list refetches `/catalog/sessions` when it changes; like
+`revision`, it is local to the daemon process.
 
 Each frame replaces the entire active set. An absent ID has no current work,
 including when its worker remains online. Clients reconnect to get a fresh

@@ -287,3 +287,134 @@ func TestAssignSessionRejectsPositionOverflow(t *testing.T) {
 		t.Fatalf("unexpected partial assignment: %v", err)
 	}
 }
+
+func TestAutomaticTitleNeverReplacesAnExplicitOne(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	const id = "session-auto"
+	if state, err := store.SessionAutoTitleState(ctx, id); err != nil || !state.Replaceable || state.Stage != 0 {
+		t.Fatalf("unnamed session state = %+v %v", state, err)
+	}
+	// First message, then the first completed turn, each name it once.
+	for _, step := range []struct {
+		stage int
+		title string
+	}{{1, "Fix the build"}, {2, "Fix the iOS release build"}} {
+		if wrote, err := store.SetAutoSessionTitle(ctx, id, step.title, step.stage); err != nil || !wrote {
+			t.Fatalf("stage %d: wrote=%v %v", step.stage, wrote, err)
+		}
+	}
+	if wrote, _ := store.SetAutoSessionTitle(ctx, id, "Again", 2); wrote {
+		t.Fatal("a stage must not run twice")
+	}
+	organization, _ := store.GetSessionOrganization(ctx, id)
+	if organization.Title == nil || *organization.Title != "Fix the iOS release build" {
+		t.Fatalf("title = %v", organization.Title)
+	}
+
+	// A rename between the two stages wins over the second one.
+	const renamed = "session-renamed"
+	if wrote, err := store.SetAutoSessionTitle(ctx, renamed, "Draft", 1); err != nil || !wrote {
+		t.Fatalf("stage 1: %v %v", wrote, err)
+	}
+	if _, err := store.SetSessionTitle(ctx, renamed, "Mine"); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, _ := store.SetAutoSessionTitle(ctx, renamed, "Generated", 2); wrote {
+		t.Fatal("an automatic title replaced a rename")
+	}
+	if state, err := store.SessionAutoTitleState(ctx, renamed); err != nil || state.Replaceable || state.Stage != 2 {
+		t.Fatalf("a renamed session: %+v %v", state, err)
+	}
+
+	// An older daemon writes only the title; it is explicit from then on.
+	const older = "session-older"
+	if _, err := store.SetAutoSessionTitle(ctx, older, "Draft", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE session_organization SET title='Renamed by old daemon' WHERE session_id=?`, older); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, _ := store.SetAutoSessionTitle(ctx, older, "Generated", 2); wrote {
+		t.Fatal("an automatic title replaced an older daemon's rename")
+	}
+
+	// Desktop's creation placeholder only fills an empty title.
+	for name, before := range map[string]func(id string) error{
+		"after a rename": func(id string) error {
+			_, err := store.SetSessionTitle(ctx, id, "Mine")
+			return err
+		},
+		"after the final title": func(id string) error {
+			_, err := store.SetAutoSessionTitle(ctx, id, "Generated", 2)
+			return err
+		},
+	} {
+		id := "placeholder-" + name
+		if _, err := store.EnsureSessionOrganization(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := before(id); err != nil {
+			t.Fatal(err)
+		}
+		previous, _ := store.GetSessionOrganization(ctx, id)
+		if _, err := store.SetClientSessionTitle(ctx, id, PlaceholderSessionTitle); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := store.GetSessionOrganization(ctx, id); *got.Title != *previous.Title {
+			t.Fatalf("%s: a late placeholder replaced %q with %q", name, *previous.Title, *got.Title)
+		}
+	}
+	const placeholder = "placeholder-first"
+	if _, err := store.EnsureSessionOrganization(ctx, placeholder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetClientSessionTitle(ctx, placeholder, PlaceholderSessionTitle); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := store.SetAutoSessionTitle(ctx, placeholder, "Draft", 1); err != nil || !wrote {
+		t.Fatalf("the placeholder blocked naming: %v %v", wrote, err)
+	}
+	// A user who names a session "New session" on purpose gets exactly that.
+	const chosen = "placeholder-chosen"
+	if _, err := store.SetAutoSessionTitle(ctx, chosen, "Draft", 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.SetSessionTitle(ctx, chosen, PlaceholderSessionTitle); err != nil || *got.Title != PlaceholderSessionTitle {
+		t.Fatalf("explicit rename: %v %v", got.Title, err)
+	}
+	if wrote, _ := store.SetAutoSessionTitle(ctx, chosen, "Generated", 2); wrote {
+		t.Fatal("an explicit rename to the placeholder text was replaced")
+	}
+	// An older daemon (restored after a failed update) writes the placeholder
+	// as a plain title; it still does not count as chosen.
+	const restored = "placeholder-older-daemon"
+	if _, err := store.EnsureSessionOrganization(ctx, restored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE session_organization SET title=? WHERE session_id=?`, PlaceholderSessionTitle, restored); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := store.SessionAutoTitleState(ctx, restored); err != nil || !state.Replaceable {
+		t.Fatalf("older placeholder: %+v %v", state, err)
+	}
+	if wrote, err := store.SetAutoSessionTitle(ctx, restored, "Draft", 1); err != nil || !wrote {
+		t.Fatalf("an older placeholder blocked naming: %v %v", wrote, err)
+	}
+
+	// Naming can also end without a title.
+	const silent = "session-silent"
+	if _, err := store.EnsureSessionOrganization(ctx, silent); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishAutoSessionTitle(ctx, silent); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, _ := store.SetAutoSessionTitle(ctx, silent, "Late", 2); wrote {
+		t.Fatal("a finished session was named again")
+	}
+}

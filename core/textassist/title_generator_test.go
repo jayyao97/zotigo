@@ -67,6 +67,20 @@ func TestGenerateTitleBuildsIsolatedRequestAndNormalizesText(t *testing.T) {
 	}
 }
 
+func TestGenerateTitleFromOpeningMessageAlone(t *testing.T) {
+	provider := &titleProvider{events: []protocol.Event{
+		protocol.NewTextDeltaEvent("排查 iPad 侧边栏卡顿"),
+		protocol.NewFinishEvent(protocol.FinishReasonStop),
+	}}
+	title, err := GenerateTitle(context.Background(), provider, "iPad 上拖动侧边栏很卡，帮我看看", "")
+	if err != nil || title != "排查 iPad 侧边栏卡顿" {
+		t.Fatalf("title = %q, %v", title, err)
+	}
+	if got := messageText(provider.messages[1]); strings.Contains(got, "assistant_response") {
+		t.Fatalf("an empty answer must not be sent as one: %q", got)
+	}
+}
+
 func TestGenerateTitleBoundsInputAndUnicodeOutput(t *testing.T) {
 	provider := &titleProvider{events: []protocol.Event{protocol.NewTextDeltaEvent(strings.Repeat("标", titleOutputRuneLimit+10))}}
 	userInput := strings.Repeat("用", titleInputRuneLimit+10)

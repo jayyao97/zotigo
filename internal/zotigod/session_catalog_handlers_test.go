@@ -2,6 +2,7 @@ package zotigod
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,32 @@ func TestAssignedSessionOrganizationAndAvailability(t *testing.T) {
 	decodeCatalogData(t, list, &listed)
 	if len(listed.Sessions) != 1 || listed.Sessions[0].Availability != "ready" || listed.Sessions[0].Organization.Title == nil || *listed.Sessions[0].Organization.Title != "Catalog work" {
 		t.Fatalf("catalog sessions = %+v", listed.Sessions)
+	}
+	// An older Desktop's creation placeholder never replaces a title; a rename
+	// that says it is one does, even to the same text.
+	titleOf := func(body string) string {
+		t.Helper()
+		rec := requestCatalog(t, handler, http.MethodPut, "/sessions/"+session.ID+"/title", body)
+		var projection sessionProjection
+		decodeCatalogData(t, rec, &projection)
+		if rec.Code != http.StatusOK || projection.Organization == nil || projection.Organization.Title == nil {
+			t.Fatalf("set title %s: %d %s", body, rec.Code, rec.Body.String())
+		}
+		return *projection.Organization.Title
+	}
+	if got := titleOf(`{"title":"New session"}`); got != "Catalog work" {
+		t.Fatalf("placeholder replaced the title: %q", got)
+	}
+	if got := titleOf(`{"title":"New session","explicit":true}`); got != "New session" {
+		t.Fatalf("explicit rename = %q", got)
+	}
+	// A client suggestion meant for an older daemon is not stored: this daemon
+	// names sessions, and storing it would make it explicit for good.
+	if got := titleOf(`{"title":"Client suggestion","suggested":true}`); got != "New session" {
+		t.Fatalf("a client suggestion was stored: %q", got)
+	}
+	if state, err := catalog.SessionAutoTitleState(context.Background(), session.ID); err != nil || state.Stage != 2 {
+		t.Fatalf("state after a suggestion = %+v %v", state, err)
 	}
 	for _, path := range []string{
 		"/catalog/sessions/" + session.ID + "/",
@@ -428,5 +455,30 @@ func TestCreateSessionStartsAtFrontWithoutClientReorder(t *testing.T) {
 			t.Fatal(err)
 		}
 		previousID = session.ID
+	}
+}
+
+// A suggestion this daemon ignores changes nothing, not even by creating an
+// organization row (which would stamp the session's activity time).
+func TestIgnoredSuggestedTitleWritesNothing(t *testing.T) {
+	handler, _, catalog, workspace := newCatalogSessionFixture(t)
+	sessionlogtest.WriteProfileConfig(t, workspace.RootPath)
+	outside := t.TempDir()
+	sessionlogtest.WriteProfileConfig(t, outside)
+	create := requestCatalog(t, handler, http.MethodPost, "/sessions", `{"working_directory":`+quotedJSON(t, outside)+`}`)
+	if create.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var session Session
+	decodeCatalogData(t, create, &session)
+	if _, err := catalog.GetSessionOrganization(context.Background(), session.ID); !errors.Is(err, zotigoworkspace.ErrNotFound) {
+		t.Fatalf("a directory session starts without an organization row: %v", err)
+	}
+	rec := requestCatalog(t, handler, http.MethodPut, "/sessions/"+session.ID+"/title", `{"title":"Client suggestion","suggested":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("suggested: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := catalog.GetSessionOrganization(context.Background(), session.ID); !errors.Is(err, zotigoworkspace.ErrNotFound) {
+		t.Fatalf("an ignored suggestion created an organization row: %v", err)
 	}
 }

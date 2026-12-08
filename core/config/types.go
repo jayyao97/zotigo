@@ -23,6 +23,7 @@ const DefaultMaxOutputTokens int64 = 120_000
 // Config represents the top-level configuration structure.
 type Config struct {
 	DefaultProfile string                   `mapstructure:"default_profile" yaml:"default_profile"`
+	TitleProfile   string                   `mapstructure:"title_profile,omitempty" yaml:"title_profile,omitempty"` // names sessions; defaults to DefaultProfile
 	Profiles       map[string]ProfileConfig `mapstructure:"profiles" yaml:"profiles"`
 	Security       SecurityConfig           `mapstructure:"security" yaml:"security"`
 	UI             UIConfig                 `mapstructure:"ui" yaml:"ui"`
@@ -142,6 +143,13 @@ func (c *Config) ResolveProfile(name string) (string, ProfileConfig, error) {
 		}
 	}
 	return "", ProfileConfig{}, fmt.Errorf("profile %q not found", name)
+}
+
+// ResolveTitleProfile picks the profile that names sessions: title_profile
+// when set, otherwise the default profile. Naming every session runs a model
+// call, so a small fast profile here keeps the main model for real work.
+func (c *Config) ResolveTitleProfile() (string, ProfileConfig, error) {
+	return c.ResolveProfile(c.TitleProfile)
 }
 
 // SafetyProfileConfig holds runtime safety behavior for a profile.

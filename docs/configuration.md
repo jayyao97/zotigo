@@ -82,6 +82,27 @@ which takes precedence.
 Codex sessions do not use these profiles. They use Codex's own login and model
 settings, so none of the defaults on this page apply to them.
 
+### Session titles
+
+The daemon names every new session, whichever client or channel started it:
+first from the opening message, as soon as it is accepted, and again after the
+first turn completes, when the answer makes the topic clear. A title you set,
+and titles given by channels, forks and schedules, are never replaced. Codex
+sessions are named the same way, and the name is also set on the Codex thread.
+
+```yaml
+title_profile: gpt-5.6-luna          # profile that writes titles; defaults to default_profile
+```
+
+`title_profile` and the profile it names are read from the global file only.
+Naming runs in the background for every session, so a project file cannot
+redirect session content (or your API keys) to another endpoint.
+
+Each session costs up to two short requests with low reasoning effort, so a
+small, fast profile is a good choice. If no profile can be resolved (for
+example on a host that only uses Codex), sessions are not named and clients
+show the opening message instead.
+
 ## Approval modes
 
 Every session has one of three approval policies. New daemon sessions start in
