@@ -381,6 +381,9 @@ func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, comm
 		_ = h.deleteMessageImageRefs(ctx, id, sessionlog.ImageRefNames(refs))
 		sessionlog.CleanupMessageImageBlobs(storedImages)
 	}
+	// Direct sends from clients, channels, schedules and session tools pass
+	// here; queued batches report from submitAuthorizedQueuedInputs.
+	h.requestAutoTitleForCommand(id, accepted)
 	return accepted, nil
 }
 

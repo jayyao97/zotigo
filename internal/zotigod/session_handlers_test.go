@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,8 +45,21 @@ func TestHealth(t *testing.T) {
 	}
 
 	var body map[string]string
-	if err := decodeAPIData(t, rec.Body.Bytes(), &body); err != nil {
+	var features struct {
+		Features []string `json:"features"`
+	}
+	if err := decodeAPIData(t, rec.Body.Bytes(), &features); err != nil || !slices.Contains(features.Features, "session_titles") {
+		t.Fatalf("features = %#v %v", features, err)
+	}
+	var fields map[string]any
+	if err := decodeAPIData(t, rec.Body.Bytes(), &fields); err != nil {
 		t.Fatalf("decode response: %v", err)
+	}
+	body = map[string]string{}
+	for key, value := range fields {
+		if text, ok := value.(string); ok {
+			body[key] = text
+		}
 	}
 	if body["status"] != "ok" {
 		t.Fatalf("unexpected health response: %#v", body)

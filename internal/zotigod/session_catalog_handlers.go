@@ -22,6 +22,14 @@ type sessionProjection struct {
 
 type sessionTitleRequest struct {
 	Title string `json:"title"`
+	// Explicit marks a user's rename. Older clients omit it; from them the
+	// placeholder "New session" only fills an empty title.
+	Explicit bool `json:"explicit,omitempty"`
+	// Suggested marks a title a client generated for a daemon it believed
+	// does not name sessions. This daemon does, so it keeps its own title and
+	// stores nothing: the client may have checked before an upgrade, and the
+	// write would otherwise become a permanent, explicit title.
+	Suggested bool `json:"suggested,omitempty"`
 }
 
 type sessionPinnedRequest struct {
@@ -180,16 +188,26 @@ func (h *handler) handleSessionOrganizationTitle(w http.ResponseWriter, r *http.
 		}
 		return
 	}
-	if _, err := h.catalog.EnsureSessionOrganization(r.Context(), id); err != nil {
-		h.writeCatalogError(w, err)
-		return
-	}
 	var request sessionTitleRequest
 	if err := readRequiredJSON(r, &request); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid session title request")
 		return
 	}
-	if _, err := h.catalog.SetSessionTitle(r.Context(), id, request.Title); err != nil {
+	// An ignored suggestion changes nothing, not even by creating the
+	// session's organization row (which would stamp its activity time).
+	if request.Suggested && !request.Explicit {
+		h.writeSessionProjection(w, r, id)
+		return
+	}
+	if _, err := h.catalog.EnsureSessionOrganization(r.Context(), id); err != nil {
+		h.writeCatalogError(w, err)
+		return
+	}
+	setTitle := h.catalog.SetClientSessionTitle
+	if request.Explicit {
+		setTitle = h.catalog.SetSessionTitle
+	}
+	if _, err := setTitle(r.Context(), id, request.Title); err != nil {
 		h.writeCatalogError(w, err)
 		return
 	}

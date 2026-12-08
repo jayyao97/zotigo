@@ -120,12 +120,107 @@ func (s *Store) ListSessionOrganizations(ctx context.Context) ([]SessionOrganiza
 	return result, nil
 }
 
+// PlaceholderSessionTitle is what older Desktop builds write when they create
+// a session. Sent without the explicit flag, it stays replaceable.
+const PlaceholderSessionTitle = "New session"
+
+// SetSessionTitle stores an explicit title (a user rename, a channel topic,
+// a fork or schedule name). Automatic naming never replaces it.
 func (s *Store) SetSessionTitle(ctx context.Context, sessionID string, title string) (SessionOrganization, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || len(title) > 200 {
 		return SessionOrganization{}, ErrInvalid
 	}
-	return s.updateOrganization(ctx, sessionID, `title = ?`, title)
+	return s.updateOrganization(ctx, sessionID, `title = ?, auto_title = NULL, auto_title_stage = 2`, title)
+}
+
+// SetClientSessionTitle stores a title sent by a client that does not say
+// whether it is a rename. Older Desktop builds send the placeholder at
+// creation; that only fills an empty title and stays replaceable. Clients
+// that mean a rename say so and use SetSessionTitle.
+func (s *Store) SetClientSessionTitle(ctx context.Context, sessionID string, title string) (SessionOrganization, error) {
+	if strings.TrimSpace(title) == PlaceholderSessionTitle {
+		return s.setPlaceholderTitle(ctx, sessionID)
+	}
+	return s.SetSessionTitle(ctx, sessionID, title)
+}
+
+// setPlaceholderTitle only fills an empty title. A placeholder arriving after
+// a rename or a generated title must not replace it.
+func (s *Store) setPlaceholderTitle(ctx context.Context, sessionID string) (SessionOrganization, error) {
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE session_organization
+		SET title = ?, auto_title = ?, revision = revision + 1, updated_at = ?
+		WHERE session_id = ? AND title IS NULL
+	`, PlaceholderSessionTitle, PlaceholderSessionTitle, unixMillis(time.Now().UTC()), sessionID); err != nil {
+		return SessionOrganization{}, fmt.Errorf("update session organization: %w", err)
+	}
+	return s.GetSessionOrganization(ctx, sessionID)
+}
+
+// autoTitleReplaceable is true while the title is still automatic: empty, the
+// last generated one, or the Desktop placeholder (which an older daemon,
+// restored after a failed update, writes without touching auto_title). IS
+// compares NULL as a value, so an explicit title yields false, not NULL.
+// It takes the placeholder as its one parameter.
+const autoTitleReplaceable = `(title IS NULL OR title IS auto_title OR title = ?)`
+
+// AutoTitleState reports how far automatic naming got. The title is still
+// automatic (replaceable) while it is empty or equals the last generated one;
+// anything else was set explicitly, by this or an older daemon.
+type AutoTitleState struct {
+	Stage       int
+	Replaceable bool
+}
+
+func (s *Store) SessionAutoTitleState(ctx context.Context, sessionID string) (AutoTitleState, error) {
+	var stage int
+	var replaceable bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT auto_title_stage, `+autoTitleReplaceable+`
+		FROM session_organization WHERE session_id = ?
+	`, PlaceholderSessionTitle, sessionID).Scan(&stage, &replaceable)
+	if err == sql.ErrNoRows {
+		// No row yet: nothing named this session.
+		return AutoTitleState{Replaceable: true}, nil
+	}
+	if err != nil {
+		return AutoTitleState{}, err
+	}
+	return AutoTitleState{Stage: stage, Replaceable: replaceable}, nil
+}
+
+// SetAutoSessionTitle stores a generated title for stage 1 (first message) or
+// 2 (first completed turn). It writes only while the current title is still
+// automatic and this stage has not been reached, in one statement, so a
+// concurrent rename always wins. It reports whether it wrote.
+func (s *Store) SetAutoSessionTitle(ctx context.Context, sessionID string, title string, stage int) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || len(title) > 200 || stage < 1 || stage > 2 {
+		return false, ErrInvalid
+	}
+	if _, err := s.EnsureSessionOrganization(ctx, sessionID); err != nil {
+		return false, err
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE session_organization
+		SET title = ?, auto_title = ?, auto_title_stage = ?, revision = revision + 1, updated_at = ?
+		WHERE session_id = ? AND auto_title_stage < ? AND `+autoTitleReplaceable+`
+	`, title, title, stage, unixMillis(time.Now().UTC()), sessionID, stage, PlaceholderSessionTitle)
+	if err != nil {
+		return false, fmt.Errorf("set automatic session title: %w", err)
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
+}
+
+// FinishAutoSessionTitle records that naming is done without a new title,
+// for example when the first turn has no usable text.
+func (s *Store) FinishAutoSessionTitle(ctx context.Context, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE session_organization SET auto_title_stage = 2 WHERE session_id = ? AND auto_title_stage < 2
+	`, sessionID)
+	return err
 }
 
 func (s *Store) SetSessionPinned(ctx context.Context, sessionID string, pinned bool) (SessionOrganization, error) {

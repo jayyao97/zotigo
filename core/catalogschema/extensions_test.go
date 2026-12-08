@@ -235,3 +235,37 @@ func TestTriggerExtensionReplacesCompletionTriggers(t *testing.T) {
 		t.Fatalf("trigger leftovers after downgrade = %d, err = %v", count, err)
 	}
 }
+
+func TestAutoTitleExtensionKeepsExistingTitles(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	db := testDatabase(t, root)
+	if err := Migrate(ctx, db, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateExtensions(ctx, db, 9); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `INSERT INTO session_organization(session_id,title,created_at,updated_at,activity_at)
+		VALUES ('named','Release notes',1,1,1),('placeholder','New session',1,1,1),('untitled',NULL,1,1,1)`)
+	if err := ensureExtensions(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"named": "2|0", "placeholder": "0|1", "untitled": "0|0"} {
+		var stage int
+		var automatic bool
+		if err := db.QueryRow(`SELECT auto_title_stage, coalesce(title = auto_title, 0) FROM session_organization WHERE session_id=?`, id).Scan(&stage, &automatic); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%d|%d", stage, map[bool]int{false: 0, true: 1}[automatic]); got != want {
+			t.Fatalf("%s: stage|automatic = %s, want %s", id, got, want)
+		}
+	}
+	// An explicit downgrade drops the columns and keeps the titles.
+	if err := migrateExtensions(ctx, db, 9); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := db.QueryRow(`SELECT title FROM session_organization WHERE session_id='named'`).Scan(&title); err != nil || title != "Release notes" {
+		t.Fatalf("title after downgrade = %q %v", title, err)
+	}
+}

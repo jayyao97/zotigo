@@ -40,6 +40,8 @@ type codexSessionSyncer struct {
 	sessionOps *sessionOperationLocks
 	mu         sync.Mutex
 	lastCheck  time.Time
+	// onTurnsSynced runs after completed turns were imported for a session.
+	onTurnsSynced func(sessionID string)
 }
 
 type backendActivityUpdater interface {
@@ -154,6 +156,11 @@ func (s *codexSessionSyncer) syncSession(ctx context.Context, rpc codexapp.RPC, 
 	}
 	if err := updater.UpdateBackendActivity(ctx, meta.ID, snapshotUpdatedAt, codexSessionSyncVersion); err != nil {
 		return fmt.Errorf("persist backend activity: %w", err)
+	}
+	// Turns finished in Codex's own apps never send this daemon an idle
+	// message, so imported history is named here.
+	if s.onTurnsSynced != nil {
+		s.onTurnsSynced(meta.ID)
 	}
 	return nil
 }

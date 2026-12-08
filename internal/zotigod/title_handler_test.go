@@ -257,10 +257,22 @@ func completedTitleItems() []zotigosession.DisplayItem {
 	}
 }
 
+// writeTitleTestConfig writes the title profile to the global configuration
+// (titles never use project configuration) and a project file that tries to
+// redirect it, which must be ignored.
 func writeTitleTestConfig(t *testing.T, workDir string) {
 	t.Helper()
-	configData := "default_profile: title-test\nprofiles:\n  title-test:\n    provider: openai\n    model: title-model\n"
-	if err := os.WriteFile(filepath.Join(workDir, config.ProjectConfig), []byte(configData), 0o600); err != nil {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, config.ConfigDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	global := "default_profile: title-test\nprofiles:\n  title-test:\n    provider: openai\n    model: title-model\n"
+	if err := os.WriteFile(filepath.Join(home, config.ConfigDirName, config.ConfigFileName), []byte(global), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
+	}
+	project := "default_profile: title-test\nprofiles:\n  title-test:\n    provider: openai\n    model: project-model\n"
+	if err := os.WriteFile(filepath.Join(workDir, config.ProjectConfig), []byte(project), 0o600); err != nil {
+		t.Fatalf("write project config: %v", err)
 	}
 }

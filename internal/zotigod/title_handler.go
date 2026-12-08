@@ -37,7 +37,7 @@ func (h *handler) handleSessionTitleSuggestion(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	session, ok, err := h.sessionForTitleSuggestion(r.Context(), id)
+	_, ok, err := h.sessionForTitleSuggestion(r.Context(), id)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load session: %v", err))
 		return
@@ -61,18 +61,11 @@ func (h *handler) handleSessionTitleSuggestion(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	workingDirectory := session.WorkingDirectory
-	if workingDirectory == "" {
-		workingDirectory = h.sessionWorkingDirectory(r.Context(), id)
-	}
-	appConfig, err := config.NewManager().LoadForDir(workingDirectory)
+	// The same trusted profile as automatic naming: a repository's project
+	// configuration must not choose where session content is sent.
+	profile, err := h.titleProfile()
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load title profile configuration: %v", err))
-		return
-	}
-	_, profile, err := appConfig.ResolveProfile(session.ProfileName)
-	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("resolve title profile: %v", err))
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -100,45 +93,53 @@ func (h *handler) sessionForTitleSuggestion(ctx context.Context, id string) (Ses
 	return h.storedSession(ctx, id)
 }
 
+// firstCompletedTurnTitleSource returns the prompt and final answer of the
+// first successfully completed turn. Two log orders exist: native sessions
+// record the accepted message (without a turn) before turn_started, while
+// imported Codex history records turn_started first and tags the message
+// with its turn ID. An untagged prompt belongs to the next turn that starts
+// and is used up by it, so a failed local turn never lends its prompt to a
+// later imported one; a message tagged with the turn always wins. A turn
+// with no prompt in either form is skipped.
 func firstCompletedTurnTitleSource(items []zotigosession.DisplayItem) (string, string, error) {
-	userMessage := ""
-	foundUserMessage := false
-	turnID := ""
-	turnUserMessage := ""
-	assistantMessage := ""
+	untaggedUser, foundUntagged := "", false
+	turnID, turnUser, hasUser, tagged, assistantMessage := "", "", false, false, ""
+	reset := func() { turnID, turnUser, hasUser, tagged, assistantMessage = "", "", false, false, "" }
 
 	for _, item := range items {
-		if item.Type == zotigosession.DisplayItemUserMessage {
-			userMessage = displayText(item.Content)
-			foundUserMessage = true
-			continue
-		}
-		if turnID == "" {
-			if foundUserMessage && item.Type == zotigosession.DisplayItemTurnStarted && item.Turn != nil && item.Turn.ID != "" {
-				turnID = item.Turn.ID
-				turnUserMessage = userMessage
-				assistantMessage = ""
-			}
-			continue
-		}
-
 		switch item.Type {
+		case zotigosession.DisplayItemUserMessage:
+			if item.Turn == nil || item.Turn.ID == "" {
+				untaggedUser, foundUntagged = displayText(item.Content), true
+			} else if turnID != "" && item.Turn.ID == turnID && !tagged {
+				turnUser, hasUser, tagged = displayText(item.Content), true, true
+			}
+		case zotigosession.DisplayItemTurnStarted:
+			if turnID == "" && item.Turn != nil && item.Turn.ID != "" {
+				turnID, assistantMessage, tagged = item.Turn.ID, "", false
+				turnUser, hasUser = untaggedUser, foundUntagged
+				untaggedUser, foundUntagged = "", false
+			}
 		case zotigosession.DisplayItemAssistantMessage:
-			if text := displayText(item.Content); text != "" {
-				assistantMessage = text
+			if turnID != "" {
+				if text := displayText(item.Content); text != "" {
+					assistantMessage = text
+				}
 			}
 		case zotigosession.DisplayItemTurnCompleted:
-			if sameDisplayTurn(item, turnID) {
-				if turnUserMessage == "" && assistantMessage == "" {
+			if turnID != "" && sameDisplayTurn(item, turnID) {
+				if !hasUser {
+					reset()
+					continue
+				}
+				if turnUser == "" && assistantMessage == "" {
 					return "", "", errors.New("first completed turn has no usable text")
 				}
-				return turnUserMessage, assistantMessage, nil
+				return turnUser, assistantMessage, nil
 			}
 		case zotigosession.DisplayItemTurnFailed, zotigosession.DisplayItemTurnInterrupted:
-			if sameDisplayTurn(item, turnID) {
-				turnID = ""
-				turnUserMessage = ""
-				assistantMessage = ""
+			if turnID != "" && sameDisplayTurn(item, turnID) {
+				reset()
 			}
 		}
 	}

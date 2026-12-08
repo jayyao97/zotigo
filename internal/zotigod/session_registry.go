@@ -85,6 +85,7 @@ type sessionRegistry struct {
 	activity         map[string]SessionState
 	activityChanged  chan struct{}
 	activityRevision uint64
+	catalogRevision  uint64
 }
 
 func newSessionRegistry() *sessionRegistry {
