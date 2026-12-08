@@ -748,6 +748,85 @@ func TestServiceRejectsPendingNewTopicWhenWorkspaceChanges(t *testing.T) {
 	}
 }
 
+func TestReplyWaitsForOpeningMentionToBind(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	secrets, _ := NewSecretStore(t.TempDir())
+	adapter := &fakeAdapter{}
+	dispatcher := provisioningDispatcher{called: make(chan Task, 2), workspaceIDs: make(chan string, 2)}
+	service := NewService(store, secrets, log.New(io.Discard, "", 0), map[string]AdapterFactory{ProviderFeishu: fakeFactory{adapter}})
+	service.SetDispatcher(dispatcher)
+	secret := "secret"
+	if _, err := service.PutConnection(ctx, "connection-1", ConnectionInput{Provider: ProviderFeishu, Name: "bot", AppID: "app", AppSecret: &secret, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	bindTestGroup(t, store, "chat", "user")
+	claimed, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	service.afterMessageClaimed = sync.OnceFunc(func() { close(claimed); <-resume })
+	send := func(id, root string, mention bool) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- adapter.callbacks.Inbound(ctx, InboundMessage{MessageID: id, RootID: root, ChatID: "chat", ChatType: "group", Sender: Sender{ID: "user"}, Text: "run", MentionedBot: mention})
+		}()
+		return done
+	}
+	previous := send("ambient", "original", false)
+	select {
+	case <-claimed:
+	case <-time.After(time.Second):
+		t.Fatal("previous message not claimed")
+	}
+	first := send("opening", "original", true)
+	// The mention is queued behind the ambient message. Wait until it has
+	// entered routing before submitting the reply to that mention.
+	openingKey := "connection-1\x00chat\x00opening"
+	tail := func() chan struct{} {
+		service.routingMu.Lock()
+		defer service.routingMu.Unlock()
+		return service.routingTails[openingKey]
+	}
+	deadline := time.Now().Add(time.Second)
+	for tail() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("opening mention did not enter routing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	openingTail := tail()
+	second := send("followup", "opening", false)
+	for tail() == openingTail {
+		if time.Now().After(deadline) {
+			t.Fatal("follow-up did not enter routing")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	release()
+	for _, done := range []<-chan error{previous, first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"opening", "followup"} {
+		select {
+		case task := <-dispatcher.called:
+			if task.MessageID != id || task.SessionID != "session-new" {
+				t.Fatalf("unexpected task %+v", task)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing task for %s", id)
+		}
+	}
+}
+
 func TestServiceRequiresMentionForNewTopLevelSession(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -930,6 +1009,55 @@ func TestServiceProvisionsSessionForFirstMentionInTopic(t *testing.T) {
 					}
 				case <-time.After(time.Second):
 					t.Fatal("follow-up was not dispatched")
+				}
+			}
+			if rootID == "existing-topic" {
+				// Starting a topic on an intermediate message is independent.
+				other, err := store.RecordMessage(ctx, "connection-1", InboundMessage{MessageID: "other", RootID: "followup-0", ThreadID: "other-thread", ChatID: "allowed", ChatType: "group"})
+				if err != nil || other.ConversationID == conversation.ID {
+					t.Fatalf("independent topic = %+v, err = %v", other, err)
+				}
+				// Opening-message identity survives the message history retention limit.
+				if _, err := store.db.Exec("DELETE FROM channel_messages WHERE provider_message_id=?", "topic-new"); err != nil {
+					t.Fatal(err)
+				}
+				for _, reply := range []InboundMessage{
+					{MessageID: "first-thread-reply", ParentMessageID: "topic-new", RootID: "topic-new"},
+					{MessageID: "nested-reply", ParentMessageID: "first-thread-reply", RootID: "topic-new", ThreadID: "thread"},
+					{MessageID: "same-thread", RootID: "different-root", ThreadID: "thread"},
+					{MessageID: "thread-without-id", RootID: "topic-new"},
+					{MessageID: "original-root-reply", ParentMessageID: rootID, RootID: rootID, ThreadID: "thread-original"},
+					{MessageID: "opener-again", RootID: "topic-new", ThreadID: "thread"},
+				} {
+					reply.ChatID, reply.ChatType, reply.Sender.ID, reply.Text = "allowed", "group", "user-1", "continue"
+					if err := adapter.callbacks.Inbound(ctx, reply); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case task := <-dispatcher.called:
+						if task.ConversationID != conversation.ID || task.SessionID != conversation.SessionID || task.Origin.ExternalRootID != reply.RootID || task.Origin.ExternalThreadID != reply.ThreadID {
+							t.Fatalf("reply %s changed binding or lost its Feishu root: %+v", reply.MessageID, task)
+						}
+					case <-time.After(time.Second):
+						t.Fatalf("reply %s did not continue the session", reply.MessageID)
+					}
+				}
+				// An already independent conversation with this root retains its binding.
+				separate, err := store.EnsureConversationRoot(ctx, "connection-1", "allowed", "topic-new", "separate-thread", "group", time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				separate.SessionID, separate.WorkspaceID, separate.Enabled = "session-separate", "workspace-1", true
+				if _, err := store.PutConversation(ctx, separate); err != nil {
+					t.Fatal(err)
+				}
+				next, err := store.RecordMessage(ctx, "connection-1", InboundMessage{MessageID: "later", RootID: "topic-new", ThreadID: "separate-thread", ChatID: "allowed", ChatType: "group"})
+				if err != nil || next.ConversationID != separate.ID {
+					t.Fatalf("existing topic lost its binding: %+v, err = %v", next, err)
+				}
+				original, err := store.RecordMessage(ctx, "connection-1", InboundMessage{MessageID: "known-thread", RootID: "topic-new", ThreadID: "thread", ChatID: "allowed", ChatType: "group"})
+				if err != nil || original.ConversationID != conversation.ID {
+					t.Fatalf("known thread lost its binding: %+v, err = %v", original, err)
 				}
 			}
 			select {
@@ -1261,6 +1389,18 @@ func TestStoreScopesConversationsAndSendersByRootMessage(t *testing.T) {
 	messages, err := store.ListMessages(ctx, threadB.ID, 10)
 	if err != nil || len(messages) != 2 {
 		t.Fatalf("messages=%+v err=%v", messages, err)
+	}
+	// A thread-only match can still correct a legacy root. Later replies may
+	// arrive with just that corrected root and should use the same conversation.
+	for _, reply := range []InboundMessage{
+		{MessageID: "root-correction", RootID: "corrected", ThreadID: "thread-b"},
+		{MessageID: "corrected-followup", RootID: "corrected"},
+	} {
+		reply.ChatID, reply.ChatType = "chat-1", "group"
+		saved, err := store.RecordMessage(ctx, "connection-1", reply)
+		if err != nil || saved.ConversationID != threadB.ID {
+			t.Fatalf("legacy root correction: %+v, err = %v", saved, err)
+		}
 	}
 }
 

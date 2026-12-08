@@ -96,6 +96,8 @@ type Service struct {
 	configMu            sync.RWMutex
 	inboxLocksMu        sync.Mutex
 	inboxLocks          map[string]*inboxLock
+	routingMu           sync.Mutex
+	routingTails        map[string]chan struct{}
 	commandMu           sync.Mutex
 	commandQueues       map[string][]func()
 	handledCommands     map[string]time.Time
@@ -130,7 +132,7 @@ type adapterRun struct {
 }
 
 func NewService(store *Store, secrets *SecretStore, logger *log.Logger, factories map[string]AdapterFactory) *Service {
-	return &Service{store: store, secrets: secrets, logger: logger, factories: factories, runs: map[string]*adapterRun{}, inboxLocks: map[string]*inboxLock{}, commandQueues: map[string][]func(){}, handledCommands: map[string]time.Time{}, deliveryTimeout: 15 * time.Second}
+	return &Service{store: store, secrets: secrets, logger: logger, factories: factories, runs: map[string]*adapterRun{}, inboxLocks: map[string]*inboxLock{}, routingTails: map[string]chan struct{}{}, commandQueues: map[string][]func(){}, handledCommands: map[string]time.Time{}, deliveryTimeout: 15 * time.Second}
 }
 
 func (s *Service) lockInbox(key string) func() {
@@ -152,6 +154,47 @@ func (s *Service) lockInbox(key string) func() {
 		}
 		s.inboxLocksMu.Unlock()
 	}
+}
+
+// A mention can provision a Session before its own Feishu thread is known.
+// A reply rooted at that message must wait for its binding before choosing a destination.
+func (s *Service) lockTopicRouting(connectionID string, in InboundMessage) func() {
+	prefix := connectionID + "\x00" + in.ChatID + "\x00"
+	var keys []string
+	if in.RootID != "" {
+		keys = append(keys, prefix+in.RootID)
+	}
+	if in.MentionedBot && in.MessageID != in.RootID {
+		keys = append(keys, prefix+in.MessageID)
+	}
+	if len(keys) == 0 {
+		return func() {}
+	}
+	// Register both keys before waiting. If the opening mention is itself
+	// waiting on its root, its own replies must already see it in the queue.
+	done := make(chan struct{})
+	var predecessors []chan struct{}
+	s.routingMu.Lock()
+	for _, key := range keys {
+		if prev := s.routingTails[key]; prev != nil {
+			predecessors = append(predecessors, prev)
+		}
+		s.routingTails[key] = done
+	}
+	s.routingMu.Unlock()
+	for _, prev := range predecessors {
+		<-prev
+	}
+	return sync.OnceFunc(func() {
+		s.routingMu.Lock()
+		defer s.routingMu.Unlock()
+		close(done)
+		for _, key := range keys {
+			if s.routingTails[key] == done {
+				delete(s.routingTails, key)
+			}
+		}
+	})
 }
 
 func (s *Service) SetDispatcher(dispatcher TaskDispatcher) {
@@ -1429,6 +1472,8 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	if strings.TrimSpace(in.ConversationKey) == "" {
 		return errors.New("channel adapter returned an empty conversation key")
 	}
+	releaseRouting := s.lockTopicRouting(connectionID, in)
+	defer releaseRouting()
 	s.configMu.RLock()
 	if !s.isGenerationActive(connectionID, generation) {
 		s.configMu.RUnlock()
@@ -1447,6 +1492,9 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	// Owners bind groups from the chat, so these commands pass the binding check below.
 	if command, argument, ok := parseGroupCommand(connection, in); ok {
 		s.configMu.RUnlock()
+		if !slices.Contains(connection.OwnerSenderIDs, in.Sender.ID) {
+			return nil
+		}
 		if !in.CreatedAt.IsZero() && time.Since(in.CreatedAt) > 5*time.Minute {
 			return nil
 		}
@@ -1557,7 +1605,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 				}
 				applyRuntimeSnapshot(&conversation, resolved)
 				var bindErr error
-				conversation, bindErr = s.store.PutConversation(ctx, conversation)
+				conversation, bindErr = s.store.putConversation(ctx, conversation, in.MessageID)
 				return bindErr
 			})
 			if provisionErr != nil {
@@ -1569,6 +1617,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 			}
 		}
 	}
+	releaseRouting()
 	if !conversation.Enabled || conversation.SessionID == "" {
 		s.configMu.RUnlock()
 		return reject("conversation_not_bound")
@@ -1668,6 +1717,10 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	if slices.Contains(connection.OwnerSenderIDs, in.Sender.ID) {
 		actorRole = ActorRoleOwner
 	}
+	externalRoot, externalThread := conversation.RootID, conversation.ThreadID
+	if !sharedDestination && in.RootID != "" {
+		externalRoot, externalThread = in.RootID, in.ThreadID
+	}
 	task := Task{
 		ConnectionID: connectionID, ConversationID: conversation.ID, SessionID: conversation.SessionID, MessageID: in.MessageID,
 		ApprovalPolicy: prompt.ApprovalPolicy, Text: in.Text, Images: append([]InboundImage(nil), in.Images...), AgentInstructions: agentText, ApprovalInstructions: approvalText, ReviewAllTools: review,
@@ -1675,7 +1728,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		Origin: TaskOrigin{
 			Provider: connection.Provider, ConnectionName: connection.Name, ChannelID: connection.BotOpenID, ChannelName: connection.BotName, ConversationID: conversation.ID,
 			ConversationName: conversation.DisplayName, ConversationType: conversation.ChatType,
-			ExternalConversation: conversation.ChatID, ExternalConversationName: conversation.ChatName, ExternalRootID: conversation.RootID, ExternalThreadID: conversation.ThreadID, ExternalMessageID: message.ProviderID, ExternalParentMessageID: message.ParentProviderID,
+			ExternalConversation: conversation.ChatID, ExternalConversationName: conversation.ChatName, ExternalRootID: externalRoot, ExternalThreadID: externalThread, ExternalMessageID: message.ProviderID, ExternalParentMessageID: message.ParentProviderID,
 			Sender: in.Sender, ActorRole: actorRole,
 		},
 	}
