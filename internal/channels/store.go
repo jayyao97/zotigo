@@ -155,6 +155,9 @@ CREATE INDEX IF NOT EXISTS channel_messages_by_conversation ON channel_messages(
 // schema version: an older daemon names the columns it reads and writes, so it
 // still opens the database and leaves these values in place.
 var optionalColumns = []struct{ table, column, definition string }{
+	{"channel_conversations", "opening_thread_id", `TEXT`},
+	{"channel_conversations", "opening_message_id", `TEXT NOT NULL DEFAULT ''`},
+	{"channel_conversations", "opened_session_id", `TEXT NOT NULL DEFAULT ''`},
 	{"channel_conversations", "parked_session_id", `TEXT NOT NULL DEFAULT ''`},
 	{"channel_connections", "progress_detail", `TEXT NOT NULL DEFAULT 'brief'`},
 	{"channel_connections", "cot_domain", `TEXT NOT NULL DEFAULT ''`},
@@ -324,6 +327,20 @@ func (s *Store) SetConnectionRuntime(ctx context.Context, id, status, lastError,
 	return err
 }
 
+func (s *Store) setGroupSenderPolicy(ctx context.Context, connectionID, chatID, policy string) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE channel_conversations SET sender_policy=?, updated_at=?
+		WHERE connection_id=? AND chat_id=? AND root_id='' AND enabled=1 AND workspace_id<>''`,
+		policy, time.Now().UTC().Format(time.RFC3339Nano), connectionID, chatID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (s *Store) SetConnectionOwners(ctx context.Context, id string, ownerIDs []string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE channel_connections SET owner_sender_ids=?,updated_at=? WHERE id=?`, jsonText(normalizeIDs(ownerIDs)), time.Now().UTC().Format(time.RFC3339Nano), id)
 	return err
@@ -462,22 +479,43 @@ func (s *Store) GetConversationByScope(ctx context.Context, connectionID, chatID
 
 // GetMessageTopic finds an existing binding for a reply, even if the group now shares a Session.
 func (s *Store) GetMessageTopic(ctx context.Context, group Conversation, in InboundMessage) (Conversation, error) {
-	id, err := boundMessageTopicID(ctx, s.db, group.ConnectionID, in, group.WorkspaceID)
+	topic, err := findMessageTopic(ctx, s.db, group.ConnectionID, in, group.WorkspaceID, true)
 	if err != nil {
 		return Conversation{}, err
 	}
-	return s.GetConversation(ctx, id)
+	return s.GetConversation(ctx, topic.id)
 }
 
-func boundMessageTopicID(ctx context.Context, db interface {
+type messageTopic struct {
+	id     string
+	opener bool
+}
+
+func findMessageTopic(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, connectionID string, in InboundMessage, workspaceID string) (string, error) {
-	var id string
-	err := db.QueryRowContext(ctx, `SELECT id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id<>'' AND workspace_id=? AND enabled=1 AND session_id<>'' AND (root_id=? OR (?<>'' AND thread_id=?)) ORDER BY CASE WHEN root_id=? THEN 0 ELSE 1 END LIMIT 1`, connectionID, in.ChatID, workspaceID, in.RootID, in.ThreadID, in.ThreadID, in.RootID).Scan(&id)
+}, connectionID string, in InboundMessage, workspaceID string, boundOnly bool) (messageTopic, error) {
+	// An explicit thread wins over a root shared by two Feishu conversations.
+	// The provisioner's opening message is consulted last, within its original binding.
+	var match messageTopic
+	err := db.QueryRowContext(ctx, `WITH candidates AS (
+		SELECT id, root_id, thread_id, opening_message_id, opening_thread_id,
+		       (opened_session_id=session_id AND session_id<>'' AND enabled=1 AND workspace_id=:workspace) AS opener_active
+		FROM channel_conversations WHERE connection_id=:connection AND chat_id=:chat
+		AND (NOT :bound OR (root_id<>'' AND session_id<>'' AND enabled=1 AND workspace_id=:workspace))
+	)
+	SELECT id, opener FROM (
+		SELECT id, 0 AS opener, 1 AS priority FROM candidates WHERE :thread<>'' AND thread_id=:thread
+		UNION ALL SELECT id, 1, 2 FROM candidates WHERE opener_active AND :thread<>'' AND opening_thread_id=:thread
+		UNION ALL SELECT id, 0, 3 FROM candidates WHERE root_id=:root
+		UNION ALL SELECT id, 1, 4 FROM candidates WHERE opener_active AND :root<>'' AND opening_message_id=:root
+			AND ((opening_thread_id IS NULL AND thread_id='')
+			  OR (opening_thread_id IS NOT NULL AND (opening_thread_id='' OR :thread='' OR opening_thread_id=:thread)))
+	) ORDER BY priority LIMIT 1`, sql.Named("workspace", workspaceID), sql.Named("connection", connectionID),
+		sql.Named("chat", in.ChatID), sql.Named("bound", boundOnly), sql.Named("thread", in.ThreadID), sql.Named("root", in.RootID)).Scan(&match.id, &match.opener)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return messageTopic{}, ErrNotFound
 	}
-	return id, err
+	return match, err
 }
 
 func (s *Store) ListConversations(ctx context.Context, connectionID string) ([]Conversation, error) {
@@ -504,6 +542,10 @@ func (s *Store) ListConversations(ctx context.Context, connectionID string) ([]C
 	return out, rows.Err()
 }
 func (s *Store) PutConversation(ctx context.Context, c Conversation) (Conversation, error) {
+	return s.putConversation(ctx, c, "")
+}
+
+func (s *Store) putConversation(ctx context.Context, c Conversation, openingMessageID string) (Conversation, error) {
 	c.AllowedSenderIDs = normalizeIDs(c.AllowedSenderIDs)
 	if c.AgentInstructionsMode == "" {
 		c.AgentInstructionsMode = OverrideInherit
@@ -535,6 +577,13 @@ func (s *Store) PutConversation(ctx context.Context, c Conversation) (Conversati
 		return Conversation{}, err
 	} else if count == 0 {
 		return Conversation{}, ErrNotFound
+	}
+	// Keep the opener with the binding: cached messages expire, and this conversation
+	// can later be rebound to a different Session.
+	if openingMessageID != "" && c.RootID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE channel_conversations SET opening_message_id=?, opened_session_id=?, opening_thread_id=NULL WHERE id=? AND thread_id='' AND root_id<>?`, openingMessageID, c.SessionID, c.ID, openingMessageID); err != nil {
+			return Conversation{}, err
+		}
 	}
 	// Binding the Session elsewhere supersedes a parked link.
 	if c.SessionID != "" {
@@ -595,13 +644,15 @@ func (s *Store) RecordMessage(ctx context.Context, connectionID string, in Inbou
 			}
 		}
 	}
+	var topic messageTopic
 	convID := ""
 	useShared := groupSessionStrategy == SessionStrategyShared
 	if useShared && !in.StartsConversation {
-		topicID, topicErr := boundMessageTopicID(ctx, tx, connectionID, in, groupWorkspaceID)
+		boundTopic, topicErr := findMessageTopic(ctx, tx, connectionID, in, groupWorkspaceID, true)
 		if topicErr == nil {
 			useShared = false
-			convID = topicID
+			topic = boundTopic
+			convID = topic.id
 		} else if !errors.Is(topicErr, ErrNotFound) {
 			return Message{}, topicErr
 		}
@@ -611,13 +662,23 @@ func (s *Store) RecordMessage(ctx context.Context, connectionID string, in Inbou
 		convID = groupConversationID
 		_, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET last_activity_at=?,updated_at=? WHERE id=?`, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), convID)
 	} else if convID == "" {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM channel_conversations WHERE connection_id=? AND chat_id=? AND (root_id=? OR (?<>'' AND thread_id=?)) ORDER BY CASE WHEN root_id=? THEN 0 ELSE 1 END LIMIT 1`, connectionID, in.ChatID, rootID, in.ThreadID, in.ThreadID, rootID).Scan(&convID)
+		in.RootID = rootID
+		topic, err = findMessageTopic(ctx, tx, connectionID, in, groupWorkspaceID, false)
+		convID = topic.id
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, ErrNotFound) {
 		convID = conversationID(connectionID, in.ChatID, rootID)
 		_, err = tx.ExecContext(ctx, `INSERT INTO channel_conversations(id,connection_id,chat_id,root_id,thread_id,chat_type,chat_mode,chat_name,display_name,last_activity_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, convID, connectionID, in.ChatID, rootID, in.ThreadID, in.ChatType, groupChatMode, in.ChatName, in.ConversationName, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	} else if err == nil && !useShared {
-		_, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET root_id=?,thread_id=CASE WHEN ?<>'' THEN ? ELSE thread_id END,chat_mode=CASE WHEN chat_mode='' THEN ? ELSE chat_mode END,chat_name=CASE WHEN ?<>'' THEN ? ELSE chat_name END,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,last_activity_at=?,updated_at=? WHERE id=?`, rootID, in.ThreadID, in.ThreadID, groupChatMode, in.ChatName, in.ChatName, in.ConversationName, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), convID)
+		// NULL means the opening message has not become a topic. An empty value
+		// records a confirmed second root whose first reply omitted the thread ID.
+		_, err = tx.ExecContext(ctx, `UPDATE channel_conversations SET
+			root_id=CASE WHEN root_id<>? AND (opening_message_id='' OR opened_session_id<>session_id)
+				AND NOT EXISTS (SELECT 1 FROM channel_conversations WHERE connection_id=? AND chat_id=? AND root_id=?)
+				THEN ? ELSE root_id END,
+			opening_thread_id=CASE WHEN ? AND COALESCE(opening_thread_id,'')='' THEN ? ELSE opening_thread_id END,
+			thread_id=CASE WHEN NOT ? AND thread_id='' THEN ? ELSE thread_id END,
+			chat_mode=CASE WHEN chat_mode='' THEN ? ELSE chat_mode END,chat_name=CASE WHEN ?<>'' THEN ? ELSE chat_name END,display_name=CASE WHEN display_name='' THEN ? ELSE display_name END,last_activity_at=?,updated_at=? WHERE id=?`, rootID, connectionID, in.ChatID, rootID, rootID, topic.opener, in.ThreadID, topic.opener, in.ThreadID, groupChatMode, in.ChatName, in.ChatName, in.ConversationName, at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), convID)
 	}
 	if err != nil {
 		return Message{}, err

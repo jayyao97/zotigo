@@ -263,7 +263,10 @@ A bot owner can mention the bot with these commands in a group:
 | Command | Effect |
 | --- | --- |
 | `/bind oncall shared` | Bind the workspace named by the alias and share a session for top-level mentions in an ordinary group. |
+| `/allow all`, `/allow owner` | Let everyone in this bound group trigger Zotigo, or restrict it to application owners. Takes effect on the next message, including in existing topics. |
 | `/bind oncall topic` | Create a session per topic. This is the initial workspace binding default and the only mode allowed in a Feishu topic group. |
 | `/mode`, `/mode shared`, `/mode topic` | Show or change how new conversations start. Replies to previously bound topics in the same workspace continue their own session. Switching back to shared resumes the group's shared session. |
 | `/new` | In the main chat of a shared group, release the idle shared session. The next accepted mention creates its replacement. Session history and existing topics remain available. |
 | `/model` | Show the current runtime's choices. Use a Zotigo profile, or a Codex model and optional reasoning effort, within that runtime. |
+
+When a mention in a reply starts a new session, opening a Feishu thread on that mention continues the same session. Replies under the original root can still reach it.

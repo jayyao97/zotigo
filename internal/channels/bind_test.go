@@ -236,6 +236,85 @@ func TestOwnerBindsUnboundGroupFromChat(t *testing.T) {
 	}
 }
 
+func TestAllowCommandChangesGroupAdmission(t *testing.T) {
+	_, store, adapter, dispatcher, ctx := startBindingService(t, nil)
+	replies := 0
+	send := func(id, text string) string {
+		t.Helper()
+		if err := adapter.callbacks.Inbound(ctx, groupMessage(id, "owner-1", text, true)); err != nil {
+			t.Fatal(err)
+		}
+		replies++
+		return adapter.waitReply(t, replies)
+	}
+	if reply := send("unbound", "/allow all"); !strings.Contains(reply, "/bind") {
+		t.Fatal(reply)
+	}
+	send("bind", "/bind sess_shared")
+	if reply := send("all", "/allow all"); !strings.Contains(reply, "Everyone") {
+		t.Fatal(reply)
+	}
+	if reply := send("typo", "/allow owner extra"); !strings.Contains(reply, "/allow owner") {
+		t.Fatal(reply)
+	}
+	member := func(id, text string) {
+		t.Helper()
+		if err := adapter.callbacks.Inbound(ctx, groupMessage(id, "member-1", text, true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member("attempt", "/allow owner")
+	if _, err := store.GetMessageByProviderID(ctx, "connection-1", "attempt"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("member permission command entered the session: %v", err)
+	}
+	member("allowed", "run")
+	select {
+	case task := <-dispatcher.called:
+		if task.MessageID != "allowed" || task.SessionID != "sess_shared" {
+			t.Fatalf("unexpected task %+v", task)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("group member was not admitted")
+	}
+	if reply := send("owner", "/allow owner"); !strings.Contains(reply, "Only application owners") {
+		t.Fatal(reply)
+	}
+	member("blocked", "run")
+	if _, err := store.GetMessageByProviderID(ctx, "connection-1", "blocked"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("member retained access: %v", err)
+	}
+	group, err := store.GetConversationByScope(ctx, "connection-1", "chat-1", "")
+	if err != nil || group.SenderPolicy != SenderPolicyOwners || group.SessionID != "sess_shared" {
+		t.Fatalf("group=%+v err=%v", group, err)
+	}
+}
+
+func TestQueuedAllowCommandRechecksOwner(t *testing.T) {
+	service, store, adapter, _, ctx := startBindingService(t, nil)
+	if err := adapter.callbacks.Inbound(ctx, groupMessage("bind", "owner-1", "/bind workspace_oncall", true)); err != nil {
+		t.Fatal(err)
+	}
+	adapter.waitReply(t, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	service.enqueueGroupCommand("connection-1", groupMessage("barrier", "owner-1", "", true), func() { <-resume })
+	if err := adapter.callbacks.Inbound(ctx, groupMessage("allow", "owner-1", "/allow all", true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetConnectionOwners(ctx, "connection-1", []string{"new-owner"}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if reply := adapter.waitReply(t, 2); !strings.Contains(reply, "Only application owners") {
+		t.Fatal(reply)
+	}
+	group, err := store.GetConversationByScope(ctx, "connection-1", "chat-1", "")
+	if err != nil || group.SenderPolicy != SenderPolicyOwners {
+		t.Fatalf("revoked owner changed policy: %+v, err=%v", group, err)
+	}
+}
+
 func TestOwnerBindsGroupToSharedSession(t *testing.T) {
 	_, store, adapter, dispatcher, ctx := startBindingService(t, nil)
 	if err := adapter.callbacks.Inbound(ctx, groupMessage("unknown", "owner-1", "/bind nowhere", true)); err != nil {

@@ -109,6 +109,7 @@ type CommandReplier interface {
 }
 
 const (
+	commandAllow  = "/allow"
 	commandBind   = "/bind"
 	commandUnbind = "/unbind"
 	commandModel  = "/model"
@@ -116,11 +117,10 @@ const (
 	commandNew    = "/new"
 )
 
-// Group management commands only apply to a group
-// message that mentions the bot and comes from an application owner; anything
-// else is an ordinary message.
+// Permission commands are reserved even for members, so an unauthorized
+// attempt cannot enter an agent turn. Other commands retain their owner-only syntax.
 func parseGroupCommand(connection Connection, in InboundMessage) (command, argument string, ok bool) {
-	if in.ChatType != "group" || !in.MentionedBot || !slices.Contains(connection.OwnerSenderIDs, in.Sender.ID) {
+	if in.ChatType != "group" || !in.MentionedBot {
 		return "", "", false
 	}
 	fields := strings.Fields(in.Text)
@@ -128,8 +128,11 @@ func parseGroupCommand(connection Connection, in InboundMessage) (command, argum
 		return "", "", false
 	}
 	command = strings.ToLower(fields[0])
+	if command != commandAllow && !slices.Contains(connection.OwnerSenderIDs, in.Sender.ID) {
+		return "", "", false
+	}
 	switch {
-	case command == commandBind || command == commandMode || command == commandNew:
+	case command == commandAllow || command == commandBind || command == commandMode || command == commandNew:
 		return command, strings.Join(fields[1:], " "), true
 	case command == commandUnbind && len(fields) == 1:
 		return command, "", true
@@ -254,6 +257,26 @@ func (s *Service) handleGroupCommand(connectionID string, generation uint64, in 
 	}
 }
 
+func (s *Service) allowGroupSenders(ctx context.Context, connectionID, chatID, argument string) string {
+	var policy, reply string
+	switch strings.ToLower(argument) {
+	case "all":
+		policy, reply = SenderPolicyAll, "Everyone in this group can now trigger Zotigo."
+	case "owner":
+		policy, reply = SenderPolicyOwners, "Only application owners can now trigger Zotigo in this group."
+	default:
+		return "Use /allow all or /allow owner."
+	}
+	err := s.store.setGroupSenderPolicy(ctx, connectionID, chatID, policy)
+	if errors.Is(err, ErrNotFound) {
+		return "This group is not bound. Use /bind first."
+	}
+	if err != nil {
+		return s.commandFailure(connectionID, "change this group's sender policy", err)
+	}
+	return reply
+}
+
 func (s *Service) runGroupCommand(ctx context.Context, connectionID string, generation uint64, in InboundMessage, command, argument string) string {
 	// A stop or reconfiguration that lands while the command waits must win.
 	current := func() error {
@@ -270,6 +293,14 @@ func (s *Service) runGroupCommand(ctx context.Context, connectionID string, gene
 	var connection Connection
 	if err == nil {
 		connection, err = s.store.GetConnection(ctx, connectionID)
+	}
+	if err == nil && command == commandAllow {
+		defer s.configMu.Unlock()
+		// Owner resolution can change while the command waits in the group queue.
+		if !connection.Enabled || !slices.Contains(connection.OwnerSenderIDs, in.Sender.ID) {
+			return "Only application owners can change who may trigger this group."
+		}
+		return s.allowGroupSenders(ctx, connectionID, in.ChatID, argument)
 	}
 	if err == nil {
 		if err = s.store.EnsureGroupConversation(ctx, connectionID, in.ChatID); err == nil && in.ChatName != "" {
