@@ -42,6 +42,7 @@ zotigod \
 - `GET /skills`
 - `POST /agents/codex/prepare`
 - `GET /config/profiles`
+- `GET /config/models/favorites`, `PUT /config/models/favorites`
 - `GET /config/models`, `PUT /config/models`, `POST /config/models/test`
 - `POST /sources/inspect`
 - `POST /projects`
@@ -247,6 +248,27 @@ The response is safe for desktop clients and does not expose API keys, base URLs
 ```
 
 Profiles are ordered by `name`, and `max_output_tokens` is the effective native Zotigo value after applying the 120000 default. This endpoint only reads configuration and does not start a worker or create a session. Codex app-server model settings are separate and do not inherit this value.
+
+## Model favorites
+
+`GET /config/models/favorites` returns the ordered list in `data.items` (empty
+array initially). Both methods require the usual daemon authentication and
+return `Cache-Control: no-store`. The list belongs to the daemon state directory,
+independent of workspaces and the global model settings revision.
+
+`PUT /config/models/favorites` applies one idempotent change under a file lock
+and returns the updated list. Example request to add a favorite:
+
+```json
+{"action":"add","items":[{"agent":"codex","model":"example","reasoningEffort":"high"}]}
+```
+
+`add` and `remove` take exactly one entry. Identity is the profile name for
+Zotigo and the model ID plus reasoning effort (defaults to empty) for Codex.
+For example, a Zotigo entry is `{"agent":"zotigo","profile":"dev"}`.
+Profiles can be project-specific, so
+clients determine availability against their current catalog. Malformed,
+empty or oversized changes (over 256 KiB) return 400.
 
 ## Manage global model profiles
 

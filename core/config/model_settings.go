@@ -592,9 +592,16 @@ func (m *Manager) UpdateModelSettings(change ModelSettingsChange) (ModelSettings
 	if modelSettingsRevision(latest) != change.Revision {
 		return ModelSettings{}, ErrModelSettingsConflict
 	}
+	if err = publishModelConfig(path, updated); err != nil {
+		return ModelSettings{}, err
+	}
+	return projectModelSettings(doc, updated)
+}
+
+func publishModelConfig(path string, updated []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".models-*")
 	if err != nil {
-		return ModelSettings{}, err
+		return err
 	}
 	defer func() { _ = os.Remove(file.Name()) }()
 	if _, err = file.Write(updated); err == nil {
@@ -602,13 +609,13 @@ func (m *Manager) UpdateModelSettings(change ModelSettingsChange) (ModelSettings
 	}
 	closeErr := file.Close()
 	if err != nil {
-		return ModelSettings{}, err
+		return err
 	}
 	if closeErr != nil {
-		return ModelSettings{}, closeErr
+		return closeErr
 	}
 	if err = os.Rename(file.Name(), path); err != nil {
-		return ModelSettings{}, fmt.Errorf("publish model configuration: %w", err)
+		return fmt.Errorf("publish model configuration: %w", err)
 	}
-	return projectModelSettings(doc, updated)
+	return nil
 }
