@@ -46,7 +46,7 @@ func TestSkillsAPIListsUserAndSessionWorkspaceSkills(t *testing.T) {
 	}
 	writeDaemonTestSkill(t, filepath.Join(home, ".agents", "skills"), "late", "late", "late instructions")
 	cached := httptest.NewRecorder()
-	handler.ServeHTTP(cached, httptest.NewRequest(http.MethodGet, "/skills", nil))
+	handler.ServeHTTP(cached, httptest.NewRequest(http.MethodGet, "/skills?force_reload=false", nil))
 	var cachedResult skillsResponse
 	if err := decodeAPIData(t, cached.Body.Bytes(), &cachedResult); err != nil {
 		t.Fatal(err)
@@ -85,6 +85,43 @@ func TestSkillsAPIListsUserAndSessionWorkspaceSkills(t *testing.T) {
 	if strings.Contains(withSession.Body.String(), home) || strings.Contains(withSession.Body.String(), workspace) {
 		t.Fatalf("skills response leaked an absolute path: %s", withSession.Body.String())
 	}
+}
+
+func TestSkillsAPIMovedSkillIsRefreshedByDefault(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	workspace := t.TempDir()
+	file := writeDaemonTestSkill(t, filepath.Join(home, ".agents", "skills"), "moved", "test skill", "instructions")
+	handler := newHandler(newSessionRegistry(), &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{}})
+	session := createSessionWithWorkingDirectory(t, handler, workspace)
+	path := "/skills?session_id=" + session.ID
+	checkScope := func(url, want string) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, url, nil))
+		var result skillsResponse
+		if err := decodeAPIData(t, response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if skill := findPublicSkill(result.Skills, "moved"); skill != nil {
+			got = skill.Scope
+		}
+		if got != want {
+			t.Errorf("%s: moved skill scope = %q, want %q", url, got, want)
+		}
+	}
+	checkScope("/skills", "user")
+	checkScope(path, "user")
+	dest := filepath.Join(workspace, ".agents", "skills")
+	if err := os.MkdirAll(dest, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Dir(file), filepath.Join(dest, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	checkScope("/skills", "")
+	checkScope(path, "workspace")
 }
 
 func TestSessionMessageValidatesAndPersistsSelectedSkills(t *testing.T) {
