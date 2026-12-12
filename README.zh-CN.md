@@ -94,6 +94,7 @@ profiles:
 ```
 
 项目目录中的 `zotigo.yaml`（或 `.zotigo/config.yaml`）会覆盖合并到全局配置文件之上。
+连接到同一个 daemon 的 Desktop、Web 和 Mobile 共享模型收藏。
 使用 Desktop 或 Web 时，也可以在 **设置 → 模型配置**（**Settings → Models**）中管理这些 profile。
 
 [配置](docs/zh-CN/configuration.md)一文介绍了 profile 的全部字段、安全分类器、

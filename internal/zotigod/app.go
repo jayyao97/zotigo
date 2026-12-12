@@ -370,6 +370,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	mux.HandleFunc("/agents/codex/prepare", handler.handleCodexPrepare)
 	mux.HandleFunc("/config/profiles", handler.handleProfiles)
 	mux.HandleFunc("/config/models", handler.handleModelSettings)
+	mux.HandleFunc("/config/models/favorites", handler.handleModelFavorites)
 	mux.HandleFunc("/config/models/test", handler.handleModelTest)
 	mux.HandleFunc("/sources/inspect", handler.handleSourceInspection)
 	mux.HandleFunc("/files/events", untilServiceStops(options.serviceContext, handler.handleFileEvents))

@@ -104,6 +104,8 @@ A `zotigo.yaml` (or `.zotigo/config.yaml`) in a project directory is merged over
 the global file. With Desktop or Web you can manage the same profiles in
 **Settings → Models** instead.
 
+Desktop, Web and Mobile share model favorites through the connected daemon.
+
 [Configuration](docs/configuration.md) covers every profile field, the safety
 classifier, skills, hooks, request size limits and observability. Search
 backends are described in [Web search](docs/web-tools.md).

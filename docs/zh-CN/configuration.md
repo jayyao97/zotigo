@@ -20,6 +20,10 @@ Desktop 和 Web 也可以在 **设置 → 模型配置**（**Settings → Models
 大多数设置在会话 worker 启动时读取，因此修改文件后请新建会话。已有的 worker
 会继续使用启动时的配置。
 
+## 模型收藏
+
+连接到同一个 daemon 的 Desktop、Web 和 Mobile 共享模型收藏。daemon 将列表保存在状态目录中，默认路径为 `~/.zotigo/model-favorites.json`。添加或取消收藏不会修改 `config.yaml`，也不会影响现有会话。新列表默认为空，可在设置中手动添加收藏。
+
 ## 模型 profile
 
 ```yaml

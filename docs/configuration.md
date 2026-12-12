@@ -22,6 +22,13 @@ Most settings are read when a session worker starts, so start a new session
 after editing the file. Existing workers keep the configuration they started
 with.
 
+## Model favorites
+
+Desktop, Web and Mobile share the favorites of the connected daemon. The daemon
+stores the list in its state directory (`~/.zotigo/model-favorites.json` by
+default). Adding or removing a favorite leaves `config.yaml` and active sessions
+unchanged. New lists start empty. Add favorites manually in Settings.
+
 ## Model profiles
 
 ```yaml
