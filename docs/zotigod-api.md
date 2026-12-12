@@ -347,7 +347,7 @@ model capabilities. Configuration conflicts still return 409.
 `GET /skills` returns builtin and canonical user Skills from `~/.agents/skills`. Pass a Session ID to also merge Skills from the Session's saved semantic working directory at `<workspace>/.agents/skills`:
 
 ```http
-GET /skills?session_id=sess_8f0e12ab34cd56ef&force_reload=true
+GET /skills?session_id=sess_8f0e12ab34cd56ef
 ```
 
 ```json
@@ -364,7 +364,9 @@ GET /skills?session_id=sess_8f0e12ab34cd56ef&force_reload=true
 }
 ```
 
-`force_reload` defaults to `false`; `true` explicitly rescans the canonical directories. Discovery priority is builtin, then user, then workspace, with a higher-priority same-name Skill replacing the lower-priority definition and adding a diagnostic. Responses never expose local Skill paths. Legacy `.zotigo/skills` and client-specific directories such as `.claude/skills` are not scanned.
+`force_reload` defaults to `true`. Each request rescans the applicable directories so newly added, moved, or removed Skills appear in the correct scope. Pass `force_reload=false` to reuse the cached list for that working directory when available.
+
+Discovery priority is builtin, then user, then workspace, with a higher-priority same-name Skill replacing the lower-priority definition and adding a diagnostic. Responses never expose local Skill paths. Legacy `.zotigo/skills` and client-specific directories such as `.claude/skills` are not scanned.
 
 ## Create sessions
 

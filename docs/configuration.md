@@ -159,8 +159,9 @@ Skills are folders containing a `SKILL.md`. Zotigo loads them from:
 
 Only an index (name, description, path) goes into the system prompt. The model
 reads the full `SKILL.md` when you mention `$skill-name` or the task clearly
-matches the description. In the TUI, `/skills` lists skills, `/skills --reload`
-rescans them, and `/<skill-name>` invokes one. Older `~/.zotigo/skills` and
+matches the description. In the TUI, `/skills` rescans the directories and
+lists skills. Use `/skills --reload` to force a rescan on older daemons.
+Invoke a skill with `/<skill-name>`. Older `~/.zotigo/skills` and
 `~/.claude/skills` directories are not read.
 
 ## Project instructions

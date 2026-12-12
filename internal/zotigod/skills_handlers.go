@@ -36,7 +36,7 @@ func (h *handler) handleSkills(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	forceReload := false
+	forceReload := true
 	if raw := r.URL.Query().Get("force_reload"); raw != "" {
 		var err error
 		forceReload, err = strconv.ParseBool(raw)

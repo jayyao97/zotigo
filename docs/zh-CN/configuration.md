@@ -143,8 +143,9 @@ Skill 是包含 `SKILL.md` 的文件夹。Zotigo 从以下位置加载：
 - `<project>/.agents/skills/`（工作区级）。
 
 系统提示中只放入索引（名称、描述、路径）。当你提到 `$skill-name`，或任务明显符合描述时，
-模型才会读取完整的 `SKILL.md`。在 TUI 中，`/skills` 列出 Skills，`/skills --reload`
-重新扫描，`/<skill-name>` 调用其中一个。旧的 `~/.zotigo/skills` 和
+模型才会读取完整的 `SKILL.md`。在 TUI 中，`/skills` 会重新扫描目录并列出 Skills。
+连接旧版 daemon 时，可用 `/skills --reload` 强制刷新。用 `/<skill-name>` 调用某个 Skill。
+旧的 `~/.zotigo/skills` 和
 `~/.claude/skills` 目录不会被读取。
 
 ## 项目指令
