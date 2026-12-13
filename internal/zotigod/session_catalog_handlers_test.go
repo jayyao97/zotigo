@@ -40,6 +40,13 @@ func TestWorkspaceDeleteHidesSessionsButPreservesHistoryProjection(t *testing.T)
 			if deleted.Code != http.StatusOK {
 				t.Fatalf("delete = %d: %s", deleted.Code, deleted.Body.String())
 			}
+			var archived struct {
+				Items []zotigoworkspace.ArchiveEntry `json:"items"`
+			}
+			decodeCatalogData(t, requestCatalog(t, handler, http.MethodGet, "/catalog/archives", ""), &archived)
+			if len(archived.Items) != 1 || !archived.Items[0].Detached || archived.Items[0].ID != session.ID {
+				t.Fatalf("deleted workspace history must be identifiable: %+v", archived)
+			}
 			for _, query := range []string{"", "?pinned=true", "?include_archived=true"} {
 				response := requestCatalog(t, handler, http.MethodGet, "/catalog/sessions"+query, "")
 				if response.Code != http.StatusOK {

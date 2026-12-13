@@ -160,6 +160,8 @@ Manual, Auto and Full access.
 
 ## The daemon
 
+Clients can use Settings → Archive management to restore projects, workspaces and sessions archived in the past 30 days on this daemon. The list window does not delete older data.
+
 `zotigod` listens on `127.0.0.1:8766`. The installer generates a bearer token in
 `PREFIX/config/daemon.token`, so authentication is on even for loopback. The
 listen address and other settings live in `PREFIX/config/daemon.env`. A

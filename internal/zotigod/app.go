@@ -412,6 +412,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	handleOptionalTrailingSlash(mux, "/workspaces/{workspace_id}/delete", withPathValue("workspace_id", handler.handleWorkspaceDelete))
 	handleOptionalTrailingSlash(mux, "/workspaces/{workspace_id}/retry", withPathValue("workspace_id", handler.handleWorkspaceRetry))
 	mux.HandleFunc("/workspaces/{workspace_id}/{route...}", handler.handleWorkspaceRouteNotFound)
+	mux.HandleFunc("/catalog/archives", handler.handleArchives)
 	mux.HandleFunc("/catalog/sessions", handler.handleCatalogSessions)
 	mux.HandleFunc("GET /catalog/activity", untilServiceStops(options.serviceContext, handler.handleSessionActivity))
 	mux.HandleFunc("GET /usage/activity", handler.handleUsageActivity)
