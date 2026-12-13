@@ -7,16 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 func TestCodexSessionToolsStartResumeAndCallback(t *testing.T) {
-	cfg := Config{SessionToolsVersion: 1, ChannelToolsVersion: 1}
+	cfg := Config{WorkspaceID: "workspace", SessionToolsVersion: 1, ChannelToolsVersion: 1}
 	specs := codexThreadParams(cfg, true)["dynamicTools"].([]any)
-	if strings.Contains(fmt.Sprint(specs), "spawn_subagent") {
-		t.Fatal("channel was offered local subagents")
+	if !strings.Contains(fmt.Sprint(specs), "spawn_subagent") {
+		t.Fatal("channel missing subagents")
 	}
 	if len(specs) != 2 {
 		t.Fatalf("namespaces=%v", specs)
@@ -70,7 +71,11 @@ func TestDelegationToolsAndLegacyResume(t *testing.T) {
 			t.Fatalf("ambiguous name advertised: %s", name)
 		}
 	}
-	for _, old := range []Config{{WorkspaceID: "workspace", SessionToolsVersion: 1}, {WorkspaceID: "workspace", SessionToolsVersion: workerbase.SessionToolsVersion, ChannelToolsVersion: 1}, {SessionToolsVersion: workerbase.SessionToolsVersion}} {
+	standalone := fmt.Sprint(codexThreadParams(Config{SessionToolsVersion: workerbase.SessionToolsVersion}, true)["dynamicTools"])
+	if !strings.Contains(standalone, "spawn_subagent") || strings.Contains(standalone, "create_session") {
+		t.Fatal(standalone)
+	}
+	for _, old := range []Config{{WorkspaceID: "workspace", SessionToolsVersion: 1}, {SessionToolsVersion: 1, ChannelToolsVersion: 1}, {}} {
 		if strings.Contains(fmt.Sprint(codexThreadParams(old, false)["developerInstructions"]), "spawn_subagent") {
 			t.Fatal("unavailable tools recommended")
 		}
@@ -87,5 +92,21 @@ func TestLegacyCodexSessionMessage(t *testing.T) {
 	}
 	if req := (<-runtime.writer.Queue()).RuntimeToolRequest; req.Name != "send_message" || req.CallID != "old-call" {
 		t.Fatalf("legacy call lost: %+v", req)
+	}
+}
+
+func TestChildThreadChannelPolicy(t *testing.T) {
+	prompt := session.PromptConfig{Revision: 1, ReviewAllTools: true, ApprovalInstructions: "Require owner for writes"}
+	params := childThreadParams(Config{}, prompt, false)
+	if instructions := fmt.Sprint(params["developerInstructions"]); strings.Contains(instructions, "channel.read_messages") || !strings.Contains(instructions, prompt.ApprovalInstructions) {
+		t.Fatal(instructions)
+	}
+	config := params["config"].(map[string]any)
+	if params["approvalsReviewer"] != "auto_review" || config["auto_review"].(map[string]any)["policy"] != codexAutoReviewPolicy(prompt) || config["features"] == nil || params["dynamicTools"] != nil {
+		t.Fatal(params)
+	}
+	read := childThreadParams(Config{ApprovalPolicy: "manual"}, prompt, true)
+	if read["sandbox"] != "read-only" || read["approvalPolicy"] != "untrusted" || read["approvalsReviewer"] != "user" {
+		t.Fatal(read)
 	}
 }

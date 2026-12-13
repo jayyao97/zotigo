@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -311,7 +312,8 @@ func stopKnownTurn(ctx context.Context, c TurnControl, sessionID string, turnID 
 	if turnEnded(items, turnID) {
 		return StopAlreadyEnded, true, nil
 	}
-	if approval := pendingApprovalFor(items, turnID); approval != nil {
+	if pending := PendingApprovals(items, turnID); len(pending) > 0 {
+		approval := pending[0]
 		decisions := make([]ApprovalDecision, 0, len(approval.Pending))
 		for _, pending := range approval.Pending {
 			decisions = append(decisions, ApprovalDecision{ToolCallID: pending.ToolCallID, Reason: "User stopped the turn"})
@@ -423,20 +425,24 @@ func turnEnded(items []session.DisplayItem, turnID string) bool {
 	return false
 }
 
-func pendingApprovalFor(items []session.DisplayItem, turnID string) *session.DisplayApproval {
-	var pending *session.DisplayApproval
+// PendingApprovals returns unresolved requests in display order. A parent
+// and its children can await decisions independently in the same turn.
+func PendingApprovals(items []session.DisplayItem, turnID string) []session.DisplayApproval {
+	if turnID == "" {
+		return nil
+	}
+	var pending []session.DisplayApproval
 	for _, item := range items {
-		if item.Approval == nil || item.Approval.TurnID != turnID {
+		if item.Approval == nil {
 			continue
 		}
 		switch item.Type {
 		case session.DisplayItemApprovalRequest:
-			approval := *item.Approval
-			pending = &approval
-		case session.DisplayItemApprovalDecision:
-			if pending != nil && pending.ID == item.Approval.ID {
-				pending = nil
+			if item.Approval.TurnID == turnID {
+				pending = append(pending, *item.Approval)
 			}
+		case session.DisplayItemApprovalDecision:
+			pending = slices.DeleteFunc(pending, func(a session.DisplayApproval) bool { return a.ID == item.Approval.ID })
 		}
 	}
 	return pending

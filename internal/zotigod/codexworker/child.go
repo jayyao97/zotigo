@@ -51,10 +51,7 @@ func (c *Child) Close() {
 	_ = c.lease.Release()
 }
 
-func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConfig, readOnly bool) error {
-	if err := initializeWorkerClient(ctx, c.client); err != nil {
-		return err
-	}
+func childThreadParams(cfg Config, prompt session.PromptConfig, readOnly bool) map[string]any {
 	cfg.DeveloperInstructions = codexDeveloperInstructions(prompt) + "\n" + subagent.ChildInstructions(false)
 	params := codexThreadParams(cfg, false)
 	params["ephemeral"] = true
@@ -71,6 +68,20 @@ func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConf
 		"features":    map[string]any{"multi_agent": false, "apps": false, "multi_agent_v2": false},
 		"mcp_servers": map[string]any{},
 	}
+
+	// Keep the parent's approval threshold. Read-only children deny
+	// approval requests in handleChildRequest, including any escalation.
+	if !readOnly {
+		applyCodexAutoReview(params, prompt.ReviewAllTools, codexAutoReviewPolicy(prompt))
+	}
+	return params
+}
+
+func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConfig, readOnly bool) error {
+	if err := initializeWorkerClient(ctx, c.client); err != nil {
+		return err
+	}
+	params := childThreadParams(cfg, prompt, readOnly)
 	var response struct {
 		Thread struct {
 			ID string `json:"id"`
@@ -88,8 +99,16 @@ func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConf
 
 func (c *Child) Usage() protocol.Usage { return c.usage }
 
-func (c *Child) Run(ctx context.Context, message string, approve workerbase.ChildApprover, emit func(...session.DisplayContentPart)) (string, error) {
+func (c *Child) Run(ctx context.Context, message string, origin *protocol.RequestContext, approve workerbase.ChildApprover, emit func(...session.DisplayContentPart)) (string, error) {
 	params := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": message}}}
+	if origin != nil {
+		data, err := codexAdditionalContext(origin)
+		if err != nil {
+			return "", err
+		}
+		// Children do not have the parent's channel.read_messages tool.
+		params["additionalContext"] = map[string]any{"zotigo.request_context": data["zotigo.request_context"]}
+	}
 	if c.effort != "" {
 		params["effort"] = c.effort
 	}

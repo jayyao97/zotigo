@@ -296,6 +296,7 @@ func (m *Model) endTurn() {
 	m.openTurnID = ""
 	m.turnStartTime = time.Time{}
 	m.clearApproval()
+	m.approvalQueue = nil
 }
 
 func (m *Model) addTurnUsage(usage protocol.Usage) {
@@ -311,24 +312,6 @@ func (m *Model) addTurnUsage(usage protocol.Usage) {
 		total = usage.InputTokens + usage.OutputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
 	}
 	m.sessionUsage.TotalTokens += total
-}
-
-// pendingApproval returns the unresolved approval request of the open turn.
-func pendingApproval(items []session.DisplayItem, openTurnID string) *session.DisplayApproval {
-	if openTurnID == "" {
-		return nil
-	}
-	var pending *session.DisplayApproval
-	for _, item := range items {
-		switch {
-		case item.Type == session.DisplayItemApprovalRequest && item.Approval != nil && item.Approval.TurnID == openTurnID:
-			approval := *item.Approval
-			pending = &approval
-		case item.Type == session.DisplayItemApprovalDecision && item.Approval != nil && pending != nil && item.Approval.ID == pending.ID:
-			pending = nil
-		}
-	}
-	return pending
 }
 
 func approvalPolicyLabel(policy string) string {

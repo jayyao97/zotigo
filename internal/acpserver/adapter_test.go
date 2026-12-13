@@ -708,3 +708,24 @@ func TestACPInitializeReportsBuildVersion(t *testing.T) {
 		t.Fatalf("initialize agentInfo.version = %q, want buildinfo.Version %q", result.AgentInfo.Version, buildinfo.Version)
 	}
 }
+
+func TestConcurrentParentAndChildApprovalDecisions(t *testing.T) {
+	sess := newACPSession("test", "")
+	sess.pendingApprovals["child"] = true
+	sess.pendingApprovals["parent"] = true
+	a := &adapter{}
+	for _, id := range []string{"parent", "child"} {
+		a.handleItem(t.Context(), sess, session.DisplayItem{Type: session.DisplayItemApprovalDecision, Approval: &session.DisplayApproval{ID: id}})
+		if sess.pendingApprovals[id] || sess.pendingApprovals["child"] != (id == "parent") {
+			t.Fatalf("after %s: %v", id, sess.pendingApprovals)
+		}
+	}
+}
+
+func TestChildDirectoryPermissionTitle(t *testing.T) {
+	dir := "/tmp/" + strings.Repeat("工作目录", 18) + "/private"
+	title := permissionTitle(session.DisplayPendingApproval{ToolName: "spawn_subagent", Source: "subagent:reviewer", Description: dir, Arguments: `{"mode":"workspace_write","workdir":"` + dir + `"}`})
+	if strings.Count(title, dir) != 1 || !strings.Contains(title, "workspace_write") || !strings.Contains(title, "[reviewer]") {
+		t.Fatal(title)
+	}
+}

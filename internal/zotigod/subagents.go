@@ -16,6 +16,7 @@ import (
 	"github.com/jayyao97/zotigo/core/protocol"
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/workspace"
+	"github.com/jayyao97/zotigo/internal/channels"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
@@ -29,7 +30,7 @@ const (
 )
 
 type childRuntime interface {
-	Run(context.Context, string, workerbase.ChildApprover, func(...session.DisplayContentPart)) (string, error)
+	Run(context.Context, string, *protocol.RequestContext, workerbase.ChildApprover, func(...session.DisplayContentPart)) (string, error)
 	Usage() protocol.Usage
 	Close()
 }
@@ -95,6 +96,7 @@ type childAgent struct {
 
 type childRound struct {
 	callID, message string
+	origin          *protocol.RequestContext
 	usage           protocol.Usage
 }
 
@@ -153,6 +155,48 @@ type waitInput struct {
 	IDs     []string `json:"subagent_ids"`
 	Timeout *int     `json:"timeout_ms"`
 	Offset  int      `json:"offset"`
+}
+
+// A child works inside the same turn. Channel senders need access to the
+// bound conversation, not the owner's cross-session messaging permission.
+// Fence admission against configuration changes, but never hold a Channel
+// configuration lock while waiting for a report, approval or cancellation.
+func (h *handler) authorizedChildTool(ctx context.Context, caller sessionToolCaller, req wire.RuntimeToolRequest) (string, error) {
+	if caller.Origin == nil {
+		return h.childTool(ctx, caller, req)
+	}
+	if h.channels == nil {
+		return "", errors.New("channel authorization is unavailable")
+	}
+	access := func(run func(bool) error) error {
+		return h.channels.WithSessionToolAccess(ctx, caller.SessionID, caller.Origin, caller.WorkspaceID, false, func(owner bool) error {
+			if !owner && caller.Origin.Actor.Role == channels.ActorRoleOwner {
+				return errors.New("channel owner authority revoked")
+			}
+			return run(owner)
+		})
+	}
+	if req.Name == "wait_subagent" || req.Name == "close_subagent" {
+		check := func(bool) error { return nil }
+		if err := access(check); err != nil {
+			return "", err
+		}
+		result, err := h.childTool(ctx, caller, req)
+		if err != nil {
+			return "", err
+		}
+		if err := access(check); err != nil {
+			return "", err
+		}
+		return result, nil
+	}
+	var result string
+	err := access(func(bool) error {
+		var err error
+		result, err = h.childTool(ctx, caller, req)
+		return err
+	})
+	return result, err
 }
 
 func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req wire.RuntimeToolRequest) (string, error) {
@@ -392,25 +436,35 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	} else if child.status.Status != "completed" {
 		return zero, fmt.Errorf("cannot message a %s subagent", child.status.Status)
 	}
-	ws, err := h.catalog.GetWorkspace(ctx, caller.WorkspaceID)
-	if err != nil {
-		return zero, err
+	root := caller.Stored.WorkingDirectory
+	if caller.WorkspaceID != "" {
+		ws, err := h.catalog.GetWorkspace(ctx, caller.WorkspaceID)
+		if err != nil {
+			return zero, err
+		}
+		if ws.Status != workspace.WorkspaceStatusReady {
+			return zero, errors.New("parent workspace no longer active")
+		}
+		root = ws.RootPath
+		if caller.Origin != nil && !workspace.PathWithin(root, child.status.WorkDir) {
+			return zero, errors.New("channel subagents must stay in the authorized workspace")
+		}
 	}
-	if ws.Status != workspace.WorkspaceStatusReady || g.ctx.Err() != nil || !h.workers.Matches(key.session, key.generation) || h.workers.InputStopping(key.session) {
+	if g.ctx.Err() != nil || !h.workers.Matches(key.session, key.generation) || h.workers.InputStopping(key.session) {
 		return zero, errors.New("parent no longer active")
 	}
-	round := childRound{callID: req.CallID, message: input.Message}
+	round := childRound{callID: req.CallID, message: input.Message, origin: caller.Origin.Clone()}
 	status := child.status
 	status.Status = "running"
 	status.Report, status.ReportPath, status.ReportError = "", "", ""
 	status.Round++
-	if err = h.childDisplay(ctx, key, status, round, true); err != nil {
+	if err := h.childDisplay(ctx, key, status, round, true); err != nil {
 		return zero, err
 	}
 	if spawn {
 		var childCtx context.Context
 		childCtx, child.cancel = context.WithCancel(g.ctx)
-		child.root = ws.RootPath
+		child.root = root
 		g.children[id] = child
 		go h.runChild(childCtx, key, g, child, runtime)
 	}
@@ -521,7 +575,7 @@ func (h *handler) runChild(ctx context.Context, key childOwner, g *childGroup, c
 		}
 		if err == nil && runCtx.Err() == nil {
 			before := runtime.Usage()
-			status.Report, err = runtime.Run(runCtx, round.message, approve, func(parts ...session.DisplayContentPart) {
+			status.Report, err = runtime.Run(runCtx, round.message, round.origin, approve, func(parts ...session.DisplayContentPart) {
 				// A usage-only update must survive interruption while a tool is
 				// awaiting approval. Do not record duplicate snapshots.
 				usage := workerbase.TurnUsageDelta(before, runtime.Usage())

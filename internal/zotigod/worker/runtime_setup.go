@@ -200,10 +200,9 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	}
 
 	stepStarted = time.Now()
-	hasSessionTools := sess.Capabilities.SessionToolsVersion >= 1 && cfg.RuntimeTools != nil
+	workspaceTools := sess.Capabilities.SessionToolsVersion >= 1 && cfg.WorkspaceID != ""
 	instructions := sess.PromptConfig.AgentInstructions
-	managedChildren := hasSessionTools && cfg.WorkspaceID != "" && sess.Capabilities.ChannelToolsVersion == 0
-	if managedChildren {
+	if cfg.RuntimeTools != nil {
 		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
 	}
 	ag, err := wiring.NewAgent(wiring.AgentConfig{
@@ -260,13 +259,10 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	stepStarted = time.Now()
 	lspManager := lsp.NewManager(cwd)
 	if err := wiring.RegisterDefaultTools(ag, wiring.ToolSetConfig{
-		Config:                 appConfig,
-		Profile:                profile,
-		ShellPolicy:            builtin.DefaultShellPolicy(),
-		LSPManager:             lspManager,
-		Spawn:                  !managedChildren,
-		WorkspaceRoot:          cfg.WorkspaceRoot,
-		SpawnApprovalRequester: transport,
+		Config:        appConfig,
+		ShellPolicy:   builtin.DefaultShellPolicy(),
+		LSPManager:    lspManager,
+		WorkspaceRoot: cfg.WorkspaceRoot,
 	}); err != nil {
 		if ownsHookDispatcher {
 			workerbase.CloseHookDispatcher(hookDispatcher)
@@ -277,8 +273,8 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
 	var channelTools *workerbase.ChannelRuntimeToolState
-	if hasSessionTools {
-		for _, spec := range workerbase.VisibleSessionTools(managedChildren) {
+	if cfg.RuntimeTools != nil {
+		for _, spec := range workerbase.VisibleSessionTools(workspaceTools) {
 			ag.RegisterTool(&workerbase.SessionRuntimeTool{Spec: spec, Client: cfg.RuntimeTools, TurnID: display.CurrentTurnID})
 		}
 	}

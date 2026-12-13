@@ -48,9 +48,9 @@ const ScheduledSessionHistoryGuidance = "Scheduled runs can use list_sessions an
 // original session tools on resume, including the old message spelling.
 const SessionToolsVersion = 2
 
-const DelegationGuidance = `When delegation is appropriate on a local user task, choose by lifetime.
+const DelegationGuidance = `When delegation is appropriate for a user task, choose by lifetime.
 For work contributing to this turn, prefer Zotigo spawn_subagent, especially for parallel work, custom profiles, cross-runtime tasks and review loops. Wait with wait_subagent. After fixing findings, reuse the same subagent_id with send_subagent_message and wait again.
-Use create_session for independent work that should remain in the user's session list. Contact an existing session with send_session_message and its session_id. Avoid creating sessions for temporary reviewers.
+When workspace session tools are available and authorized, use create_session for independent work that should remain in the user's session list. Contact an existing session with send_session_message and its session_id. Avoid creating sessions for temporary reviewers.
 Keep each ID with the tool family that issued it. Follow the current turn's authorization and delegation restrictions.`
 
 func SessionToolName(name string) string {
@@ -68,12 +68,12 @@ func IsSubagentTool(name string) bool {
 	return false
 }
 
-// Only local workspace sessions support managed children. Keep unavailable tools
-// out of both model catalogs, in addition to the daemon's authorization check.
-func VisibleSessionTools(managedChildren bool) []RuntimeToolSpec {
+// The subagent tools are available even when the parent has no workspace
+// or predates persistent session tools.
+func VisibleSessionTools(workspaceTools bool) []RuntimeToolSpec {
 	specs := SessionToolSpecs()
-	if !managedChildren {
-		specs = slices.DeleteFunc(specs, func(spec RuntimeToolSpec) bool { return IsSubagentTool(spec.Name) })
+	if !workspaceTools {
+		specs = slices.DeleteFunc(specs, func(spec RuntimeToolSpec) bool { return !IsSubagentTool(spec.Name) })
 	}
 	return specs
 }
@@ -105,7 +105,7 @@ func SessionToolSpecs() []RuntimeToolSpec {
 	const authorizationHelp = "Use only for follow-ups the user requested or clearly authorized; do not create speculative ones, and use create_schedule for recurring work."
 	const deliveryHelp = "delivery_mode defaults to queue (wait for the current turn); steer adds the notification to an active turn or starts a new turn when idle. Only choose steer when the result should affect ongoing work. Pending human input or stopping defers delivery to the queue; paused queues require manual resume, including after a daemon restart. Default expiry 24 hours, maximum 7 days."
 	return []RuntimeToolSpec{
-		{"zotigo", "spawn_subagent", "Start a temporary Zotigo-managed subagent in this workspace. Returns subagent_id immediately. Reuse it for repeated review within this parent turn. Supply a self-contained message. Defaults to read_only and the parent runtime. Set agent=zotigo with profile or agent=codex with model and optional reasoning_effort. Use wait_subagent for results before ending this turn. Up to six children, 64 rounds total per parent turn. Stop and report if repeated reviews make no progress. Children cannot access Zotigo session tools. Approval requests appear in the parent session. Local workspace turns only.", schema(map[string]any{
+		{"zotigo", "spawn_subagent", "Start a temporary Zotigo-managed subagent in this turn. Returns subagent_id immediately. Reuse it for repeated review within this parent turn. Supply a self-contained message. Defaults to read_only and the parent runtime. Set agent=zotigo with profile or agent=codex with model and optional reasoning_effort. Use wait_subagent for results before ending this turn. Up to six children, 64 rounds total per parent turn. Stop and report if repeated reviews make no progress. Children cannot access Zotigo session tools. Approval requests appear in the parent session. Available in user turns including authorized Channels, not scheduled runs or callbacks.", schema(map[string]any{
 			"name": str, "message": str, "agent": map[string]any{"type": "string", "enum": []string{"zotigo", "codex"}},
 			"profile": str, "model": str, "reasoning_effort": str,
 			"workdir":    map[string]any{"type": "string", "minLength": 1, "description": "Existing directory, absolute or relative to the parent. Scope expansion may require approval."},
@@ -157,15 +157,15 @@ func (t *SessionRuntimeTool) Execute(ctx context.Context, _ executor.Executor, a
 	return t.Client.request(ctx, wire.RuntimeToolRequest{Namespace: t.Spec.Namespace, Name: t.Spec.Name, TurnID: t.TurnID(), CallID: call.ID, Arguments: []byte(arguments)})
 }
 
-func CodexSessionToolNamespace(managedChildren bool) any {
-	specs := VisibleSessionTools(managedChildren)
+func CodexSessionToolNamespace(workspaceTools bool) any {
+	specs := VisibleSessionTools(workspaceTools)
 	functions := make([]any, 0, len(specs))
 	for _, spec := range specs {
 		functions = append(functions, map[string]any{"type": "function", "name": spec.Name, "description": spec.Description, "inputSchema": spec.Schema})
 	}
 	description := "Temporary subagents for the current turn, persistent sessions across workspaces and projects, and workspace-scoped task submission."
-	if !managedChildren {
-		description = "Session history and task submission subject to workspace and Channel authorization."
+	if !workspaceTools {
+		description = "Temporary subagents for the current turn."
 	}
 	return map[string]any{"type": "namespace", "name": "zotigo", "description": description, "tools": functions}
 }

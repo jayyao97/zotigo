@@ -149,18 +149,29 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 	if caller.Origin == nil && strings.HasPrefix(input.ID, "channel:") {
 		return caller, errors.New("channel input has no trusted origin")
 	}
+	// Standalone sessions may have no organization row. Only their own
+	// turn-scoped children can run without a workspace.
+	standalone := workerbase.IsSubagentTool(toolName) && caller.Origin == nil
+	caller.Stored = stored
 	if h.catalog == nil {
+		if standalone {
+			return caller, nil
+		}
 		return caller, errors.New("session tools require a workspace catalog")
 	}
 	organization, err := h.catalog.GetSessionOrganization(ctx, id)
+	if standalone && errors.Is(err, workspace.ErrNotFound) {
+		return caller, nil
+	}
 	if err != nil {
 		return caller, err
 	}
-	if organization.WorkspaceID == nil || organization.EffectiveArchived() {
+	if organization.EffectiveArchived() || organization.DeletedWorkspaceID != "" || (organization.WorkspaceID == nil && !standalone) {
 		return caller, errors.New("source session has no active workspace")
 	}
-	caller.WorkspaceID = *organization.WorkspaceID
-	caller.Stored = stored
+	if organization.WorkspaceID != nil {
+		caller.WorkspaceID = *organization.WorkspaceID
+	}
 	return caller, nil
 }
 
@@ -227,17 +238,17 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 	if err != nil {
 		return "", err
 	}
-	if caller.Stored.Capabilities.SessionToolsVersion < 1 {
+	// Native workers rebuild the child tool set on startup, including when
+	// resuming a session that predates persistent session tools.
+	child := workerbase.IsSubagentTool(request.Name)
+	if caller.Stored.Capabilities.SessionToolsVersion < 1 && (!child || caller.Stored.Agent == "codex") {
 		return "", errors.New("session tools were not installed for this session")
 	}
 	if err := validateDelegationTarget(request.Name, request.Arguments); err != nil {
 		return "", err
 	}
-	if workerbase.IsSubagentTool(request.Name) {
-		if caller.Origin != nil || caller.Stored.Capabilities.ChannelToolsVersion != 0 {
-			return "", errors.New("subagents require a local workspace turn")
-		}
-		return h.childTool(ctx, caller, request)
+	if child {
+		return h.authorizedChildTool(ctx, caller, request)
 	}
 	// Queue operations acquire this lock before Channel and workspace authorization.
 	var queueTarget string

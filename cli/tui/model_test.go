@@ -889,3 +889,31 @@ func TestEscAfterLostSubmitResponseStopsTurn(t *testing.T) {
 		t.Fatalf("Esc did not exit once idle: thinking=%v stopping=%v pending=%v", model.thinking, model.stopping, model.pendingInputs)
 	}
 }
+
+func TestParentAndChildApprovalQueue(t *testing.T) {
+	service := newFakeService(zotigodclient.Session{ID: "s", Live: true})
+	started, child := approvalItems("turn")
+	_, parent := approvalItems("turn")
+	parent.Sequence = 3
+	parent.Approval.ID = "parent"
+	resolved := item(4, session.DisplayItemApprovalDecision)
+	resolved.Approval = &session.DisplayApproval{ID: "parent", TurnID: "turn"}
+	model := newTestModel(t, service, []session.DisplayItem{started, child, parent, resolved})
+	if model.approval == nil || model.approval.ID != child.Approval.ID {
+		t.Fatal("lost unresolved approval on resume")
+	}
+	model = newTestModel(t, service, []session.DisplayItem{started, child})
+	model.acceptApproval()
+	model.showApproval(parent.Approval)
+	if model.approval.ID != child.Approval.ID || model.approvalItemChoice != 1 {
+		t.Fatal("second request replaced in-progress decision")
+	}
+	model.handleApprovalDecision(session.DisplayItem{Approval: child.Approval})
+	if model.approval == nil || model.approval.ID != "parent" || model.approvalItemChoice != 0 {
+		t.Fatal("next approval not shown")
+	}
+	model.handleApprovalDecision(resolved)
+	if model.approving {
+		t.Fatal("resolved approval still displayed")
+	}
+}

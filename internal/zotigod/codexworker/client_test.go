@@ -1161,7 +1161,7 @@ func TestResumeCodexThreadInjectsChannelDeveloperInstructions(t *testing.T) {
 	}
 	err := resumeCodexThread(context.Background(), rpc, Config{
 		ThreadID: "thread-1", WorkingDirectory: t.TempDir(), Model: "gpt-5.6-luna",
-		DeveloperInstructions: codexDeveloperInstructions(prompt), AutoReview: prompt.ReviewAllTools, AutoReviewPolicy: codexAutoReviewPolicy(prompt),
+		ChannelToolsVersion: 1, DeveloperInstructions: codexDeveloperInstructions(prompt), AutoReview: prompt.ReviewAllTools, AutoReviewPolicy: codexAutoReviewPolicy(prompt),
 	})
 	if err != nil {
 		t.Fatal(err)

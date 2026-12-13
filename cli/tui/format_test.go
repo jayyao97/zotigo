@@ -48,26 +48,13 @@ func TestFormatToolCall_SpawnIncludesWorkDir(t *testing.T) {
 	}
 }
 
-func TestApprovalHintForAction_GeneralPurposeSpawn(t *testing.T) {
-	action := &session.DisplayPendingApproval{
-		ToolName:  "spawn",
-		Arguments: `{"name":"worker","agent_type":"general-purpose","workdir":"/tmp/project"}`,
-	}
-
-	got := approvalHintForAction(action)
-	if !strings.Contains(got, "write/shell") {
-		t.Fatalf("general-purpose spawn approval should disclose child auto behavior, got %q", got)
-	}
-}
-
-func TestApprovalHintForAction_ExploreSpawn(t *testing.T) {
-	action := &session.DisplayPendingApproval{
-		ToolName:  "spawn",
-		Arguments: `{"name":"reader","agent_type":"explore","workdir":"/tmp/project"}`,
-	}
-
-	if got := approvalHintForAction(action); got != "" {
-		t.Fatalf("explore spawn should not show write/shell hint, got %q", got)
+func TestChildDirectoryApproval(t *testing.T) {
+	dir := "/tmp/" + strings.Repeat("工作目录", 18) + "/private"
+	for _, name := range []string{"spawn_subagent", "zotigo_spawn_subagent"} {
+		got := formatPendingApprovals([]session.DisplayPendingApproval{{ToolName: name, Source: "subagent:reviewer", Reason: "Expands safe scope", Description: dir, Arguments: `{"mode":"workspace_write","workdir":"` + dir + `"}`}})
+		if !strings.Contains(got, "[reviewer]") || !strings.Contains(got, "mode=workspace_write") || !strings.Contains(got, "workdir="+dir) {
+			t.Fatal(got)
+		}
 	}
 }
 

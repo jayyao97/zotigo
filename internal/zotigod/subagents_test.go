@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jayyao97/zotigo/core/protocol"
 	"github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/internal/channels"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 )
@@ -542,4 +544,110 @@ func TestManagedChildStopFromPausedApproval(t *testing.T) {
 		t.Fatal(live.State)
 	}
 	f.status("close_subagent", "close", map[string]string{"subagent_id": child.ID})
+}
+
+func TestStandaloneSubagents(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "ok") })
+	ctx := t.Context()
+	if err := f.h.catalog.RemoveSessionOrganization(ctx, f.parent.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := f.h.store.Get(ctx, f.parent.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Capabilities.SessionToolsVersion = 0
+	if err = f.h.store.Put(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.call("list_sessions", "history", struct{}{}); err == nil {
+		t.Fatal("unexpected history access")
+	}
+	for i := range 2 {
+		if i == 1 {
+			if _, err := f.h.catalog.EnsureSessionOrganization(ctx, f.parent.SessionID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		child := f.status("spawn_subagent", fmt.Sprint(i), spawnInput{Name: "review", Profile: "review", Message: "test"})
+		done := f.status("wait_subagent", "wait", map[string]string{"subagent_id": child.ID})
+		if done.Status != "completed" || !strings.HasPrefix(done.ReportPath, filepath.Join(stored.WorkingDirectory, "artifacts", "subagent-reports")+string(os.PathSeparator)) {
+			t.Fatalf("%+v", done)
+		}
+	}
+}
+
+func TestChannelSubagentAuthorization(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(data), "request_context") || !strings.Contains(string(data), "member") {
+			t.Error("missing Channel actor context")
+		}
+		if strings.Contains(string(data), "channel_read_messages") {
+			t.Error("child prompted to use unavailable Channel tools")
+		}
+		writeChildReport(w, "ok")
+	})
+	ctx := t.Context()
+	store, err := channels.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	conn, err := store.PutConnection(ctx, channels.Connection{ID: "bot", Provider: channels.ProviderFeishu, AppID: "app", Enabled: true, OwnerSenderIDs: []string{"owner"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := store.EnsureConversation(ctx, conn.ID, "chat", "group", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.Enabled, conv.SessionID, conv.WorkspaceID, conv.SenderPolicy = true, f.parent.SessionID, f.parent.WorkspaceID, channels.SenderPolicyAll
+	if conv, err = store.PutConversation(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	f.h.channels = channels.NewService(store, nil, nil, nil)
+	stored, err := f.h.store.Get(ctx, f.parent.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Capabilities.ChannelToolsVersion = 1
+	if err = f.h.store.Put(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	origin := &protocol.RequestContext{Source: channels.ProviderFeishu, ConnectionID: conn.ID, ConversationID: conv.ID, ExternalConversation: "chat", Actor: protocol.RequestActor{ID: "member"}}
+	for _, item := range []session.DisplayItem{
+		{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: f.parent.TurnID}},
+		{ID: "channel:bot:message", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, RequestContext: origin}},
+		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: "channel-turn"}},
+	} {
+		if _, err = f.h.store.AppendDisplayItem(ctx, f.parent.SessionID, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.parent.TurnID = "channel-turn"
+	args := spawnInput{Name: "review", Profile: "review", Message: "test", WorkDir: t.TempDir()}
+	if _, err = f.call("spawn_subagent", "outside", args); err == nil {
+		t.Fatal("Channel child escaped workspace")
+	}
+	args.WorkDir = ""
+	child := f.status("spawn_subagent", "spawn", args)
+	id := map[string]string{"subagent_id": child.ID}
+	if done := f.status("wait_subagent", "wait", id); done.Status != "completed" {
+		t.Fatalf("%+v", done)
+	}
+	next := map[string]string{"subagent_id": child.ID, "message": "again"}
+	if status := f.status("send_subagent_message", "review", next); status.Round != 2 {
+		t.Fatal(status)
+	}
+	f.status("wait_subagent", "again", id)
+	conv.Enabled = false
+	if _, err = store.PutConversation(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	for name, input := range map[string]any{"spawn_subagent": args, "wait_subagent": id, "list_subagents": struct{}{}, "send_subagent_message": next, "close_subagent": id} {
+		if _, err = f.call(name, "denied", input); err == nil {
+			t.Fatal("revoked Channel allowed " + name)
+		}
+	}
 }

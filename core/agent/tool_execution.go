@@ -373,18 +373,7 @@ func canRunActionConcurrently(action *PendingAction) bool {
 	if action == nil || action.Decision.RequiresSnapshot {
 		return false
 	}
-	auto := action.Decision.Decision == ExecutionDecisionAutoExecute
-	if action.Name != "spawn" {
-		return auto && action.Decision.RiskLevel == tools.LevelSafe.String()
-	}
-	var args struct {
-		AllowParallel bool `json:"allow_parallel"`
-	}
-	if err := json.Unmarshal([]byte(action.Arguments), &args); err != nil {
-		return false
-	}
-	approved := action.Decision.Decision == ExecutionDecisionRequireApproval
-	return args.AllowParallel && (auto || approved)
+	return action.Decision.Decision == ExecutionDecisionAutoExecute && action.Decision.RiskLevel == tools.LevelSafe.String()
 }
 
 func orderedActions(actions []*PendingAction) []*PendingAction {

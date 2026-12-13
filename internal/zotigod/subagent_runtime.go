@@ -73,9 +73,9 @@ func (m *childManager) open(ctx context.Context, cfg Session, prompt session.Pro
 				child.RegisterTool(tool)
 			}
 		} else {
-			// Neither the one-shot spawn tool nor daemon session tools are installed.
+			// Child agents never receive daemon delegation tools.
 			manager = lsp.NewManager(workDir)
-			err = wiring.RegisterDefaultTools(child, wiring.ToolSetConfig{LSPManager: manager, Config: app, Profile: profile, ShellPolicy: builtin.DefaultShellPolicy()})
+			err = wiring.RegisterDefaultTools(child, wiring.ToolSetConfig{LSPManager: manager, Config: app, ShellPolicy: builtin.DefaultShellPolicy()})
 		}
 	}
 	if err != nil {
@@ -97,8 +97,14 @@ func (c *nativeChild) Close() {
 
 func (c *nativeChild) Usage() protocol.Usage { return c.agent.CumulativeUsage() }
 
-func (c *nativeChild) Run(ctx context.Context, message string, approve workerbase.ChildApprover, emit func(...session.DisplayContentPart)) (string, error) {
-	events, err := c.agent.RunMessage(ctx, protocol.NewUserMessage(message))
+func (c *nativeChild) Run(ctx context.Context, message string, origin *protocol.RequestContext, approve workerbase.ChildApprover, emit func(...session.DisplayContentPart)) (string, error) {
+	input := protocol.NewUserMessage(message)
+	if origin != nil {
+		request := origin.Clone()
+		request.OmitChannelHistoryGuidance = true
+		input.Metadata = &protocol.MessageMetadata{RequestContext: request}
+	}
+	events, err := c.agent.RunMessage(ctx, input)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +147,7 @@ func (c *nativeChild) Run(ctx context.Context, message string, approve workerbas
 		for _, d := range decisions {
 			results = append(results, transport.ApprovalResult{ToolCallID: d.ToolCallID, Approved: d.Approved, Reason: d.Reason})
 		}
-		events, err = c.agent.ResolvePendingActions(ctx, subagent.DeniedSpawnToolResults(results, pending))
+		events, err = c.agent.ResolvePendingActions(ctx, subagent.DeniedToolResults(results, pending))
 		if err != nil {
 			return "", err
 		}

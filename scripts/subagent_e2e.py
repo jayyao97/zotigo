@@ -63,7 +63,7 @@ class Model(http.server.BaseHTTPRequestHandler):
                 payload = json.dumps(request)
                 if re.search(r"zotigo_+spawn_subagent", payload):
                     assert "choose by lifetime" in payload
-                    assert re.search(r"zotigo_+send_session_message", payload)
+                    assert bool(re.search(r"zotigo_+send_session_message", payload)) == self.server.workspace
                     assert not re.search(r"zotigo_+send_message\b", payload)
                     self.server.exposed = True
             else:
@@ -176,6 +176,7 @@ def exercise(binary, codex, parent, child, root, fixture, scenario):
     fixture.approval = scenario in ("approve", "stop")
     fixture.failure = None
     fixture.child = child
+    fixture.workspace = scenario != "standalone"
     fixture.pause = pause
     fixture.started = threading.Event()
     fixture.stopped = threading.Event()
@@ -221,13 +222,19 @@ def exercise(binary, codex, parent, child, root, fixture, scenario):
                     time.sleep(0.1)
             else:
                 raise RuntimeError("test daemon did not start")
-            project = api("/projects", {"name": "fixture"})["id"]
-            ws = api(f"/projects/{project}/workspaces", {"title": "review", "sources": []})
-            fixture.target = Path(ws["root_path"]) / "checkout" / "review-target.txt"
+            settings = dict(agent=parent, approval_policy="manual" if fixture.approval else "bypass_permissions")
+            if scenario == "standalone":
+                parent_root = root / "standalone"
+                parent_root.mkdir()
+                settings["working_directory"] = str(parent_root)
+            else:
+                project = api("/projects", {"name": "fixture"})["id"]
+                ws = api(f"/projects/{project}/workspaces", {"title": "review", "sources": []})
+                parent_root = Path(ws["root_path"])
+                settings["workspace_id"] = ws["id"]
+            fixture.target = parent_root / "checkout" / "review-target.txt"
             fixture.target.parent.mkdir()
             fixture.target.write_text("OPEN-ISSUE")
-            settings = dict(workspace_id=ws["id"], agent=parent,
-                            approval_policy="manual" if fixture.approval else "bypass_permissions")
             if parent == "zotigo":
                 settings["profile"] = "parent"
             else:
@@ -295,7 +302,7 @@ def exercise(binary, codex, parent, child, root, fixture, scenario):
                 assert len(usage) == 1 and usage[0]["total"] == 600 and usage[0]["turns"] == 1, usage
                 assert [p["type"] for p in details] == ["tool_call", "tool_result"] * 2, details
                 assert "OPEN-ISSUE" in str(details[1]) and "FIX-APPLIED" in str(details[3])
-            reports = Path(ws["root_path"]) / "artifacts" / "subagent-reports"
+            reports = parent_root / "artifacts" / "subagent-reports"
             saved = {file.read_text() for file in reports.glob("*.md")}
             assert all(Path(i["subagent"]["workdir"]) == fixture.target.parent for i in rounds)
             if fixture.approval:
@@ -310,7 +317,7 @@ def exercise(binary, codex, parent, child, root, fixture, scenario):
                 "running", "completed", "running", "completed"], rounds
             assert "FIRST-FINDING" in str(rounds[1]) and "NO-FINDINGS" in str(rounds[3])
             assert "PARENT-FINISHED" in str(items) and "closed" in str(items)
-            print(f"PASS {parent} -> {child}", flush=True)
+            print(f"PASS {scenario} {parent} -> {child}", flush=True)
         except Exception:
             print((root / "daemon.log").read_text()[-1800:], file=sys.stderr)
             raise
@@ -326,7 +333,7 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve(strict=True)
     pairs = list(itertools.product(("codex", "zotigo"), repeat=2))
     for parent, child, scenario in [(*pair, "review") for pair in pairs] + [
-            (p, c, mode) for p, c in pairs if p != c for mode in ("pause", "approve", "stop")]:
+            (p, c, mode) for p, c in pairs if p != c for mode in ("standalone", "pause", "approve", "stop")]:
         with tempfile.TemporaryDirectory(prefix="zsa-") as tmp:
             with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
                 threading.Thread(target=server.serve_forever, daemon=True).start()

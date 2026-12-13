@@ -58,3 +58,12 @@ func TestStopTurnLooksBeyondRecentWindow(t *testing.T) {
 		t.Fatalf("result=%v err=%v paused=%v", result, err, control.paused)
 	}
 }
+
+func TestPendingApprovalsPreserveEarlierChild(t *testing.T) {
+	child := &session.DisplayApproval{ID: "child", TurnID: "t"}
+	parent := &session.DisplayApproval{ID: "parent", TurnID: "t"}
+	history := []session.DisplayItem{{Type: session.DisplayItemApprovalRequest, Approval: child}, {Type: session.DisplayItemApprovalRequest, Approval: parent}, {Type: session.DisplayItemApprovalDecision, Approval: parent}}
+	if p := PendingApprovals(history, "t"); len(p) != 1 || p[0].ID != "child" {
+		t.Fatal("lost pending child")
+	}
+}

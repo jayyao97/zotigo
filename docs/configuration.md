@@ -228,9 +228,9 @@ erased. Remote image URLs and file IDs stay as references and are not downloaded
 
 ## Multi-round subagents
 
-In a local workspace session with daemon tools, try “Use a Zotigo subagent
+Try “Use a Zotigo subagent
 with my `review` profile to review the diff. Fix the findings, then ask the
-same reviewer to check again.” Use a profile configured for this workspace.
+same reviewer to check again.” Use a profile available to the parent session.
 For Codex, start a new session after upgrading so the thread receives the tools.
 
 The reviewer starts with the task description and defaults to the parent’s
@@ -238,13 +238,15 @@ working directory. It keeps its own history between reviews within the current p
 turn. Each round appears in the parent's timeline. Stopping or finishing the
 parent turn releases its reviewers. Child conversations cannot resume after a
 daemon restart. To request a re-review, the parent uses `send_subagent_message`
-with the original `subagent_id`. For work that needs an independent entry
+with the original `subagent_id`. In a workspace, for work that needs an independent entry
 in the session list, use `create_session` and follow up with
 `send_session_message` using the persistent `session_id`.
 
-In local workspace sessions with daemon tools, Zotigo exposes
-`spawn_subagent` as the single launch tool. Other native environments
-retain the one-shot `spawn` tool. Codex also has its own native agents.
+Zotigo uses `spawn_subagent` in workspaces, standalone sessions (including
+the terminal and ACP clients), and authorized Channel conversations. Channel
+children inherit the sender identity and approval constraints. Choose a
+working directory inside the bound workspace. Scheduled runs and trigger
+callbacks cannot start children. Codex also has its own native agents.
 
 - The default runtime matches the parent. Use `workdir` for an existing
   directory, absolute or relative to the parent. The profile still comes
@@ -261,28 +263,11 @@ retain the one-shot `spawn` tool. Codex also has its own native agents.
 ## Subagent reports
 
 Each successful round saves its full report under
-`artifacts/subagent-reports/<content-hash>.md` in the parent workspace, even
-when the child uses a different working directory. `wait_subagent` returns
+`artifacts/subagent-reports/<content-hash>.md` in the parent workspace.
+Standalone sessions use the parent's working directory as the root. The
+child's working directory has no effect on this location. `wait_subagent` returns
 `report_path`. If saving fails, it returns `report_error` and the report
 remains available for paging until another round starts or the child closes.
-
-### One-shot fallback
-
-`spawn` runs a child agent (30 minutes by default, up to 60). Its final report
-has its own budget of about 16,000 tokens (64,000 bytes) instead of the normal
-2,000-token tool-output budget, and appears before the execution trace. The full
-report is also saved to `artifacts/subagent-reports/<content-hash>.md` in the
-owning Workspace, or in the parent's working directory for sessions outside a
-Workspace. The result includes the path, so a truncated report can be read with
-`read_file` using `byte_offset` (4 KiB per read). These files are kept until you
-delete them. If saving fails, the result says so and still returns the report.
-
-`spawn` accepts an optional `profile` to run that one child with another
-profile configured for the parent's project or workspace, for example a cheaper
-model for a review. Without it the child uses the parent's current profile. An
-unknown name fails the call instead of falling back. The override applies only
-to that call; approvals, working directory and tool scope are unchanged, and a
-child still cannot spawn its own subagents.
 
 ## Observability
 

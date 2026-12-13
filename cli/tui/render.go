@@ -133,7 +133,8 @@ func formatToolCall(tc *protocol.ToolCall) string {
 		return name + "()"
 	}
 
-	if tc.Name == "spawn" {
+	switch tc.Name {
+	case "spawn", "spawn_subagent", "zotigo_spawn_subagent":
 		return formatSpawnToolCall(name, args)
 	}
 
@@ -160,14 +161,15 @@ func formatToolCall(tc *protocol.ToolCall) string {
 
 func formatSpawnToolCall(name string, args map[string]any) string {
 	var parts []string
-	if v, ok := args["name"]; ok {
-		parts = append(parts, "name="+truncateToolArg(fmt.Sprintf("%v", v)))
-	}
-	if v, ok := args["agent_type"]; ok {
-		parts = append(parts, "agent_type="+truncateToolArg(fmt.Sprintf("%v", v)))
-	}
-	if v, ok := args["workdir"]; ok {
-		parts = append(parts, "workdir="+truncateToolArg(fmt.Sprintf("%v", v)))
+	for _, key := range []string{"name", "agent_type", "agent", "profile", "mode", "workdir"} {
+		if v, ok := args[key]; ok {
+			value := fmt.Sprint(v)
+			// The work directory identifies the scope the user is approving.
+			if key != "workdir" {
+				value = truncateToolArg(value)
+			}
+			parts = append(parts, key+"="+value)
+		}
 	}
 	if len(parts) == 0 {
 		if v, ok := args["description"]; ok {
@@ -178,21 +180,6 @@ func formatSpawnToolCall(name string, args map[string]any) string {
 		return name + "(...)"
 	}
 	return fmt.Sprintf("%s(%s)", name, strings.Join(parts, ", "))
-}
-
-func approvalHintForAction(action *session.DisplayPendingApproval) string {
-	if action == nil || action.ToolName != "spawn" {
-		return ""
-	}
-	var args map[string]any
-	if err := json.Unmarshal([]byte(action.Arguments), &args); err != nil {
-		return ""
-	}
-	agentType := fmt.Sprintf("%v", args["agent_type"])
-	if agentType == "explore" {
-		return ""
-	}
-	return "child agent may run write/shell tools inside its workdir without further prompts"
 }
 
 func denyLabelForApprovalCount(count int) string {

@@ -39,17 +39,17 @@ type acpSession struct {
 	cwd    string
 	cancel context.CancelFunc
 
-	mu              sync.Mutex
-	openTurnID      string
-	ourInputs       map[string]bool
-	waiters         []*promptWaiter
-	ownedTurns      map[string]bool // turns an outstanding prompt of this connection waits on
-	streamed        map[string]map[string]string
-	finalized       map[string]bool // durable assistant items already sent; late deltas are dropped
-	announcedCalls  map[string]bool
-	pendingApproval string
-	cancelRequested bool
-	submissions     *zotigodclient.Submissions
+	mu               sync.Mutex
+	openTurnID       string
+	ourInputs        map[string]bool
+	waiters          []*promptWaiter
+	ownedTurns       map[string]bool // turns an outstanding prompt of this connection waits on
+	streamed         map[string]map[string]string
+	finalized        map[string]bool // durable assistant items already sent; late deltas are dropped
+	announcedCalls   map[string]bool
+	pendingApprovals map[string]bool
+	cancelRequested  bool
+	submissions      *zotigodclient.Submissions
 	// unsettled maps this connection's inputs that may still run to the
 	// turn they started or joined ("" until known). Unlike waiters it
 	// survives a prompt that returned early (submission error, editor
@@ -73,15 +73,16 @@ type promptOutcome struct {
 
 func newACPSession(id string, cwd string) *acpSession {
 	return &acpSession{
-		id:             id,
-		cwd:            cwd,
-		ourInputs:      make(map[string]bool),
-		ownedTurns:     make(map[string]bool),
-		submissions:    zotigodclient.NewSubmissions(),
-		unsettled:      make(map[string]string),
-		streamed:       make(map[string]map[string]string),
-		finalized:      make(map[string]bool),
-		announcedCalls: make(map[string]bool),
+		id:               id,
+		cwd:              cwd,
+		pendingApprovals: make(map[string]bool),
+		ourInputs:        make(map[string]bool),
+		ownedTurns:       make(map[string]bool),
+		submissions:      zotigodclient.NewSubmissions(),
+		unsettled:        make(map[string]string),
+		streamed:         make(map[string]map[string]string),
+		finalized:        make(map[string]bool),
+		announcedCalls:   make(map[string]bool),
 	}
 }
 
@@ -161,15 +162,25 @@ func (a *adapter) onSessionLoad(ctx context.Context, params acp.SessionLoadParam
 		cursor = item.Sequence
 	}
 	sess.openTurnID = openTurnID(items)
-	pending := pendingApproval(items, sess.openTurnID)
+	var pending []session.DisplayApproval
+	if stored.Live {
+		pending = zotigodclient.PendingApprovals(items, sess.openTurnID)
+		for _, approval := range pending {
+			sess.pendingApprovals[approval.ID] = true
+		}
+	}
 	a.attach(sess, cursor)
 	a.logger.Printf("Session loaded: %s (cwd=%s, items=%d)", stored.ID, cwd, len(items))
-	if pending == nil || !stored.Live {
+	if len(pending) == 0 {
 		// An offline session's pending approval is denied by the next
 		// worker on restart; there is nothing live to answer.
 		return nil, nil
 	}
-	return func() { a.goRequestPermission(sess, *pending) }, nil
+	return func() {
+		for _, approval := range pending {
+			a.goRequestPermission(sess, approval)
+		}
+	}, nil
 }
 
 const (
@@ -572,14 +583,18 @@ func (a *adapter) handleItem(ctx context.Context, sess *acpSession, item session
 		sess.mu.Unlock()
 	case session.DisplayItemApprovalRequest:
 		if item.Approval != nil && len(item.Approval.Pending) > 0 {
-			a.goRequestPermission(sess, *item.Approval)
+			sess.mu.Lock()
+			seen := sess.pendingApprovals[item.Approval.ID]
+			sess.pendingApprovals[item.Approval.ID] = true
+			sess.mu.Unlock()
+			if !seen {
+				a.goRequestPermission(sess, *item.Approval)
+			}
 		}
 	case session.DisplayItemApprovalDecision:
 		if item.Approval != nil {
 			sess.mu.Lock()
-			if sess.pendingApproval == item.Approval.ID {
-				sess.pendingApproval = ""
-			}
+			delete(sess.pendingApprovals, item.Approval.ID)
 			sess.mu.Unlock()
 		}
 	case session.DisplayItemTurnCompleted, session.DisplayItemTurnFailed, session.DisplayItemTurnInterrupted:
@@ -589,6 +604,7 @@ func (a *adapter) handleItem(ctx context.Context, sess *acpSession, item session
 		sess.mu.Lock()
 		if sess.openTurnID == item.Turn.ID {
 			sess.openTurnID = ""
+			clear(sess.pendingApprovals)
 		}
 		sess.mu.Unlock()
 		sess.finishTurn(item.Turn.ID, turnOutcome(item))
@@ -738,17 +754,14 @@ func (a *adapter) clientGone() bool {
 
 func (a *adapter) requestPermission(sess *acpSession, approval session.DisplayApproval) {
 	sess.mu.Lock()
-	if sess.pendingApproval == approval.ID {
-		sess.mu.Unlock()
+	active := sess.pendingApprovals[approval.ID]
+	sess.mu.Unlock()
+	if !active {
 		return
 	}
-	sess.pendingApproval = approval.ID
-	sess.mu.Unlock()
 	defer func() {
 		sess.mu.Lock()
-		if sess.pendingApproval == approval.ID {
-			sess.pendingApproval = ""
-		}
+		delete(sess.pendingApprovals, approval.ID)
 		sess.mu.Unlock()
 	}()
 
@@ -760,9 +773,16 @@ func (a *adapter) requestPermission(sess *acpSession, approval session.DisplayAp
 			decisions = append(decisions, zotigodclient.ApprovalDecision{ToolCallID: pending.ToolCallID, Reason: "Cancelled by the ACP client"})
 			continue
 		}
-		a.announceToolCall(ctx, sess, pending.ToolCallID, pending.ToolName, pending.Arguments, acp.ToolCallStatusPending)
+		displayID := pending.ToolCallID
+		if strings.HasPrefix(pending.Source, "subagent:") {
+			displayID = approval.ID + ":" + displayID
+		} else {
+			// Child transcripts are private to the daemon. Only parent calls have
+			// matching ACP tool result notifications.
+			a.announceToolCall(ctx, sess, displayID, pending.ToolName, pending.Arguments, acp.ToolCallStatusPending)
+		}
 		outcome, err := a.server.RequestPermission(ctx, sess.id, acp.ToolCallData{
-			ToolCallID: pending.ToolCallID,
+			ToolCallID: displayID,
 			Title:      permissionTitle(pending),
 			Kind:       toolKind(pending.ToolName),
 			Status:     acp.ToolCallStatusPending,
@@ -804,7 +824,7 @@ func (a *adapter) requestPermission(sess *acpSession, approval session.DisplayAp
 	if sess.cancelRequested {
 		cancelled = true
 	}
-	resolvedElsewhere := sess.pendingApproval != approval.ID
+	resolvedElsewhere := !sess.pendingApprovals[approval.ID]
 	sess.mu.Unlock()
 	stopTarget := zotigodclient.StopTarget{TurnID: approval.TurnID}
 	if resolvedElsewhere {
@@ -911,23 +931,6 @@ func openTurnID(items []session.DisplayItem) string {
 	return open
 }
 
-func pendingApproval(items []session.DisplayItem, turnID string) *session.DisplayApproval {
-	if turnID == "" {
-		return nil
-	}
-	var pending *session.DisplayApproval
-	for _, item := range items {
-		switch {
-		case item.Type == session.DisplayItemApprovalRequest && item.Approval != nil && item.Approval.TurnID == turnID:
-			approval := *item.Approval
-			pending = &approval
-		case item.Type == session.DisplayItemApprovalDecision && item.Approval != nil && pending != nil && item.Approval.ID == pending.ID:
-			pending = nil
-		}
-	}
-	return pending
-}
-
 func rawJSON(arguments string) any {
 	if strings.TrimSpace(arguments) == "" {
 		return nil
@@ -953,7 +956,7 @@ func toolKind(name string) string {
 		return "search"
 	case "web_fetch", "web_search":
 		return "fetch"
-	case "spawn":
+	case "spawn", "spawn_subagent", "zotigo_spawn_subagent":
 		return "think"
 	default:
 		return "other"
@@ -978,6 +981,15 @@ func toolTitle(name string, arguments string) string {
 
 func permissionTitle(pending session.DisplayPendingApproval) string {
 	title := toolTitle(pending.ToolName, pending.Arguments)
+	if pending.ToolName == "spawn_subagent" {
+		var scope struct{ Workdir, Mode string }
+		if json.Unmarshal([]byte(pending.Arguments), &scope) == nil && scope.Workdir != "" {
+			title += " (" + scope.Mode + ") " + scope.Workdir
+			if pending.Description == scope.Workdir {
+				pending.Description = ""
+			}
+		}
+	}
 	if pending.Description != "" {
 		title += " — " + pending.Description
 	}

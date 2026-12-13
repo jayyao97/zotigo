@@ -48,7 +48,7 @@ Top‑level:
 Inside `core/`:
 - `agent/` — conversation loop, tool dispatch, safety classifier, approval flow; `agent/prompt/` builds system prompts and reminders
 - `providers/{openai,anthropic,gemini,deepseek}/` — LLM adapters (deepseek reuses the Anthropic driver); openai has `chat_provider.go` (Chat Completions) and `response_provider.go` (Responses API for gpt‑5 / o‑series)
-- `tools/` — `tools.Tool` interface and per-call context + `builtin/` leaf tools; `subagent/` — the spawn tool (runs a child agent)
+- `tools/` — `tools.Tool` interface and per-call context + `builtin/` leaf tools; `subagent/` — shared child agent helpers
 - `middleware/` — agent‑level tool‑call middleware (observability, etc.)
 - `runner/` — Agent + Transport orchestration with turn‑level listeners
 - `transport/` — IO abstraction: the `Transport` interface and `ChannelTransport` (the ACP transport lives in `core/acp/embed/`)
@@ -67,7 +67,7 @@ Inside `core/`:
 - **Shell**: `shell` with a read‑only command whitelist baked into `ShellTool` policy. Directory creation, deletion, listing — all go through Shell, not dedicated tools.
 - **Web**: `web_search` (Tavily or DeepSeek backend), `web_fetch`.
 - **LSP**: `lsp` (definition / references / hover / implementation / symbols / diagnostics).
-- **Image**: `view_image`. **Subagent**: `spawn` (`core/subagent/`, registered only when the host enables it).
+- **Image**: `view_image`. **Subagent**: `spawn_subagent` and related tools (`internal/zotigod/workerbase/`, managed by the session service).
 - Registration site: `internal/wiring/tools.go` via `ag.RegisterTool(...)`, with host-specific options passed by each app. There is no `CreateDefaultRegistry` — the agent gets exactly the tools its host wires in.
 - The `Executor` interface is intentionally narrow: `ReadFile / WriteFile / Stat / Exec` plus `WorkDir / Platform / Init / Close`. New filesystem capabilities should come through Shell unless they need structured returns.
 

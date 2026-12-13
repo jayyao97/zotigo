@@ -16,7 +16,6 @@ import (
 	"github.com/jayyao97/zotigo/core/executor"
 	"github.com/jayyao97/zotigo/core/providers"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
-	"github.com/jayyao97/zotigo/core/subagent"
 	zotigotransport "github.com/jayyao97/zotigo/core/transport"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
@@ -92,86 +91,6 @@ func TestWorkerRuntimeApprovalIsPersistedAndResolvedWithoutPolling(t *testing.T)
 	results := <-resultCh
 	if len(results) != 1 || results[0].ToolCallID != "call-1" || !results[0].Approved {
 		t.Fatalf("unexpected approval results: %#v", results)
-	}
-}
-
-func TestWorkerRuntimeRoutesSubagentApprovalWithRequester(t *testing.T) {
-	const sessionID = "sess-subagent-approval"
-	source := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{}}
-	display := sessionlog.NewLog(sessionID, source)
-	if _, err := display.StartTurn(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	notified := make(chan wire.ApprovalRequest, 1)
-	transport := newWorkerRuntimeTransport(sessionID, display, func(_ context.Context, approval wire.ApprovalRequest) { notified <- approval })
-	resultCh := make(chan []zotigotransport.ApprovalResult, 1)
-	go func() {
-		results, _ := transport.RequestSpawnApproval(context.Background(), subagent.SpawnApprovalRequest{
-			AgentName: "reviewer", Actions: []*agent.PendingAction{{ToolCallID: "child-call", Name: "shell", Arguments: `{"command":"touch file"}`}},
-		})
-		resultCh <- results
-	}()
-	approval := <-notified
-	if got := approval.Pending[0].Source; got != "subagent:reviewer" {
-		t.Fatalf("approval source = %q", got)
-	}
-	resolution, err := transport.resolveApproval(context.Background(), approval.ID, []zotigosession.DisplayApprovalDecision{{ToolCallID: "child-call", Approved: false, Reason: "not needed"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := transport.releaseApproval(context.Background(), resolution); err != nil {
-		t.Fatal(err)
-	}
-	result := <-resultCh
-	if len(result) != 1 || result[0].Approved || result[0].Reason != "not needed" {
-		t.Fatalf("subagent result = %#v", result)
-	}
-}
-
-func TestWorkerRuntimeReusesActiveWALWhenReleasingSubagentApproval(t *testing.T) {
-	const sessionID = "sess-subagent-active-wal"
-	ctx := context.Background()
-	store, err := zotigosession.NewFileStore(newTestStoreRoot(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	snapshot := agent.Snapshot{State: agent.StateIdle}
-	sess := &zotigosession.Session{Metadata: zotigosession.Metadata{ID: sessionID}, AgentSnapshot: snapshot}
-	if err := store.Put(ctx, sess); err != nil {
-		t.Fatal(err)
-	}
-	wal := newWorkerRuntimeWAL(store, sessionID)
-	if err := wal.Begin(ctx, sess, snapshot, "turn-1"); err != nil {
-		t.Fatal(err)
-	}
-
-	display := sessionlog.NewLog(sessionID, sessionlog.StoredItemSource{Store: store})
-	if _, err := display.StartTurn(ctx); err != nil {
-		t.Fatal(err)
-	}
-	notified := make(chan wire.ApprovalRequest, 1)
-	transport := newWorkerRuntimeTransport(sessionID, display, func(_ context.Context, approval wire.ApprovalRequest) { notified <- approval })
-	resultCh := make(chan []zotigotransport.ApprovalResult, 1)
-	go func() {
-		results, _ := transport.RequestSpawnApproval(ctx, subagent.SpawnApprovalRequest{
-			AgentName: "reviewer",
-			Actions:   []*agent.PendingAction{{ToolCallID: "child-call", Name: "shell", Arguments: `{"command":"go test ./..."}`}},
-		})
-		resultCh <- results
-	}()
-	approval := <-notified
-	resolution, err := transport.resolveApproval(ctx, approval.ID, []zotigosession.DisplayApprovalDecision{{ToolCallID: "child-call", Approved: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime := &Runtime{sessionID: sessionID, store: store, transport: transport, runtimeWAL: wal}
-	if err := runtime.releaseApproval(ctx, resolution); err != nil {
-		t.Fatalf("release approval with active parent WAL: %v", err)
-	}
-	results := <-resultCh
-	if len(results) != 1 || !results[0].Approved {
-		t.Fatalf("subagent approval results = %#v", results)
 	}
 }
 
@@ -393,7 +312,7 @@ func TestWorkerRuntimeCloseDoesNotCreateApprovalAfterReleaseBeforeAgentResumes(t
 		t.Fatalf("start display turn: %v", err)
 	}
 	transport := newWorkerRuntimeTransport(sessionID, display, nil)
-	approval, _, err := transport.beginApprovalFrom(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}, "")
+	approval, _, err := transport.beginApproval(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}})
 	if err != nil {
 		t.Fatalf("begin approval: %v", err)
 	}
@@ -455,7 +374,7 @@ func TestWorkerRuntimePauseWinsBeforeApprovalRegistration(t *testing.T) {
 	if !interrupted || !canceled {
 		t.Fatalf("pause did not win arbitration: interrupted=%v canceled=%v", interrupted, canceled)
 	}
-	if _, _, err := transport.beginApprovalFrom(turnCtx, []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}, ""); !errors.Is(err, context.Canceled) {
+	if _, _, err := transport.beginApproval(turnCtx, []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("approval error after interruption = %v, want context canceled", err)
 	}
 	items, _, err := source.LoadItems(context.Background(), sessionID)
@@ -476,7 +395,7 @@ func TestWorkerRuntimeApprovalWinsBeforePause(t *testing.T) {
 		t.Fatalf("start display turn: %v", err)
 	}
 	transport := newWorkerRuntimeTransport(sessionID, display, nil)
-	if _, _, err := transport.beginApprovalFrom(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}, ""); err != nil {
+	if _, _, err := transport.beginApproval(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}); err != nil {
 		t.Fatalf("begin approval: %v", err)
 	}
 	canceled := false
@@ -506,7 +425,7 @@ func TestWorkerRuntimeReleasedApprovalDoesNotBlockPauseOrNextTurn(t *testing.T) 
 	}
 	transport := newWorkerRuntimeTransport(sessionID, display, nil)
 	pending := []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}
-	approval, _, err := transport.beginApprovalFrom(context.Background(), pending, "")
+	approval, _, err := transport.beginApproval(context.Background(), pending)
 	if err != nil {
 		t.Fatalf("begin approval: %v", err)
 	}
@@ -528,7 +447,7 @@ func TestWorkerRuntimeReleasedApprovalDoesNotBlockPauseOrNextTurn(t *testing.T) 
 	if _, err := display.StartTurn(context.Background()); err != nil {
 		t.Fatalf("start next display turn: %v", err)
 	}
-	next, _, err := transport.beginApprovalFrom(context.Background(), pending, "")
+	next, _, err := transport.beginApproval(context.Background(), pending)
 	if err != nil {
 		t.Fatalf("begin same approval in next turn: %v", err)
 	}
@@ -816,7 +735,7 @@ func TestWorkerRuntimeApprovalClearsInMemoryStateWhenPersistenceFails(t *testing
 		t.Fatalf("start display turn: %v", err)
 	}
 	transport := newWorkerRuntimeTransport("sess-persist-failure", display, nil)
-	_, _, err := transport.beginApprovalFrom(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}}, "")
+	_, _, err := transport.beginApproval(context.Background(), []zotigotransport.PendingToolCall{{ID: "call-1", Name: "glob"}})
 	if err == nil {
 		t.Fatal("expected approval persistence failure")
 	}
@@ -837,11 +756,11 @@ func TestWorkerRuntimeApprovalRegistrationIsIdempotent(t *testing.T) {
 	}
 	transport := newWorkerRuntimeTransport(sessionID, display, nil)
 	pending := []zotigotransport.PendingToolCall{{ID: "call-1", Name: "shell", Arguments: `{"command":"touch file"}`}}
-	first, firstDecisionCh, err := transport.beginApprovalFrom(context.Background(), pending, "")
+	first, firstDecisionCh, err := transport.beginApproval(context.Background(), pending)
 	if err != nil {
 		t.Fatalf("begin first approval: %v", err)
 	}
-	second, secondDecisionCh, err := transport.beginApprovalFrom(context.Background(), pending, "")
+	second, secondDecisionCh, err := transport.beginApproval(context.Background(), pending)
 	if err != nil {
 		t.Fatalf("reuse approval registration: %v", err)
 	}

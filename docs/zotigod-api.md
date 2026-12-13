@@ -776,9 +776,10 @@ Message content parts are zotigod display DTOs, not runtime protocol structs. Cu
 
 Completed Codex `imageGeneration` items and image-bearing dynamic/MCP tool results are copied into the session image store. Their display items contain a stable session image URL plus `media_type`, dimensions, and byte size; inline Base64/data URLs are not retained in the display WAL. The same media reference is returned by live events and `/sessions/{id}/items`, including after a daemon restart or Codex history synchronization.
 
-Completed `spawn` results may include `tool_result.metadata.subagent` with the child name, type, workdir, description, status, usage, and public message history. The public projection preserves renderable text, reasoning, tool calls, tool results, and media references, but omits provider continuation state, signatures, encrypted reasoning, inline media bytes, and nested internal metadata.
-
-While a spawned child is running, its completed content blocks and tool events are persisted as `assistant_message` items carrying `subagent` metadata. Their `subagent.tool_call_id` points to the parent `spawn` call; the remaining metadata identifies the child and its current `running`, `waiting_approval`, `completed`, or `failed` status. Clients should render these items in the matching subagent transcript rather than the parent conversation timeline. The final `spawn` result remains the authoritative complete child history.
+Historical `spawn` results may contain `tool_result.metadata.subagent` with
+the complete public child history. Older `assistant_message` items reference
+that call through `subagent.tool_call_id`. Render them in the child transcript.
+For new turns, see [multi-round subagents](#multi-round-subagents).
 
 Immediately before invoking a registered tool, the worker appends an internal `tool_execution_started` journal item containing `turn_id`, `tool_call_id`, and `tool_name`. The worker waits until the corresponding complete `tool_call` is durable, then persists this marker, and only then invokes the tool. A durable `tool_result` completes that execution for recovery purposes. Internal journal items are intentionally filtered before `/items` pagination and are not sent as public SSE `item` events, so existing Desktop item parsers remain compatible. Once a new worker has written this journal type, downgrading that session to an older zotigod is not supported: an older daemon may expose the unknown item to clients. Display-log format upgrades are forward-only unless a release states otherwise.
 
@@ -816,7 +817,7 @@ data: {"item_id":"item_550e8400-e29b-41d4-a716-446655440000","role":"assistant",
 
 ```
 
-Subagent deltas additionally carry a `subagent` object whose `tool_call_id` matches the parent `spawn` call. Their durable replacement is a `assistant_message` with `subagent` metadata and the same `item_id`.
+Historical subagent deltas reference the original `spawn` tool call through `subagent.tool_call_id`.
 
 All deltas for one block use the same worker-generated UUID. When the block finishes, its complete durable `assistant_message` uses that UUID as its item ID and receives the next durable sequence. Desktop should append deltas to a temporary block keyed by `item_id`, then replace that block with the durable `item` event carrying the same ID.
 
@@ -1425,7 +1426,7 @@ release metadata, compatibility, host ownership and recovery details.
 
 `POST /sessions/{id}/interactions/{interaction_id}` accepts `{"answers":{"q1":["option label"]}}`. For Codex async questions the daemon emits a non-blocking `interaction_request` with `kind: "user_input"` and `reply_as_message: true`. Its assistant text is indexed for history and search and carries the card's `followup_question_id` so clients can suppress duplicate prose. A live worker accepts answers only while the originating turn is active. Submitting steers that turn with the selected answers or free text, then emits an `interaction_response`. Repeating the same submission is idempotent.
 
-## Multi-round workspace subagents
+## Multi-round subagents
 
 The daemon exposes these tools through the authenticated worker connection.
 Codex receives the `zotigo` namespace at thread creation. Native workers use
@@ -1450,8 +1451,11 @@ Omit runtime options to inherit the parent selection. A `profile` selects
 Zotigo. For Codex pass `agent: "codex"` with optional `model` and
 `reasoning_effort`. The default mode is `read_only`. The optional
 `workspace_write` mode retains the parent approval policy. Children receive no
-daemon session tools. Channel, scheduled and trigger turns cannot use these
-tools. A locally delegated task can run children while its cross-session
+daemon session tools. Workspace and standalone turns support children.
+Channel callers must retain access to the bound conversation and workspace.
+Children inherit the sender identity and approval constraints, and their
+working directories must stay within that workspace. Scheduled and trigger
+turns cannot use these tools. A locally delegated task can run children while its cross-session
 delegation restrictions stay in force.
 
 Each authenticated parent session, worker generation and turn owns a group.
@@ -1478,7 +1482,8 @@ the IDs. To continue a report, use one `subagent_id` with its `next_offset` as
 the byte `offset` before starting the next round.
 
 Each successful round writes the full report to the parent workspace's
-`artifacts/subagent-reports` directory. Look for `report_path` or
+`artifacts/subagent-reports` directory. Standalone sessions use the same
+relative path under the parent working directory. Look for `report_path` or
 `report_error` in the status. Saving errors leave report paging available.
 
 While a child is `waiting_approval`, the parent's normal approval endpoint

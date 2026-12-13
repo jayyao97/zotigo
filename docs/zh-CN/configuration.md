@@ -205,19 +205,20 @@ hooks:
 
 ## 多轮子 Agent
 
-在已启用 daemon 工具的本地工作区会话中，可以这样说：“用 Zotigo 的 `review`
+可以这样说“用 Zotigo 的 `review`
 Profile 启动一个子 Agent 审查改动。修完问题后，请同一个子 Agent 再复查。”
-Profile 需要在当前工作区可用。升级后，请新建 Codex 会话以加载这些工具。
+Profile 需要在父会话中可用。升级后，请新建 Codex 会话以加载这些工具。
 
 子 Agent 从任务描述开始，默认使用主 Agent 的工作目录。在主 Agent 处理本轮请求期间，
 同一个子 Agent 会保留历次复审的上下文，每次复审的结果都会出现在父会话时间线上。
 主任务结束或停止后，daemon 会释放子 Agent。daemon 重启后也无法恢复子 Agent。
 复查时，主 Agent 用原来的 `subagent_id` 调用 `send_subagent_message`。
-需要保留在会话列表、以后继续跟进的任务，可以用 `create_session` 创建独立会话，
+在工作区中，需要保留在会话列表、以后继续跟进的任务，可以用 `create_session` 创建独立会话，
 之后用 `session_id` 调用 `send_session_message`。
 
-在支持 daemon 子任务的本地工作区会话里，Zotigo 只提供 `spawn_subagent` 一个启动入口。
-其他原生环境保留单次 `spawn`。Codex 自带的子 Agent 仍可使用。
+工作区会话、独立会话（包括终端和 ACP 客户端）和已授权的频道会话统一用
+`spawn_subagent` 启动子 Agent。频道子任务继承请求者身份和审批约束，工作目录
+必须在绑定的工作区内。定时任务和触发器回调不能启动子任务。Codex 自带的子 Agent 仍可使用。
 
 - 子 Agent 默认使用父会话的 Runtime。可以用 `workdir` 指定已有目录，支持绝对路径
   和相对父工作目录的路径。Profile 始终从父会话的配置读取。
@@ -231,24 +232,10 @@ Profile 需要在当前工作区可用。升级后，请新建 Codex 会话以�
 ## 子 Agent 报告
 
 每轮成功后，完整报告都会保存到父工作区的
-`artifacts/subagent-reports/<内容哈希>.md`，不受子任务工作目录影响。
+`artifacts/subagent-reports/<内容哈希>.md`。独立会话以父会话的工作目录为根目录。
+子任务的工作目录不影响报告位置。
 `wait_subagent` 会返回 `report_path`。如果保存失败，它会返回 `report_error`，
 仍可在下一轮开始或子任务关闭之前分页读取报告。
-
-### 单次任务的兼容入口
-
-`spawn` 运行一个子 Agent（默认 30 分钟，最长 60 分钟）。它的最终报告有单独的预算，
-约 16,000 token（64,000 字节），而不是普通工具输出的 2,000 token 预算，
-并且显示在执行轨迹之前。完整报告还会保存到所属工作区的
-`artifacts/subagent-reports/<content-hash>.md`；对于不属于工作区的会话，
-保存到父会话的工作目录中。结果中包含该路径，因此被截断的报告可以用 `read_file`
-配合 `byte_offset` 读取（每次 4 KiB）。这些文件会一直保留，直到你删除它们。
-如果保存失败，结果中会说明，并且仍然返回报告。
-
-`spawn` 可传可选的 `profile`，让这一次的子 Agent 使用父会话所在项目或工作区中
-配置的另一个 profile，例如用更便宜的模型做 review。不传时沿用父会话当前的
-profile。名称不存在时调用直接失败，不会回退。覆盖只对这一次调用生效；审批、
-工作目录和工具范围不变，子 Agent 仍不能再创建自己的子 Agent。
 
 ## 可观测性
 

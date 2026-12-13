@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -11,9 +12,15 @@ import (
 
 // approvalFailedMsg reports a decision the service did not record, so the
 // prompt becomes answerable again.
-type approvalFailedMsg string
+type approvalFailedMsg struct{ id, text string }
 
 func (m *Model) showApproval(approval *session.DisplayApproval) tea.Cmd {
+	if m.approval != nil {
+		if m.approval.ID != approval.ID && !slices.ContainsFunc(m.approvalQueue, func(a session.DisplayApproval) bool { return a.ID == approval.ID }) {
+			m.approvalQueue = append(m.approvalQueue, *approval)
+		}
+		return nil
+	}
 	copied := *approval
 	m.approval = &copied
 	m.approving = true
@@ -36,12 +43,21 @@ func (m *Model) clearApproval() {
 // handleApprovalDecision closes the approval prompt once the service has
 // durably recorded a decision, whichever client made it.
 func (m *Model) handleApprovalDecision(item session.DisplayItem) tea.Cmd {
-	if item.Approval == nil || m.approval == nil || item.Approval.ID != m.approval.ID {
+	if item.Approval == nil || m.approval == nil {
+		return nil
+	}
+	if item.Approval.ID != m.approval.ID {
+		m.approvalQueue = slices.DeleteFunc(m.approvalQueue, func(a session.DisplayApproval) bool { return a.ID == item.Approval.ID })
 		return nil
 	}
 	ours := m.approvalSubmitted
 	header := m.pendingToolName
 	m.clearApproval()
+	if len(m.approvalQueue) > 0 {
+		next := m.approvalQueue[0]
+		m.approvalQueue = m.approvalQueue[1:]
+		m.showApproval(&next)
+	}
 	status := describeDecisions(item.Approval.Decisions)
 	if !ours {
 		status += " (decided by another client)"
@@ -113,7 +129,7 @@ func (m *Model) submitApprovalDecisions(feedback string, stopTurn bool) tea.Cmd 
 			if zotigodclient.IsStatus(err, 409) {
 				return serviceNoticeMsg(timingStyle.Render("Approval was already resolved by another client."))
 			}
-			return approvalFailedMsg(errorStyle.Render("✗ ") + "Approval not recorded: " + err.Error())
+			return approvalFailedMsg{id: approvalID, text: errorStyle.Render("✗ ") + "Approval not recorded: " + err.Error()}
 		}
 		return nil
 	}

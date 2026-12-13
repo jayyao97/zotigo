@@ -49,7 +49,8 @@ Desktop, Web and iOS clients live in
 - [Multi-round subagents](docs/configuration.md#multi-round-subagents) let
   Codex and Zotigo ask the same reviewer to check successive fixes during a
   turn. Choose a profile or model, working directory and timeout. Approve
-  actions in the parent session and find full reports in workspace artifacts.
+  actions in the parent session. Workspace, standalone and authorized Channel
+  sessions all support this workflow.
 - Approval modes: Manual, Auto (risky calls reviewed by an LLM safety
   classifier) and Full access.
 - Skills from `~/.agents/skills` and `<project>/.agents/skills`, read on demand.

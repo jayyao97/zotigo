@@ -29,10 +29,6 @@ type runtimeProfileRequest struct {
 	result  chan error
 }
 
-type profileAwareTool interface {
-	SetProfile(config.ProfileConfig)
-}
-
 // QueueRuntimeProfile applies immediately when no runtime goroutine is active.
 // Otherwise the latest request is applied before the next provider generation.
 func (a *Agent) QueueRuntimeProfile(profile RuntimeProfile) <-chan error {
@@ -216,8 +212,5 @@ func (a *Agent) applyRuntimeProfileLocked(profile RuntimeProfile) {
 	a.refreshApprovalPolicy()
 	if a.compressor != nil {
 		a.compressor.SetContextWindow(profile.Config.ContextWindow)
-	}
-	if tool, ok := a.tools["spawn"].(profileAwareTool); ok {
-		tool.SetProfile(profile.Config)
 	}
 }
