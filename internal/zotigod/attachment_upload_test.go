@@ -239,3 +239,68 @@ func TestAttachmentUploadAllowsLifecycleChangesWhileReceiving(t *testing.T) {
 		})
 	}
 }
+
+func TestLargeVideoUploadAndRangePreview(t *testing.T) {
+	cwd := t.TempDir()
+	registry := newSessionRegistry()
+	registry.Add(Session{ID: "video-session", WorkingDirectory: cwd})
+	handler := newHandler(registry, &sessionlogtest.ItemSource{}, handlerOptions{publicAuthToken: "test-token"})
+	do := func(req *http.Request) *httptest.ResponseRecorder {
+		req.Header.Set("Authorization", "Bearer test-token")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	const size = 33 << 20
+	const header = "0000ftypisom"
+	upload := "/files/upload?sessionId=video-session&name=clip.mov"
+	body := io.MultiReader(strings.NewReader(header), io.LimitReader(zeroReader{}, size-int64(len(header))))
+	rec := do(httptest.NewRequest("POST", upload, body))
+	if rec.Code != 201 {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	var result struct{ Path string }
+	decodeCatalogData(t, rec, &result)
+	meta := do(httptest.NewRequest("POST", "/files/open", strings.NewReader(`{"includeVideo":true,"streamVideo":true,"sessionId":"video-session","path":`+quotedJSON(t, result.Path)+`}`)))
+	var stream struct {
+		Kind string
+		File struct {
+			SizeBytes int64
+			ETag      string
+		}
+	}
+	decodeCatalogData(t, meta, &stream)
+	if stream.Kind != "videoStream" || stream.File.SizeBytes != size || stream.File.ETag == "" || meta.Body.Len() > 2048 {
+		t.Fatalf("metadata: %+v", stream)
+	}
+	path := "/files/video?path=" + url.QueryEscape(result.Path)
+	if got := requestCatalog(t, handler, "GET", path, ""); got.Code != 401 {
+		t.Fatalf("no auth: %d", got.Code)
+	}
+	if got := do(httptest.NewRequest("GET", path, nil)); got.Code != 403 {
+		t.Fatalf("outside roots: %d", got.Code)
+	}
+	req := httptest.NewRequest("GET", path+"&sessionId=video-session", nil)
+	req.Header.Set("Range", "bytes=4-7")
+	req.Header.Set("If-Match", stream.File.ETag)
+	if got := do(req); got.Code != 206 || got.Body.String() != "ftyp" {
+		t.Fatalf("range: %d %d", got.Code, got.Body.Len())
+	}
+	req.Header.Set("Range", "bytes=-8")
+	if got := do(req); got.Code != 206 || got.Body.Len() != 8 {
+		t.Fatalf("suffix: %d", got.Code)
+	}
+	req.Header.Set("If-Match", `"stale"`)
+	if got := do(req); got.Code != 412 {
+		t.Fatalf("changed: %d", got.Code)
+	}
+	huge := httptest.NewRequest("POST", upload, strings.NewReader(header))
+	huge.ContentLength = (512 << 20) + 1
+	if got := do(huge); got.Code != 413 {
+		t.Fatalf("too large: %d", got.Code)
+	}
+	invalid := io.LimitReader(zeroReader{}, maxAttachmentBytes+1)
+	if got := do(httptest.NewRequest("POST", upload, invalid)); got.Code != 413 {
+		t.Fatalf("fake video: %d", got.Code)
+	}
+}
