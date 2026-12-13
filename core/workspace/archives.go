@@ -46,7 +46,7 @@ func (s *Store) RecentArchives(ctx context.Context, before int64, afterKey strin
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	entries := make([]ArchiveEntry, 0, limit)
 	for rows.Next() {
 		var e ArchiveEntry
