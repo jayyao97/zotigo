@@ -348,7 +348,7 @@ func TestSessionToolsCreateRecoversSameSessionAndConflictingCall(t *testing.T) {
 		t.Fatalf("retry overwrote title: %+v %v", renamed, err)
 	}
 	child, err := h.store.Get(ctx, operation.TargetID)
-	if err != nil || child.PromptConfig != caller.Stored.PromptConfig || child.ConversationID != "" || child.Capabilities.SessionToolsVersion != 1 {
+	if err != nil || child.PromptConfig != caller.Stored.PromptConfig || child.ConversationID != "" || child.Capabilities.SessionToolsVersion != caller.Stored.Capabilities.SessionToolsVersion {
 		t.Fatalf("child=%+v err=%v", child, err)
 	}
 	org, err := h.catalog.GetSessionOrganization(ctx, operation.TargetID)
@@ -414,6 +414,8 @@ func TestSessionToolsSendDurableAdmissionAndRetry(t *testing.T) {
 	if err := <-workerDone; err != nil {
 		t.Fatal(err)
 	}
+	// A retry with the new spelling must find the old durable receipt.
+	request.Name = "send_session_message"
 	second, err := h.executeRuntimeTool(ctx, caller.SessionID, "generation", request)
 	if err != nil {
 		t.Fatal(err)
@@ -474,7 +476,7 @@ func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 		}
 	}()
 	raw, _ := json.Marshal(map[string]string{"session_id": target.ID, "text": "review"})
-	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "send_message", TurnID: caller.TurnID, CallID: "busy", Arguments: raw}
+	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "send_session_message", TurnID: caller.TurnID, CallID: "busy", Arguments: raw}
 	for i := 0; i < 2; i++ {
 		result, err := h.executeRuntimeTool(ctx, caller.SessionID, "generation", req)
 		if err != nil || !strings.Contains(result, `"status":"queued"`) {

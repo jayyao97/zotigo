@@ -46,6 +46,10 @@ Desktop, Web and iOS clients live in
 - Tools: file read, write and edit, shell, grep and glob, LSP, image viewing,
   web search (Tavily or DeepSeek) and fetch, subagents, and session tools that
   let an agent read, message or create other sessions.
+- [Multi-round subagents](docs/configuration.md#multi-round-subagents) let
+  Codex and Zotigo ask the same reviewer to check successive fixes during a
+  turn. Choose a profile or model, working directory and timeout. Approve
+  actions in the parent session and find full reports in workspace artifacts.
 - Approval modes: Manual, Auto (risky calls reviewed by an LLM safety
   classifier) and Full access.
 - Skills from `~/.agents/skills` and `<project>/.agents/skills`, read on demand.

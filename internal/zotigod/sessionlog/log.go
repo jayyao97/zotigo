@@ -3,6 +3,7 @@ package sessionlog
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -25,6 +26,8 @@ type Log struct {
 	turnID        string
 	turnStarted   time.Time
 	turnUsage     protocol.Usage
+	hasChildren   bool
+	childUsage    protocol.Usage
 	runUsage      protocol.Usage
 	terminalID    string
 	terminal      string
@@ -66,6 +69,8 @@ func (l *Log) startTurn(ctx context.Context, runtime *zotigosession.DisplayRunti
 	defer l.mu.Unlock()
 	l.turnStarted = time.Now()
 	l.turnUsage = protocol.Usage{}
+	l.hasChildren = false
+	l.childUsage = protocol.Usage{}
 	l.runUsage = protocol.Usage{}
 	l.turnID = fmt.Sprintf("turn_%d", l.turnStarted.UnixNano())
 	l.terminalID = ""
@@ -319,7 +324,7 @@ func (l *Log) Interrupt(ctx context.Context, reason string) error {
 		reason = wire.UserPauseReason
 	}
 	turnID := l.turnID
-	usage := l.turnUsage.Add(l.runUsage).Normalized()
+	usage := l.finalUsageLocked()
 	_, err := l.AppendItem(ctx, zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted,
 		Turn: &zotigosession.DisplayTurn{
@@ -396,6 +401,9 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 		return l.flushBlockLocked(ctx)
 	case protocol.EventTypeToolCallEnd:
 		if event.ToolCall != nil {
+			if event.ToolCall.Name == "zotigo_spawn_subagent" {
+				l.hasChildren = true
+			}
 			if err := l.flushBlockLocked(ctx); err != nil {
 				return err
 			}
@@ -424,7 +432,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 				Role: string(protocol.RoleAssistant),
 				Content: []zotigosession.DisplayContentPart{{
 					Type:       string(protocol.ContentTypeToolResult),
-					ToolResult: displayToolResultFromProtocol(event.ToolResult),
+					ToolResult: DisplayToolResultFromProtocol(event.ToolResult),
 				}},
 			})
 			return err
@@ -542,7 +550,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 			return err
 		}
 		turnID := l.turnID
-		usage := l.turnUsage
+		usage := l.finalUsageLocked()
 		var usagePointer *protocol.Usage
 		if usage != (protocol.Usage{}) {
 			usagePointer = &usage
@@ -673,7 +681,7 @@ func (l *Log) handleSubagentEventLocked(ctx context.Context, subagent *protocol.
 			return nil
 		}
 		return l.appendSubagentItemLocked(ctx, "", info, []zotigosession.DisplayContentPart{{
-			Type: string(protocol.ContentTypeToolResult), ToolResult: displayToolResultFromProtocol(child.ToolResult),
+			Type: string(protocol.ContentTypeToolResult), ToolResult: DisplayToolResultFromProtocol(child.ToolResult),
 		}}, "")
 	case protocol.EventTypeToolProgress:
 		if child.ToolResult != nil && child.ToolResult.ToolCallID != "" && child.ToolResult.Text != "" && l.Delta != nil && !l.deltaMuted {
@@ -729,7 +737,7 @@ func (l *Log) appendSubagentItemLocked(ctx context.Context, itemID string, info 
 
 func (l *Log) failLocked(ctx context.Context, err error) error {
 	l.block = nil
-	usage := l.turnUsage.Add(l.runUsage).Normalized()
+	usage := l.finalUsageLocked()
 	var usagePointer *protocol.Usage
 	if usage != (protocol.Usage{}) {
 		usagePointer = &usage
@@ -838,7 +846,7 @@ func (l *Log) AppendItem(ctx context.Context, item zotigosession.DisplayItem) (z
 	return stored, err
 }
 
-func displayToolResultFromProtocol(result *protocol.ToolResult) *zotigosession.DisplayToolResult {
+func DisplayToolResultFromProtocol(result *protocol.ToolResult) *zotigosession.DisplayToolResult {
 	if result == nil {
 		return nil
 	}
@@ -890,4 +898,45 @@ func (l *Log) HasToolCallWaiter(toolCallID string) bool {
 	defer l.mu.Unlock()
 	_, ok := l.toolCalls[toolCallID]
 	return ok
+}
+
+// ManagedChildUsage counts the last usage snapshot for each child round,
+// regardless of how often the parent polled or paged its report.
+func ManagedChildUsage(source ItemSource, sessionID, turnID string) protocol.Usage {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	items, _, err := source.LoadItems(ctx, sessionID)
+	if err != nil {
+		log.Printf("load subagent usage session=%s turn=%s: %v", sessionID, turnID, err)
+		return protocol.Usage{}
+	}
+	seen := make(map[string]bool)
+	var usage protocol.Usage
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type == zotigosession.DisplayItemTurnStarted {
+			if item.Turn != nil && item.Turn.ID == turnID {
+				return usage.Normalized()
+			}
+			break
+		}
+		if child := item.Subagent; child != nil && child.Usage != nil && !seen[child.ToolCallID] {
+			seen[child.ToolCallID] = true
+			usage = usage.Add(*child.Usage)
+		}
+	}
+	return protocol.Usage{}
+}
+
+func (l *Log) finalUsageLocked() protocol.Usage {
+	if l.hasChildren {
+		l.childUsage = ManagedChildUsage(l.Items, l.sessionID, l.turnID)
+	}
+	return l.turnUsage.Add(l.runUsage).Add(l.childUsage).Normalized()
+}
+
+func (l *Log) ManagedUsage() protocol.Usage {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.childUsage
 }

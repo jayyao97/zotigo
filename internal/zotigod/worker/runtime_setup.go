@@ -200,6 +200,12 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	}
 
 	stepStarted = time.Now()
+	hasSessionTools := sess.Capabilities.SessionToolsVersion >= 1 && cfg.RuntimeTools != nil
+	instructions := sess.PromptConfig.AgentInstructions
+	managedChildren := hasSessionTools && cfg.WorkspaceID != "" && sess.Capabilities.ChannelToolsVersion == 0
+	if managedChildren {
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
+	}
 	ag, err := wiring.NewAgent(wiring.AgentConfig{
 		Config:      appConfig,
 		ProfileName: profileName,
@@ -210,7 +216,7 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 			WorkspaceID:       cfg.WorkspaceID,
 			WorkDir:           cwd,
 			SkillManager:      skills,
-			AgentInstructions: sess.PromptConfig.AgentInstructions,
+			AgentInstructions: instructions,
 		}),
 		UserContextBuilder: wiring.NewUserContextBuilder(wiring.PromptConfig{
 			WorkDir:                    cwd,
@@ -258,7 +264,7 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		Profile:                profile,
 		ShellPolicy:            builtin.DefaultShellPolicy(),
 		LSPManager:             lspManager,
-		Spawn:                  true,
+		Spawn:                  !managedChildren,
 		WorkspaceRoot:          cfg.WorkspaceRoot,
 		SpawnApprovalRequester: transport,
 	}); err != nil {
@@ -271,8 +277,8 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
 	var channelTools *workerbase.ChannelRuntimeToolState
-	if sess.Capabilities.SessionToolsVersion >= 1 && cfg.RuntimeTools != nil {
-		for _, spec := range workerbase.SessionToolSpecs() {
+	if hasSessionTools {
+		for _, spec := range workerbase.VisibleSessionTools(managedChildren) {
 			ag.RegisterTool(&workerbase.SessionRuntimeTool{Spec: spec, Client: cfg.RuntimeTools, TurnID: display.CurrentTurnID})
 		}
 	}

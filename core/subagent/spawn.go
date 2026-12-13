@@ -124,7 +124,7 @@ func NewSpawnTool(
 func (t *SpawnTool) Name() string { return "spawn" }
 
 func (t *SpawnTool) Description() string {
-	return `Launch a short-lived subagent to handle a focused task, then return its final report.
+	return `Run a single task to completion and return its final report. This one-shot subagent cannot receive follow-ups.
 
 Use this for complex searches, multi-file analysis, independent review, or scoped implementation work whose intermediate tool output does not need to stay in your main context.
 
@@ -377,7 +377,7 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 		if err != nil {
 			return nil, fmt.Errorf("request subagent approval: %w", err)
 		}
-		events, err = child.ResolvePendingActions(ctx, deniedSpawnToolResults(results, pending))
+		events, err = child.ResolvePendingActions(ctx, DeniedSpawnToolResults(results, pending))
 		if err != nil {
 			return nil, fmt.Errorf("resolve subagent approval: %w", err)
 		}
@@ -385,7 +385,7 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 	}
 
 	snap := child.Snapshot()
-	report := lastAssistantText(snap.History)
+	report := LatestReport(snap.History)
 	if strings.TrimSpace(report) == "" {
 		report = "(subagent completed without a text report)"
 	}
@@ -415,7 +415,8 @@ func (t *SpawnTool) Execute(ctx context.Context, exec executor.Executor, argsJSO
 	}, nil
 }
 
-func deniedSpawnToolResults(results []transport.ApprovalResult, pending []*agent.PendingAction) map[string]protocol.ToolResult {
+// DeniedSpawnToolResults fails closed for any action without a matching approval.
+func DeniedSpawnToolResults(results []transport.ApprovalResult, pending []*agent.PendingAction) map[string]protocol.ToolResult {
 	byID := make(map[string]transport.ApprovalResult, len(results))
 	for _, result := range results {
 		byID[result.ToolCallID] = result
@@ -575,19 +576,25 @@ func (t *SpawnTool) resolveTools(agentType string) []tools.Tool {
 	return resolved
 }
 
-func spawnPromptBuilder(agentType string) *prompt.SystemPromptBuilder {
+// ChildInstructions is shared by one-shot and daemon-managed children.
+func ChildInstructions(readOnly bool) string {
 	base := `You are a Zotigo subagent. Complete the assigned task fully and return only a concise report for the parent agent to use.
 
 You start with no parent conversation history. Trust only the task briefing and what you inspect with tools.
 Do not ask the user questions. Do not spawn other agents. Stay inside the requested scope.
 Report concrete findings, relevant file paths, and any errors or uncertainty.`
 
-	if agentType == spawnAgentExplore {
+	if readOnly {
 		base += `
 
 You are in read-only exploration mode. Do not create, edit, delete, move, copy, install, commit, or run shell commands. Use read_file, grep, glob, web_search, and web_fetch when available.`
 	}
 
+	return base
+}
+
+func spawnPromptBuilder(agentType string) *prompt.SystemPromptBuilder {
+	base := ChildInstructions(agentType == spawnAgentExplore)
 	return prompt.NewSystemPromptBuilder(
 		prompt.WithStaticPrompt(base),
 		prompt.WithDynamicSection("environment", func(ctx prompt.PromptContext) string {
@@ -596,8 +603,12 @@ You are in read-only exploration mode. Do not create, edit, delete, move, copy, 
 	)
 }
 
-func lastAssistantText(history []protocol.Message) string {
+// LatestReport never reuses a previous round’s report for an empty reply.
+func LatestReport(history []protocol.Message) string {
 	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == protocol.RoleUser {
+			break
+		}
 		if history[i].Role != protocol.RoleAssistant {
 			continue
 		}

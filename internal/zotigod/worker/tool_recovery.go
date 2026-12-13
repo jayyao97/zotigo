@@ -173,6 +173,10 @@ func latestUnknownToolExecutions(items []zotigosession.DisplayItem) toolExecutio
 		if current == nil {
 			continue
 		}
+		// Child runtimes can issue the same tool call IDs as the parent.
+		if item.Subagent != nil {
+			continue
+		}
 		for _, part := range item.Content {
 			if part.ToolCall != nil {
 				current.calls[part.ToolCall.ID] = *part.ToolCall

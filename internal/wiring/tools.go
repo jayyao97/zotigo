@@ -60,29 +60,18 @@ func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
 		ag.RegisterTool(lspTool)
 	}
 
-	if cfg.Config != nil {
-		webClient := builtin.NewWebClient(builtin.WebConfig{
-			SearchProvider: cfg.Config.Tools.Web.SearchProvider,
-			DeepSeekAPIKey: cfg.Config.Tools.Web.DeepSeekAPIKey,
-			TavilyAPIKey:   cfg.Config.Tools.Web.TavilyAPIKey,
-			UserAgent:      cfg.Config.Tools.Web.UserAgent,
-			Timeout:        time.Duration(cfg.Config.Tools.Web.TimeoutSec) * time.Second,
-			MaxPageSize:    cfg.Config.Tools.Web.MaxPageSize,
-		})
-		sp, err := builtin.NewSearchProvider(webClient)
-		if err != nil {
-			return err
-		}
-		if sp != nil {
-			webSearchTool := builtin.NewWebSearchTool(sp)
-			childTools = append(childTools, webSearchTool)
-			ag.RegisterTool(webSearchTool)
-		}
-		webFetchTool := builtin.NewWebFetchTool(webClient)
-		childTools = append(childTools, webFetchTool)
-		ag.RegisterTool(webFetchTool)
+	web, err := WebTools(cfg.Config)
+	if err != nil {
+		return err
 	}
+	for _, tool := range web {
+		ag.RegisterTool(tool)
+	}
+	childTools = append(childTools, web...)
 
+	if cfg.WorkspaceRoot != "" {
+		ag.AddSafeDirs(subagent.ReportDirectory(cfg.WorkspaceRoot))
+	}
 	if cfg.Spawn {
 		spawnOpts := []subagent.SpawnOption{
 			subagent.WithApprovalPolicySource(func() agent.ApprovalPolicy {
@@ -91,7 +80,6 @@ func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
 		}
 		if cfg.WorkspaceRoot != "" {
 			reportDir := subagent.ReportDirectory(cfg.WorkspaceRoot)
-			ag.AddSafeDirs(reportDir)
 			spawnOpts = append(spawnOpts, subagent.WithReportDirectory(reportDir))
 		}
 		if cfg.SpawnApprovalRequester != nil {
@@ -114,4 +102,31 @@ func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
 	}
 
 	return nil
+}
+
+// WebTools keeps the native exploration and general-purpose catalogs in sync.
+func WebTools(app *config.Config) ([]tools.Tool, error) {
+	var childTools []tools.Tool
+	if app != nil {
+		webClient := builtin.NewWebClient(builtin.WebConfig{
+			SearchProvider: app.Tools.Web.SearchProvider,
+			DeepSeekAPIKey: app.Tools.Web.DeepSeekAPIKey,
+			TavilyAPIKey:   app.Tools.Web.TavilyAPIKey,
+			UserAgent:      app.Tools.Web.UserAgent,
+			Timeout:        time.Duration(app.Tools.Web.TimeoutSec) * time.Second,
+			MaxPageSize:    app.Tools.Web.MaxPageSize,
+		})
+		sp, err := builtin.NewSearchProvider(webClient)
+		if err != nil {
+			return nil, err
+		}
+		if sp != nil {
+			webSearchTool := builtin.NewWebSearchTool(sp)
+			childTools = append(childTools, webSearchTool)
+		}
+		webFetchTool := builtin.NewWebFetchTool(webClient)
+		childTools = append(childTools, webFetchTool)
+	}
+
+	return childTools, nil
 }

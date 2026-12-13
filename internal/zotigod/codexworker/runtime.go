@@ -29,6 +29,7 @@ type Runtime struct {
 	turnUsage               protocol.Usage
 	totalUsage              protocol.Usage
 	hasTotalUsage           bool
+	childTurn               string
 	messages                map[string]string
 	messageOrder            []string
 	displayItems            map[string]codexActiveDisplayItem
@@ -219,9 +220,10 @@ func (r *Runtime) Close() error {
 	if !r.turnStarted.IsZero() {
 		duration = time.Since(r.turnStarted).Milliseconds()
 	}
+	r.addChildUsage()
 	appendErr := r.Append(zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted, Error: "codex worker disconnected",
-		Turn: &zotigosession.DisplayTurn{ID: turnID, Status: "interrupted", DurationMS: duration},
+		Turn: &zotigosession.DisplayTurn{ID: turnID, Status: "interrupted", DurationMS: duration, Usage: &r.turnUsage},
 	})
 	if appendErr == nil {
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, turnID, "interrupted", r.turnModel, r.turnUsage)
@@ -250,4 +252,11 @@ func (r *Runtime) Append(item zotigosession.DisplayItem) error {
 		r.writer.SendDisplayItem(stored)
 	}
 	return nil
+}
+
+func (r *Runtime) addChildUsage() {
+	if r.childTurn != "" && r.childTurn == r.activeTurnID {
+		r.turnUsage = r.turnUsage.Add(sessionlog.ManagedChildUsage(sessionlog.StoredItemSource{Store: r.store}, r.cfg.SessionID, r.activeTurnID))
+		r.childTurn = ""
+	}
 }

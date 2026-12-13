@@ -60,7 +60,7 @@ func (r *Runtime) executeCodexRuntimeTool(ctx context.Context, message codexapp.
 	sessionTool := false
 	if params.Namespace != nil && *params.Namespace == "zotigo" && r.cfg.SessionToolsVersion >= 1 {
 		for _, spec := range workerbase.SessionToolSpecs() {
-			if spec.Name == params.Tool {
+			if spec.Name == workerbase.SessionToolName(params.Tool) {
 				sessionTool = true
 			}
 		}
@@ -76,6 +76,9 @@ func (r *Runtime) executeCodexRuntimeTool(ctx context.Context, message codexapp.
 	}
 	if r.writer == nil || r.runtimeToolResults == nil {
 		return &codexRequestFatalError{err: errors.New("channel runtime tool transport is unavailable")}
+	}
+	if sessionTool && params.Tool == "spawn_subagent" {
+		r.childTurn = params.TurnID
 	}
 	requestContext := r.activeRequestContext.Clone()
 	if err := r.writer.SendRuntimeToolRequest(ctx, wire.RuntimeToolRequest{
@@ -253,17 +256,17 @@ func (r *Runtime) resolveInteraction(response wire.InteractionResponse) (wire.In
 	return wire.InteractionResult{RequestID: response.RequestID, Interaction: &req}, nil
 }
 
-func (r *Runtime) registerCodexApproval(ctx context.Context, message codexapp.Message) error {
+func decodeCodexApproval(message codexapp.Message, sessionID, threadID string) (codexPendingApproval, error) {
 	var params codexApprovalRequestParams
 	if err := sonic.Unmarshal(message.Params, &params); err != nil {
-		return fmt.Errorf("decode Codex approval request: %w", err)
+		return codexPendingApproval{}, fmt.Errorf("decode Codex approval request: %w", err)
 	}
 	kind := codexApprovalDecision
 	var permissionGrant json.RawMessage
 	if message.Method == "item/permissions/requestApproval" {
 		var permissions map[string]json.RawMessage
 		if len(params.Permissions) == 0 || sonic.Unmarshal(params.Permissions, &permissions) != nil || permissions == nil {
-			return fmt.Errorf("decode Codex permission approval: permissions must be an object")
+			return codexPendingApproval{}, fmt.Errorf("decode Codex permission approval: permissions must be an object")
 		}
 		kind = codexApprovalPermissions
 		permissionGrant = append(json.RawMessage(nil), params.Permissions...)
@@ -282,34 +285,64 @@ func (r *Runtime) registerCodexApproval(ctx context.Context, message codexapp.Me
 		var encodeErr error
 		arguments, encodeErr = codexCommandApprovalArguments(params)
 		if encodeErr != nil {
-			return encodeErr
+			return codexPendingApproval{}, encodeErr
 		}
 	}
 	source := "codex"
-	if params.ThreadID != "" && params.ThreadID != r.threadID {
+	if params.ThreadID != "" && params.ThreadID != threadID {
 		source = "codex_subagent:" + params.ThreadID
 	}
-	req, err := sessionlog.NewApprovalRequest(r.cfg.SessionID, params.TurnID, []zotigosession.DisplayPendingApproval{{
+	req, err := sessionlog.NewApprovalRequest(sessionID, params.TurnID, []zotigosession.DisplayPendingApproval{{
 		ToolCallID: callID, ToolName: name, Arguments: arguments, Description: params.CWD, Reason: params.Reason, Source: source,
 	}})
 	if err != nil {
-		return err
-	}
-	item := zotigosession.DisplayItem{Type: zotigosession.DisplayItemApprovalRequest, Turn: &zotigosession.DisplayTurn{ID: req.TurnID}, Approval: &zotigosession.DisplayApproval{ID: req.ID, TurnID: req.TurnID, Pending: sessionlog.CopyPendingApprovals(req.Pending)}}
-	if err := r.Append(item); err != nil {
-		return fmt.Errorf("record Codex approval request: %w", err)
+		return codexPendingApproval{}, err
 	}
 	approve, deny := "", ""
 	if kind == codexApprovalDecision {
 		approve, deny = codexSimpleApprovalDecisions(message.Method, params.AvailableDecisions)
 	}
 	pending := codexPendingApproval{request: req, rpcID: append(json.RawMessage(nil), message.ID...), kind: kind, permissions: permissionGrant, approve: approve, deny: deny}
+	return pending, nil
+}
+
+func (r *Runtime) registerCodexApproval(ctx context.Context, message codexapp.Message) error {
+	pending, err := decodeCodexApproval(message, r.cfg.SessionID, r.threadID)
+	if err != nil {
+		return err
+	}
+	req := pending.request
+	item := zotigosession.DisplayItem{Type: zotigosession.DisplayItemApprovalRequest, Turn: &zotigosession.DisplayTurn{ID: req.TurnID}, Approval: &zotigosession.DisplayApproval{ID: req.ID, TurnID: req.TurnID, Pending: sessionlog.CopyPendingApprovals(req.Pending)}}
+	if err := r.Append(item); err != nil {
+		return fmt.Errorf("record Codex approval request: %w", err)
+	}
 	r.approvals[req.ID] = pending
 	if err := r.writer.SendApprovalRequest(ctx, sessionlog.PublicApprovalRequest(req)); err != nil {
 		delete(r.approvals, req.ID)
 		return &codexRequestFatalError{err: errors.Join(err, r.expireApproval(req, "Codex approval could not be delivered"))}
 	}
 	return nil
+}
+
+func (pending codexPendingApproval) answer(approved bool) (any, error) {
+	var answer any
+	if pending.kind == codexApprovalPermissions {
+		permissions := json.RawMessage(`{}`)
+		if approved {
+			permissions = pending.permissions
+		}
+		answer = map[string]any{"permissions": permissions, "scope": "turn"}
+	} else {
+		answerDecision := pending.deny
+		if approved {
+			answerDecision = pending.approve
+		}
+		if answerDecision == "" {
+			return nil, errors.New("no compatible Codex approval decision")
+		}
+		answer = map[string]any{"decision": answerDecision}
+	}
+	return answer, nil
 }
 
 func (r *Runtime) resolveCodexApproval(decision wire.ApprovalDecision) (wire.ApprovalResult, error) {
@@ -327,22 +360,9 @@ func (r *Runtime) resolveCodexApproval(decision wire.ApprovalDecision) (wire.App
 	if !ok {
 		return wire.ApprovalResult{RequestID: decision.RequestID, Error: "Codex client cannot answer server requests"}, nil
 	}
-	var answer any
-	if pending.kind == codexApprovalPermissions {
-		permissions := json.RawMessage(`{}`)
-		if approved {
-			permissions = pending.permissions
-		}
-		answer = map[string]any{"permissions": permissions, "scope": "turn"}
-	} else {
-		answerDecision := pending.deny
-		if approved {
-			answerDecision = pending.approve
-		}
-		if answerDecision == "" {
-			return wire.ApprovalResult{RequestID: decision.RequestID, Error: "Codex did not offer a compatible approval decision"}, nil
-		}
-		answer = map[string]any{"decision": answerDecision}
+	answer, err := pending.answer(approved)
+	if err != nil {
+		return wire.ApprovalResult{RequestID: decision.RequestID, Error: err.Error()}, nil
 	}
 	if err := responder.RespondResult(pending.rpcID, answer); err != nil {
 		return wire.ApprovalResult{RequestID: decision.RequestID, Error: err.Error()}, nil

@@ -334,6 +334,13 @@ func (a *Agent) Describe() Description {
 	return d
 }
 
+// CumulativeUsage reads provider totals without copying the conversation.
+func (a *Agent) CumulativeUsage() protocol.Usage {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cumulativeUsage.Normalized()
+}
+
 // Snapshot returns a deep copy of the agent's current state.
 func (a *Agent) Snapshot() Snapshot {
 	a.mu.RLock()

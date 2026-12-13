@@ -203,7 +203,39 @@ hooks:
 如果当前输入仍然放不下，请求会失败，并提示你缩减输入；历史记录不会被清除。
 远程图片 URL 和文件 ID 保持为引用，不会被下载。
 
+## 多轮子 Agent
+
+在已启用 daemon 工具的本地工作区会话中，可以这样说：“用 Zotigo 的 `review`
+Profile 启动一个子 Agent 审查改动。修完问题后，请同一个子 Agent 再复查。”
+Profile 需要在当前工作区可用。升级后，请新建 Codex 会话以加载这些工具。
+
+子 Agent 从任务描述开始，默认使用主 Agent 的工作目录。在主 Agent 处理本轮请求期间，
+同一个子 Agent 会保留历次复审的上下文，每次复审的结果都会出现在父会话时间线上。
+主任务结束或停止后，daemon 会释放子 Agent。daemon 重启后也无法恢复子 Agent。
+复查时，主 Agent 用原来的 `subagent_id` 调用 `send_subagent_message`。
+需要保留在会话列表、以后继续跟进的任务，可以用 `create_session` 创建独立会话，
+之后用 `session_id` 调用 `send_session_message`。
+
+在支持 daemon 子任务的本地工作区会话里，Zotigo 只提供 `spawn_subagent` 一个启动入口。
+其他原生环境保留单次 `spawn`。Codex 自带的子 Agent 仍可使用。
+
+- 子 Agent 默认使用父会话的 Runtime。可以用 `workdir` 指定已有目录，支持绝对路径
+  和相对父工作目录的路径。Profile 始终从父会话的配置读取。
+- 默认模式是 `read_only`，需要编辑文件时可指定 `workspace_write`。
+  子 Agent 沿用父会话的审批策略。扩大工作目录范围或执行需要确认的操作时，
+  审批请求会出现在父会话里，并标明子 Agent 名称。只读 Codex 子任务不能提升沙箱权限。
+- 启动时的 `timeout_ms` 设置每轮执行时限，包括等待审批的时间，默认 30 分钟，
+  最长 60 分钟。同组子任务从建组开始最多保留一小时。`wait_subagent` 的
+  `timeout_ms` 只控制本次等待时间，等待超时后子任务继续执行。
+
 ## 子 Agent 报告
+
+每轮成功后，完整报告都会保存到父工作区的
+`artifacts/subagent-reports/<内容哈希>.md`，不受子任务工作目录影响。
+`wait_subagent` 会返回 `report_path`。如果保存失败，它会返回 `report_error`，
+仍可在下一轮开始或子任务关闭之前分页读取报告。
+
+### 单次任务的兼容入口
 
 `spawn` 运行一个子 Agent（默认 30 分钟，最长 60 分钟）。它的最终报告有单独的预算，
 约 16,000 token（64,000 字节），而不是普通工具输出的 2,000 token 预算，

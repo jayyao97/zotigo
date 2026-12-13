@@ -142,6 +142,10 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 		"approvalPolicy": codexApprovalPolicy(cfg.ApprovalPolicy),
 	}
 	instructions := cfg.DeveloperInstructions
+	managedChildren := cfg.WorkspaceID != "" && cfg.ChannelToolsVersion == 0 && cfg.SessionToolsVersion >= 1
+	if managedChildren && (includeDynamicTools || cfg.SessionToolsVersion >= workerbase.SessionToolsVersion) {
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
+	}
 	if identity := wiring.SessionIdentity(cfg.SessionID, cfg.WorkspaceID); identity != "" {
 		instructions += "\n\n<zotigo_context>\n" + identity + "\n</zotigo_context>"
 	}
@@ -168,7 +172,7 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 	}
 	if includeDynamicTools && cfg.SessionToolsVersion >= 1 {
 		dynamicTools, _ := params["dynamicTools"].([]any)
-		params["dynamicTools"] = append(dynamicTools, workerbase.CodexSessionToolNamespace())
+		params["dynamicTools"] = append(dynamicTools, workerbase.CodexSessionToolNamespace(managedChildren))
 	}
 	return params
 }

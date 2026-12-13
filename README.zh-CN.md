@@ -44,6 +44,9 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
 - 工具：文件读取、写入和编辑，shell，grep 和 glob，LSP，图片查看，
   网页搜索（Tavily 或 DeepSeek）和网页抓取，子 Agent，以及让 Agent
   读取其他会话、向其发送消息或创建新会话的会话工具。
+- [多轮子 Agent](docs/zh-CN/configuration.md#多轮子-agent) 支持 Codex 和 Zotigo
+  在同一轮任务里请同一个 Reviewer 复查，可指定 Profile 或模型、工作目录和超时。
+  审批在父会话中处理，完整报告保存在工作区的 artifacts 目录。
 - 审批模式：手动（Manual）、自动（Auto，高风险调用由 LLM 安全分类器审核）
   和完全访问（Full access）。
 - Skills：来自 `~/.agents/skills` 和 `<project>/.agents/skills`，按需读取。

@@ -3,6 +3,8 @@ package codexworker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jayyao97/zotigo/internal/codexapp"
@@ -13,6 +15,9 @@ import (
 func TestCodexSessionToolsStartResumeAndCallback(t *testing.T) {
 	cfg := Config{SessionToolsVersion: 1, ChannelToolsVersion: 1}
 	specs := codexThreadParams(cfg, true)["dynamicTools"].([]any)
+	if strings.Contains(fmt.Sprint(specs), "spawn_subagent") {
+		t.Fatal("channel was offered local subagents")
+	}
 	if len(specs) != 2 {
 		t.Fatalf("namespaces=%v", specs)
 	}
@@ -39,5 +44,48 @@ func TestCodexSessionToolsStartResumeAndCallback(t *testing.T) {
 	}
 	if rpc.response.(map[string]any)["success"] != true {
 		t.Fatalf("response=%v", rpc.response)
+	}
+}
+
+func TestDelegationToolsAndLegacyResume(t *testing.T) {
+	cfg := Config{WorkspaceID: "workspace", SessionToolsVersion: workerbase.SessionToolsVersion}
+	for _, start := range []bool{true, false} {
+		params := codexThreadParams(cfg, start)
+		if !strings.Contains(params["developerInstructions"].(string), workerbase.DelegationGuidance) {
+			t.Fatal("missing delegation guidance")
+		}
+	}
+	specs := workerbase.SessionToolSpecs()
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		seen[spec.Name] = true
+	}
+	for _, name := range []string{"send_session_message", "spawn_subagent", "send_subagent_message", "wait_subagent", "list_subagents", "close_subagent"} {
+		if !seen[name] {
+			t.Fatal(name)
+		}
+	}
+	for _, name := range []string{"send_message", "spawn_agent", "send_agent_message", "wait_agent", "list_agents", "close_agent"} {
+		if seen[name] {
+			t.Fatalf("ambiguous name advertised: %s", name)
+		}
+	}
+	for _, old := range []Config{{WorkspaceID: "workspace", SessionToolsVersion: 1}, {WorkspaceID: "workspace", SessionToolsVersion: workerbase.SessionToolsVersion, ChannelToolsVersion: 1}, {SessionToolsVersion: workerbase.SessionToolsVersion}} {
+		if strings.Contains(fmt.Sprint(codexThreadParams(old, false)["developerInstructions"]), "spawn_subagent") {
+			t.Fatal("unavailable tools recommended")
+		}
+	}
+}
+
+func TestLegacyCodexSessionMessage(t *testing.T) {
+	results := make(chan wire.RuntimeToolResult, 1)
+	results <- wire.RuntimeToolResult{RequestID: "old-call", Text: "accepted"}
+	runtime := &Runtime{cfg: Config{SessionToolsVersion: 1}, app: &codexWorkerRPC{}, threadID: "thread", activeTurnID: "turn", writer: workerbase.NewUnstartedWriter(nil, 1), runtimeToolResults: results}
+	err := runtime.executeCodexRuntimeTool(t.Context(), codexapp.Message{ID: json.RawMessage("1"), Params: json.RawMessage(`{"threadId":"thread","turnId":"turn","callId":"old-call","namespace":"zotigo","tool":"send_message","arguments":{"session_id":"sess_other","text":"hello"}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req := (<-runtime.writer.Queue()).RuntimeToolRequest; req.Name != "send_message" || req.CallID != "old-call" {
+		t.Fatalf("legacy call lost: %+v", req)
 	}
 }

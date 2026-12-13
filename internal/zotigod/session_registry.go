@@ -154,7 +154,7 @@ func newSession(workingDirectory string, profileName string) Session {
 		ApprovalPolicy:       agent.ApprovalPolicyAuto,
 		CreatedAt:            time.Now().UTC(),
 		ChannelToolsEligible: true,
-		SessionToolsVersion:  1,
+		SessionToolsVersion:  workerbase.SessionToolsVersion,
 	}
 }
 
@@ -286,8 +286,12 @@ func (r *sessionRegistry) Pause(id string) (Session, error) {
 	})
 }
 
-func (r *sessionRegistry) BeginStopping(id string) (Session, error) {
-	return r.transition(id, []SessionState{SessionStateRunning}, func(session *Session) {
+func (r *sessionRegistry) BeginStopping(id string, fromApproval bool) (Session, error) {
+	states := []SessionState{SessionStateRunning}
+	if fromApproval {
+		states = append(states, SessionStatePaused)
+	}
+	return r.transition(id, states, func(session *Session) {
 		session.State = SessionStatePausing
 		session.Working = true
 	})

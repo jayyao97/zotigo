@@ -371,6 +371,10 @@ func indexCodexDisplayItems(items []zotigosession.DisplayItem) codexDisplayIndex
 				}
 			}
 		}
+		// Child runtimes can issue the same tool call IDs as the parent.
+		if item.Subagent != nil {
+			continue
+		}
 		for _, part := range item.Content {
 			if part.ToolResult != nil {
 				index.toolResults[part.ToolResult.ToolCallID] = true

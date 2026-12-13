@@ -303,6 +303,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if err := r.finishPendingTools(ctx); err != nil {
 			return err
 		}
+		r.addChildUsage()
 		usage := r.turnUsage.Normalized()
 		var usagePointer *protocol.Usage
 		if usage != (protocol.Usage{}) {

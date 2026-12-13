@@ -76,6 +76,16 @@ func (h *handler) handleApprovalDecision(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
+	if strings.HasPrefix(approval.ID, "apr_child_") {
+		resolved, err := h.submitChildDecision(r.Context(), approval, decisions, req.StopTurn)
+		if err != nil {
+			writeAPIError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeAPIJSON(w, http.StatusOK, resolved)
+		return
+	}
+
 	resolved, err := h.workers.SubmitApproval(r.Context(), id, approval.ID, decisions, req.StopTurn)
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, fmt.Sprintf("submit approval decision: %v", err))

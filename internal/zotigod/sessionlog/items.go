@@ -94,6 +94,12 @@ func LastOpenTurn(items []zotigosession.DisplayItem) (string, time.Time) {
 }
 
 func HasPendingApprovalForTurn(items []zotigosession.DisplayItem, turnID string) bool {
+	return HasPendingApprovalExcept(items, turnID, "")
+}
+
+// HasPendingApprovalExcept excludes only the child denial currently being
+// submitted. The caller holds the session's approval lock through dispatch.
+func HasPendingApprovalExcept(items []zotigosession.DisplayItem, turnID, except string) bool {
 	pending := map[string]struct{}{}
 	pendingByTurn := false
 	for _, item := range items {
@@ -115,5 +121,6 @@ func HasPendingApprovalForTurn(items []zotigosession.DisplayItem, turnID string)
 			}
 		}
 	}
+	delete(pending, except)
 	return pendingByTurn || len(pending) > 0
 }
