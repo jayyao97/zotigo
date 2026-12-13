@@ -1922,6 +1922,14 @@ updates), or zero for an empty timeline. It advances for items written between
 turns, including profile changes. Clients can compare it with their cached
 sequence to decide when to fetch history.
 
+### Recent archives
+
+`GET /catalog/archives` lists items still archived within the last 30 × 24 hours on this host. The window only controls visibility. It does not change retention. Pass an optional `limit` (1–200, default 100) and the previous page's opaque `next_cursor` as `cursor`. The response contains `items` in descending archive time, then ascending kind and ID. An absent next cursor ends the list.
+
+Each item contains `kind` (project, workspace or session), `id`, `name` (a session title or bounded prompt fallback), and `at` in Unix milliseconds. Parent fields `project_id`, `project_name`, `workspace_id`, `workspace_name` describe the original location. A parent that is itself archived includes `project_at` or `workspace_at` even if outside the window. A session's self-archive time takes precedence over inherited archive time. Sessions hidden only by a workspace have `inherited: true`. When known, `detached: true` identifies retained history after workspace deletion.
+
+Use the existing POST unarchive actions in parent-first order. Restoring a project leaves its workspaces archived. Restoring a workspace reveals inherited sessions and preserves separate self-archives. Unarchiving a session does not recreate pins or Channel bindings. Clients can read detached message history via the items endpoint without starting a worker.
+
 ### Paged catalog navigation
 
 `GET /catalog/snapshot?sessions=none` returns the usual project, workspace and

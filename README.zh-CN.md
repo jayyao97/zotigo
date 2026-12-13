@@ -146,6 +146,8 @@ ACP 会话以手动模式启动。可以在编辑器的模式选择器中切换�
 
 ## Daemon
 
+客户端可通过「设置 → 归档管理」找回本机 daemon 上最近 30 天归档的项目、工作区和会话。超过 30 天的内容不会因此删除。
+
 `zotigod` 监听 `127.0.0.1:8766`。安装脚本会在 `PREFIX/config/daemon.token`
 生成 bearer token，因此即使是回环地址也会启用认证。监听地址和其他设置位于
 `PREFIX/config/daemon.env`。使用非回环地址时必须配置 token 文件。
