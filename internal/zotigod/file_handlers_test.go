@@ -266,6 +266,20 @@ func TestExplicitOutsideTextPreviewIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestVideoStreamDirectoryNamedLikeVideo(t *testing.T) {
+	h := newHandler(newSessionRegistry(), &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{}})
+	dir := filepath.Join(t.TempDir(), "recordings.mov")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rec := requestCatalog(t, h, "POST", "/files/open", `{"path":`+quotedJSON(t, dir)+`,"streamVideo":true,"includeVideo":true,"explicitOpen":true}`)
+	var result struct{ Kind string }
+	decodeCatalogData(t, rec, &result)
+	if result.Kind != "directory" {
+		t.Fatalf("unexpected directory: %s", rec.Body)
+	}
+}
+
 func TestVideoPreviewOptInAndLimits(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "clip.mp4")

@@ -382,6 +382,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	mux.HandleFunc("/files/events", untilServiceStops(options.serviceContext, handler.handleFileEvents))
 	mux.HandleFunc("/files/capabilities", handler.handleWorkspaceFile)
 	mux.HandleFunc("/files/open", handler.handleWorkspaceFile)
+	mux.HandleFunc("/files/video", handler.handleWorkspaceFile)
 	mux.HandleFunc("/files/save", handler.handleWorkspaceFile)
 	mux.HandleFunc("/files/upload", handler.handleAttachmentUpload)
 	mux.HandleFunc("/files/list", handler.handleDirectoryList)

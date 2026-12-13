@@ -1,6 +1,7 @@
 package zotigod
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -76,13 +77,28 @@ func (h *handler) handleAttachmentUpload(w http.ResponseWriter, r *http.Request)
 	// and deletion still need to progress while an upload is stalled.
 	unlock()
 	unlock = nil
+	// Only recognized video files get the larger budget. Peek after unlocking
+	// and enforce the same bound for chunked uploads without a Content-Length.
+	limit := int64(maxAttachmentBytes)
+	reader := bufio.NewReader(r.Body)
+	if kind := videoType(name); kind != "" {
+		header, _ := reader.Peek(12)
+		if videoHeader(kind, header) {
+			limit = maxVideoBytes
+		}
+	}
+	tooLarge := fmt.Sprintf("attachment exceeds %d MiB", limit>>20)
+	if r.ContentLength > limit {
+		writeAPIError(w, 413, tooLarge)
+		return
+	}
 	hash := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, hash), http.MaxBytesReader(w, r.Body, maxAttachmentBytes))
+	n, copyErr := io.Copy(io.MultiWriter(f, hash), http.MaxBytesReader(w, io.NopCloser(reader), limit))
 	closeErr := f.Close()
 	if copyErr != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(copyErr, &sizeErr) {
-			writeAPIError(w, 413, "attachment exceeds 20 MiB")
+			writeAPIError(w, 413, tooLarge)
 		} else {
 			writeAPIError(w, 400, "attachment upload interrupted")
 		}
@@ -92,14 +108,20 @@ func (h *handler) handleAttachmentUpload(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, 500, "could not save attachment")
 		return
 	}
-	unlock = h.sessionOps.lock(id)
-	if unavailable, err := h.ensureSessionActivatable(r.Context(), id); err != nil || unavailable != "" {
-		writeAPIError(w, 409, "session unavailable")
-		return
+	lockCurrent := func() bool {
+		unlock = h.sessionOps.lock(id)
+		if unavailable, err := h.ensureSessionActivatable(r.Context(), id); err != nil || unavailable != "" {
+			writeAPIError(w, 409, "session unavailable")
+			return false
+		}
+		current, found, err := h.attachmentSession(r.Context(), id)
+		if err != nil || !found || current.WorkingDirectory != cwd {
+			writeAPIError(w, 409, "session changed during upload")
+			return false
+		}
+		return true
 	}
-	current, found, err := h.attachmentSession(r.Context(), id)
-	if err != nil || !found || current.WorkingDirectory != cwd {
-		writeAPIError(w, 409, "session changed during upload")
+	if !lockCurrent() {
 		return
 	}
 	contentDir := filepath.Join(dir, fmt.Sprintf("%x", hash.Sum(nil)))
@@ -125,10 +147,18 @@ func (h *handler) handleAttachmentUpload(w http.ResponseWriter, r *http.Request)
 			writeAPIError(w, 409, "attachment was modified")
 			return
 		}
+		// A retry can re-read hundreds of MiB. Let session operations
+		// proceed, then verify both ownership and file identity again.
+		unlock()
+		unlock = nil
 		oldHash := sha256.New()
-		_, err = io.Copy(oldHash, io.LimitReader(old, maxAttachmentBytes+1))
+		_, err = io.Copy(oldHash, io.LimitReader(old, n+1))
 		_ = old.Close()
-		if err != nil || fmt.Sprintf("%x", oldHash.Sum(nil)) != fmt.Sprintf("%x", hash.Sum(nil)) {
+		if !lockCurrent() {
+			return
+		}
+		after, statErr := root.Lstat(target)
+		if err != nil || statErr != nil || !os.SameFile(info, after) || after.Size() != n || !after.ModTime().Equal(info.ModTime()) || fmt.Sprintf("%x", oldHash.Sum(nil)) != fmt.Sprintf("%x", hash.Sum(nil)) {
 			writeAPIError(w, 409, "attachment was modified")
 			return
 		}

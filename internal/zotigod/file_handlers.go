@@ -21,6 +21,7 @@ import (
 var workspaceFileWrites sync.Mutex
 
 type fileRequest struct {
+	StreamVideo     bool    `json:"streamVideo"`
 	IncludeVideo    bool    `json:"includeVideo"`
 	ExplicitOpen    bool    `json:"explicitOpen"`
 	ImageOnly       bool    `json:"imageOnly"`
@@ -52,21 +53,19 @@ const maximumImagePreviewBytes = 10 * 1024 * 1024
 
 func (h *handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/files/capabilities" && r.Method == http.MethodGet {
-		writeAPIJSON(w, http.StatusOK, map[string]bool{"read": true, "write": true, "list": true, "image": true, "explicit_open": true})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeAPIError(w, 405, "method not allowed")
+		writeAPIJSON(w, http.StatusOK, map[string]bool{"read": true, "write": true, "list": true, "image": true, "explicit_open": true, "video_stream": true})
 		return
 	}
 	var input fileRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 7*1024*1024)).Decode(&input); err != nil {
-		writeAPIError(w, 400, "invalid file request")
+	streaming := r.URL.Path == "/files/video"
+	if streaming && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		q := r.URL.Query()
+		input.Path, input.SessionID, input.ExplicitOpen = q.Get("path"), q.Get("sessionId"), q.Get("explicitOpen") == "true"
+	} else if streaming || r.Method != http.MethodPost {
+		writeAPIError(w, 405, "method not allowed")
 		return
-	}
-	roots, err := h.workspaceFileRoots(r, input.SessionID)
-	if err != nil {
-		writeAPIError(w, 500, "could not load workspace roots")
+	} else if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 7*1024*1024)).Decode(&input); err != nil {
+		writeAPIError(w, 400, "invalid file request")
 		return
 	}
 	requested := input.Path
@@ -89,6 +88,27 @@ func (h *handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		}
 		requested = filepath.Join(base, requested)
 	}
+	// Range requests recheck the same read scope on every seek. Explicit
+	// video reads and files in the session directory need no project scan.
+	var roots []string
+	var err error
+	if streaming && input.ExplicitOpen {
+		roots = []string{filepath.VolumeName(requested) + string(filepath.Separator)}
+	} else {
+		roots = h.sessionFileRoots(r, input.SessionID)
+		if streaming && len(roots) > 0 {
+			if root, relative, resolved, e := openWorkspaceFileRoot(requested, roots); e == nil {
+				defer func() { _ = root.Close() }()
+				serveWorkspaceVideo(w, r, root, relative, resolved, true)
+				return
+			}
+		}
+		roots, err = h.appendCatalogRoots(r, roots)
+	}
+	if err != nil {
+		writeAPIError(w, 500, "could not load workspace roots")
+		return
+	}
 	root, relative, resolved, err := openWorkspaceFileRoot(requested, roots)
 	outsideRoots := err != nil
 	// Explicit user reads may leave registered roots; writes never inherit this permission.
@@ -104,6 +124,10 @@ func (h *handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = root.Close() }()
+	if streaming {
+		serveWorkspaceVideo(w, r, root, relative, resolved, streaming)
+		return
+	}
 	if r.URL.Path == "/files/save" {
 		workspaceFileWrites.Lock()
 		defer workspaceFileWrites.Unlock()
@@ -164,6 +188,10 @@ func (h *handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.IncludeVideo {
+		if input.StreamVideo && videoType(resolved) != "" {
+			serveWorkspaceVideo(w, r, root, relative, resolved, false)
+			return
+		}
 		video, videoErr := readWorkspaceVideo(root, relative, resolved)
 		if videoErr != nil {
 			writeAPIError(w, 400, videoErr.Error())
@@ -334,6 +362,10 @@ func readWorkspaceText(root *os.Root, relative, resolved string) (*textFileSnaps
 }
 
 func (h *handler) workspaceFileRoots(r *http.Request, sessionID string) ([]string, error) {
+	return h.appendCatalogRoots(r, h.sessionFileRoots(r, sessionID))
+}
+
+func (h *handler) sessionFileRoots(r *http.Request, sessionID string) []string {
 	var roots []string
 	if sessionID != "" {
 		if session, ok := h.registry.Get(sessionID); ok && session.WorkingDirectory != "" {
@@ -344,6 +376,10 @@ func (h *handler) workspaceFileRoots(r *http.Request, sessionID string) ([]strin
 			}
 		}
 	}
+	return roots
+}
+
+func (h *handler) appendCatalogRoots(r *http.Request, roots []string) ([]string, error) {
 	if h.catalog == nil {
 		return roots, nil
 	}
@@ -370,18 +406,76 @@ func (h *handler) workspaceFileRoots(r *http.Request, sessionID string) ([]strin
 	return roots, nil
 }
 
-// Video snapshots are opt-in so existing clients keep their supported result kinds.
-func readWorkspaceVideo(root *os.Root, relative, resolved string) (*imageFileSnapshot, error) {
-	extension := strings.ToLower(filepath.Ext(resolved))
-	mediaType := ""
-	switch extension {
+const maxVideoBytes = 512 << 20
+
+func videoType(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
 	case ".mp4", ".m4v":
-		mediaType = "video/mp4"
+		return "video/mp4"
 	case ".mov":
-		mediaType = "video/quicktime"
+		return "video/quicktime"
 	case ".webm":
-		mediaType = "video/webm"
+		return "video/webm"
 	default:
+		return ""
+	}
+}
+
+func videoHeader(mediaType string, data []byte) bool {
+	if mediaType == "video/webm" {
+		return bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3})
+	}
+	return mediaType != "" && len(data) >= 12 && string(data[4:8]) == "ftyp"
+}
+
+// Open and authorize each seek independently. The player pins the revision
+// from the metadata response with If-Match rather than mixing two files.
+func serveWorkspaceVideo(w http.ResponseWriter, r *http.Request, root *os.Root, relative, resolved string, streaming bool) {
+	mediaType := videoType(resolved)
+	info, err := root.Stat(relative)
+	if mediaType == "" || err != nil || !info.Mode().IsRegular() {
+		writeAPIError(w, 400, "not a video file")
+		return
+	}
+	f, err := root.Open(relative)
+	if err != nil {
+		writeAPIError(w, 400, "video cannot be read")
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		writeAPIError(w, 400, "video is not a regular file")
+		return
+	}
+	if info.Size() > maxVideoBytes {
+		writeAPIError(w, 413, "video exceeds 512 MiB")
+		return
+	}
+	var header [12]byte
+	n, _ := f.ReadAt(header[:], 0)
+	if !videoHeader(mediaType, header[:n]) {
+		writeAPIError(w, 400, "file is not a supported video")
+		return
+	}
+	tag := fmt.Sprintf(`"%x-%x"`, info.ModTime().UnixNano(), info.Size())
+	if !streaming {
+		writeAPIJSON(w, 200, map[string]any{"kind": "videoStream", "file": map[string]any{
+			"path": resolved, "mediaType": mediaType, "sizeBytes": info.Size(), "etag": tag,
+		}})
+		return
+	}
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, filepath.Base(resolved), info.ModTime(), io.NewSectionReader(f, 0, info.Size()))
+}
+
+// Existing clients request an inline snapshot, which must stay bounded.
+func readWorkspaceVideo(root *os.Root, relative, resolved string) (*imageFileSnapshot, error) {
+	mediaType := videoType(resolved)
+	if mediaType == "" {
 		return nil, nil
 	}
 	const limit = 32 * 1024 * 1024
@@ -404,11 +498,7 @@ func readWorkspaceVideo(root *os.Root, relative, resolved string) (*imageFileSna
 	if len(data) > limit {
 		return nil, errors.New("video preview is limited to 32 MB")
 	}
-	valid := len(data) >= 12 && string(data[4:8]) == "ftyp"
-	if extension == ".webm" {
-		valid = bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3})
-	}
-	if !valid {
+	if !videoHeader(mediaType, data) {
 		return nil, errors.New("file is not a supported video")
 	}
 	return &imageFileSnapshot{Path: resolved, Name: filepath.Base(resolved), MediaType: mediaType,
