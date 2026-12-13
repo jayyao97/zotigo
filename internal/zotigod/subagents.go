@@ -424,7 +424,7 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 // Use the existing subagent timeline. The call ID identifies a single round,
 // while subagent_id identifies the retained child across all of its rounds.
 func (h *handler) childDisplay(ctx context.Context, key childOwner, status childStatus, round childRound, dispatch bool, content ...session.DisplayContentPart) error {
-	info := &session.DisplaySubagent{ToolCallID: round.callID, WorkDir: status.WorkDir, Name: status.Name, AgentType: status.Agent, Description: boundedToolText(round.message, 300), Status: status.Status}
+	info := &session.DisplaySubagent{SubagentID: status.ID, Round: status.Round, ToolCallID: round.callID, WorkDir: status.WorkDir, Name: status.Name, AgentType: status.Agent, Description: boundedToolText(round.message, 300), Status: status.Status}
 	if round.usage != (protocol.Usage{}) {
 		info.Usage = &round.usage
 	}

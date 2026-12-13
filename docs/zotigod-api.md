@@ -1461,7 +1461,9 @@ relative to the parent or absolute. Native profile resolution stays anchored
 to the parent. Launch `timeout_ms` applies to each round (1–3600000 ms,
 default 1800000), including approval time. A group expires after one hour. Closing the parent turn, stopping it or disconnecting
 the worker cancels the group. The parent timeline records `subagent` events
-keyed by the tool call ID for each round. Tool calls and results inside
+with a stable `subagent_id`, a one-based `round` and the parent
+`tool_call_id` for that round. Clients group by `subagent_id` and use
+`tool_call_id` for older events without this field. Tool calls and results inside
 these events belong to the child. Their IDs can overlap with parent tool IDs.
 The optional `subagent.usage` is cumulative within one round. The parent
 counts the last reported snapshot per round, including on interruption.

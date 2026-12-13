@@ -139,6 +139,22 @@ func TestManagedChildReviewLoop(t *testing.T) {
 	if err != nil || items[len(items)-1].Subagent.Status != "completed" {
 		t.Fatal("missing timeline result", err)
 	}
+	round := 0
+	for _, item := range items {
+		if item.Subagent == nil {
+			continue
+		}
+		event := publicDisplaySubagent(item.Subagent)
+		if strings.HasPrefix(item.ID, "child_start_") {
+			round++
+		}
+		if event.SubagentID != first.ID || event.Round != round {
+			t.Fatalf("unexpected child identity at round %d: %+v", round, event)
+		}
+	}
+	if round != maxChildRuns {
+		t.Fatal(round)
+	}
 	if closed := f.status("close_subagent", "end", id); closed.Status != "closed" {
 		t.Fatal(closed)
 	}

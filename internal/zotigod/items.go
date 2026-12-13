@@ -85,6 +85,8 @@ type itemSubagentResponse struct {
 }
 
 type itemSubagentEventResponse struct {
+	SubagentID  string          `json:"subagent_id,omitempty"`
+	Round       int             `json:"round,omitempty"`
 	Usage       *protocol.Usage `json:"usage,omitempty"`
 	ToolCallID  string          `json:"tool_call_id"`
 	Name        string          `json:"name,omitempty"`
@@ -265,7 +267,7 @@ func publicDisplaySubagent(subagent *zotigosession.DisplaySubagent) *itemSubagen
 		return nil
 	}
 	return &itemSubagentEventResponse{
-		ToolCallID: subagent.ToolCallID, Name: subagent.Name, AgentType: subagent.AgentType,
+		SubagentID: subagent.SubagentID, Round: subagent.Round, ToolCallID: subagent.ToolCallID, Name: subagent.Name, AgentType: subagent.AgentType,
 		WorkDir: subagent.WorkDir, Description: subagent.Description, Status: subagent.Status, Usage: subagent.Usage,
 	}
 }
