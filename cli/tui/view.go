@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/jayyao97/zotigo/core/protocol"
+	"github.com/jayyao97/zotigo/core/session"
 )
 
 type transcriptMsg string
@@ -125,22 +125,10 @@ func (m *Model) writeApprovalView(sb *strings.Builder) {
 	pending := m.approval.Pending
 	if len(pending) > 1 {
 		current := pending[m.approvalItemChoice]
-		tc := &protocol.ToolCall{ID: current.ToolCallID, Name: current.ToolName, Arguments: current.Arguments}
-		sb.WriteString(warningStyle.Render("⚠ ") + "Execute: " + formatToolCall(tc) + "\n")
-		sb.WriteString(blurredChoice.Render(fmt.Sprintf("  Approval %d/%d", m.approvalItemChoice+1, len(pending))) + "\n")
-		if hint := approvalHintForAction(&current); hint != "" {
-			sb.WriteString(blurredChoice.Render("  " + hint))
-			sb.WriteString("\n")
-		}
-		sb.WriteString("\n")
+		sb.WriteString(warningStyle.Render("⚠ ") + "Execute: " + formatPendingApprovals([]session.DisplayPendingApproval{current}) + "\n")
+		sb.WriteString(blurredChoice.Render(fmt.Sprintf("  Approval %d/%d", m.approvalItemChoice+1, len(pending))) + "\n\n")
 	} else {
 		sb.WriteString(warningStyle.Render("⚠ ") + "Execute: " + m.pendingToolName + "\n")
-		if len(pending) == 1 {
-			if hint := approvalHintForAction(&pending[0]); hint != "" {
-				sb.WriteString(blurredChoice.Render("  " + hint))
-				sb.WriteString("\n")
-			}
-		}
 	}
 	if m.approvalSubmitted {
 		sb.WriteString(blurredChoice.Render("  Submitting decision…"))

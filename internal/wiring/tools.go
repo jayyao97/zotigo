@@ -12,28 +12,27 @@ import (
 )
 
 type ToolSetConfig struct {
-	Config  *config.Config
-	Profile config.ProfileConfig
+	Config *config.Config
 
-	ShellPolicy            *builtin.ShellPolicy
-	LSPManager             *lsp.Manager
-	Spawn                  bool
-	WorkspaceRoot          string
-	SpawnApprovalRequester subagent.SpawnApprovalRequester
+	ShellPolicy *builtin.ShellPolicy
+	LSPManager  *lsp.Manager
+
+	WorkspaceRoot string
+
 	// ACP fs/read_text_file cannot preserve binary image bytes.
 	DisableViewImage bool
 }
 
 func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
-	childTools := []tools.Tool{
+	builtins := []tools.Tool{
 		&builtin.ReadFileTool{},
 		&builtin.WriteFileTool{},
 		&builtin.EditTool{},
 	}
 	if !cfg.DisableViewImage {
-		childTools = append(childTools, &builtin.ViewImageTool{})
+		builtins = append(builtins, &builtin.ViewImageTool{})
 	}
-	for _, tool := range childTools {
+	for _, tool := range builtins {
 		ag.RegisterTool(tool)
 	}
 
@@ -45,73 +44,52 @@ func RegisterDefaultTools(ag *agent.Agent, cfg ToolSetConfig) error {
 	if err != nil {
 		return err
 	}
-	childTools = append(childTools, shellTool)
+
 	ag.RegisterTool(shellTool)
 
-	grepTool := &builtin.GrepTool{}
-	globTool := &builtin.GlobTool{}
-	childTools = append(childTools, grepTool, globTool)
-	ag.RegisterTool(grepTool)
-	ag.RegisterTool(globTool)
-
+	ag.RegisterTool(&builtin.GrepTool{})
+	ag.RegisterTool(&builtin.GlobTool{})
 	if cfg.LSPManager != nil {
-		lspTool := builtin.NewLSPTool(cfg.LSPManager)
-		childTools = append(childTools, lspTool)
-		ag.RegisterTool(lspTool)
+		ag.RegisterTool(builtin.NewLSPTool(cfg.LSPManager))
 	}
 
-	if cfg.Config != nil {
+	web, err := WebTools(cfg.Config)
+	if err != nil {
+		return err
+	}
+	for _, tool := range web {
+		ag.RegisterTool(tool)
+	}
+
+	if cfg.WorkspaceRoot != "" {
+		ag.AddSafeDirs(subagent.ReportDirectory(cfg.WorkspaceRoot))
+	}
+	return nil
+}
+
+// WebTools keeps the native exploration and general-purpose catalogs in sync.
+func WebTools(app *config.Config) ([]tools.Tool, error) {
+	var builtins []tools.Tool
+	if app != nil {
 		webClient := builtin.NewWebClient(builtin.WebConfig{
-			SearchProvider: cfg.Config.Tools.Web.SearchProvider,
-			DeepSeekAPIKey: cfg.Config.Tools.Web.DeepSeekAPIKey,
-			TavilyAPIKey:   cfg.Config.Tools.Web.TavilyAPIKey,
-			UserAgent:      cfg.Config.Tools.Web.UserAgent,
-			Timeout:        time.Duration(cfg.Config.Tools.Web.TimeoutSec) * time.Second,
-			MaxPageSize:    cfg.Config.Tools.Web.MaxPageSize,
+			SearchProvider: app.Tools.Web.SearchProvider,
+			DeepSeekAPIKey: app.Tools.Web.DeepSeekAPIKey,
+			TavilyAPIKey:   app.Tools.Web.TavilyAPIKey,
+			UserAgent:      app.Tools.Web.UserAgent,
+			Timeout:        time.Duration(app.Tools.Web.TimeoutSec) * time.Second,
+			MaxPageSize:    app.Tools.Web.MaxPageSize,
 		})
 		sp, err := builtin.NewSearchProvider(webClient)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if sp != nil {
 			webSearchTool := builtin.NewWebSearchTool(sp)
-			childTools = append(childTools, webSearchTool)
-			ag.RegisterTool(webSearchTool)
+			builtins = append(builtins, webSearchTool)
 		}
 		webFetchTool := builtin.NewWebFetchTool(webClient)
-		childTools = append(childTools, webFetchTool)
-		ag.RegisterTool(webFetchTool)
+		builtins = append(builtins, webFetchTool)
 	}
 
-	if cfg.Spawn {
-		spawnOpts := []subagent.SpawnOption{
-			subagent.WithApprovalPolicySource(func() agent.ApprovalPolicy {
-				return ag.Describe().ApprovalPolicy
-			}),
-		}
-		if cfg.WorkspaceRoot != "" {
-			reportDir := subagent.ReportDirectory(cfg.WorkspaceRoot)
-			ag.AddSafeDirs(reportDir)
-			spawnOpts = append(spawnOpts, subagent.WithReportDirectory(reportDir))
-		}
-		if cfg.SpawnApprovalRequester != nil {
-			spawnOpts = append(spawnOpts, subagent.WithSpawnApprovalRequester(cfg.SpawnApprovalRequester))
-		}
-		if cfg.Config != nil {
-			fallbackCfg := cfg.Config
-			spawnOpts = append(spawnOpts, subagent.WithProfileResolver(func(workDir, name string) (config.ProfileConfig, error) {
-				if workDir != "" {
-					if liveCfg, err := config.NewManager().LoadForDir(workDir); err == nil {
-						_, resolved, resolveErr := liveCfg.ResolveProfile(name)
-						return resolved, resolveErr
-					}
-				}
-				_, resolved, err := fallbackCfg.ResolveProfile(name)
-				return resolved, err
-			}))
-		}
-		ag.RegisterTool(subagent.NewSpawnTool(cfg.Profile, childTools, spawnOpts...))
-	}
-
-	return nil
+	return builtins, nil
 }

@@ -31,12 +31,12 @@ func TestToolProjectionSeparatesReportsFromLogs(t *testing.T) {
 	// in-memory values of its own, so it can overlap with other tests.
 	t.Parallel()
 	compressor := NewCompressor(DefaultCompressorConfig())
-	for _, name := range []string{"spawn", "shell"} {
+	for _, name := range []string{"spawn", "zotigo_wait_subagent", "shell"} {
 		text := cjkText(4200) + "\nFINAL FINDINGS AND TEST RESULTS"
 		history := []protocol.Message{{Role: protocol.RoleTool, Content: []protocol.ContentPart{{Type: protocol.ContentTypeToolResult, ToolResult: &protocol.ToolResult{ToolName: name, Type: protocol.ToolResultTypeText, Text: text}}}}}
 		before, _ := json.Marshal(history)
 		got := compressor.ProjectPrompt(history, 2000)[0].Content[0].ToolResult.Text
-		if (name == "spawn") != (got == text) {
+		if (name != "shell") != (got == text) {
 			t.Fatalf("unexpected projection for %s", name)
 		}
 		if !utf8.ValidString(got) {

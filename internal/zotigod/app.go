@@ -34,6 +34,7 @@ const defaultWorkerConnectTimeout = 3 * time.Second
 const apiProtocolVersion = "1"
 
 type handler struct {
+	subagents            childManager
 	callbackBaseURL      string
 	updater              *update.Manager
 	updateMu             sync.RWMutex
@@ -227,6 +228,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		items = eventingItems
 	}
 	handler := &handler{
+		subagents:            childManager{service: options.serviceContext, codex: options.codexHost},
 		updater:              options.updater,
 		registry:             registry,
 		items:                items,
@@ -273,6 +275,9 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 			}
 		case wire.MessageDisplayWake:
 			if msg.PreviewRetirement != nil {
+				if msg.PreviewRetirement.Terminal {
+					handler.subagents.stop(sessionID, generation, "")
+				}
 				handler.events.Retire(sessionID, *msg.PreviewRetirement)
 				handler.registry.FinishTools(sessionID, msg.PreviewRetirement.ToolCallIDs)
 			}
@@ -339,6 +344,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 				// Keep Working state changes in worker event order, even while
 				// queue preparation runs asynchronously.
 				handler.events.Retire(sessionID, wire.PreviewRetirement{Terminal: true})
+				handler.subagents.stop(sessionID, generation, "")
 				handler.registry.MarkIdle(sessionID)
 				if handler.catalog != nil {
 					go handler.reconcileSessionWatches(context.Background(), sessionID)

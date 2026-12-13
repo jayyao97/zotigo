@@ -465,7 +465,9 @@ func (h *handler) channelTaskResult(ctx context.Context, sessionID string, after
 	var held []channels.PublicExecutionEvent
 	var holding bool
 	for _, item := range items {
-		if item.Sequence <= after {
+		// Only the parent speaks to the Channel. Internal child messages
+		// can arrive after the parent's answer and have no turn marker.
+		if item.Subagent != nil || item.Sequence <= after {
 			continue
 		}
 		if *turnID == "" && item.Type == zotigosession.DisplayItemTurnStarted && item.Turn != nil {
@@ -634,6 +636,9 @@ func projectChannelItem(item zotigosession.DisplayItem, turnID string, view chan
 }
 
 func publicToolName(name string) string {
+	if workerbase.IsSubagentTool(strings.TrimPrefix(name, "zotigo_")) {
+		return "Delegate task"
+	}
 	switch name {
 	case "shell", "exec_command":
 		return "Run command"
@@ -655,6 +660,9 @@ func publicToolName(name string) string {
 }
 
 func publicToolKind(name string) string {
+	if tool := strings.TrimPrefix(name, "zotigo_"); workerbase.IsSubagentTool(tool) {
+		return tool
+	}
 	switch name {
 	case "shell", "exec_command", "read_file", "write_file", "edit", "grep", "glob", "web_search", "web_fetch", "spawn_agent", "send_message", "wait_agent", "read_messages", "channel_read_messages":
 		return name

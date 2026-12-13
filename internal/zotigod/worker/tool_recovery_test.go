@@ -418,3 +418,18 @@ func containsAll(text string, values ...string) bool {
 	}
 	return true
 }
+
+func TestChildResultCannotCompleteParentExecution(t *testing.T) {
+	items := []zotigosession.DisplayItem{
+		{Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "turn"}},
+		{Type: zotigosession.DisplayItemToolExecutionStarted, ToolExecution: &zotigosession.DisplayToolExecution{TurnID: "turn", ToolCallID: "call_0", ToolName: "write_file"}},
+		{Type: zotigosession.DisplayItemAssistantMessage, Subagent: &zotigosession.DisplaySubagent{ToolCallID: "review"}, Content: []zotigosession.DisplayContentPart{
+			{ToolCall: &zotigosession.DisplayToolCall{ID: "call_0", Name: "read_file"}},
+			{ToolResult: &zotigosession.DisplayToolResult{ToolCallID: "call_0", ToolName: "read_file"}},
+		}},
+	}
+	got := latestUnknownToolExecutions(items)
+	if len(got.results) != 0 || len(got.unknown) != 1 || got.unknown[0].call.Name != "write_file" {
+		t.Fatalf("child activity changed recovery: %+v", got)
+	}
+}

@@ -129,6 +129,7 @@ type Model struct {
 	approvalChoice     int
 	approvalItemChoice int
 	approval           *session.DisplayApproval
+	approvalQueue      []session.DisplayApproval
 	approvalDecisions  map[string]bool
 	approvalSubmitted  bool
 	pendingToolName    string
@@ -238,8 +239,10 @@ func (m *Model) restoreFromHistory() {
 	}
 	// A pending approval is only actionable while a live worker holds it.
 	// An offline session's replacement worker denies it on restart.
-	if pending := pendingApproval(m.history, m.openTurnID); pending != nil && m.session.Live {
-		m.showApproval(pending)
+	if m.session.Live {
+		for _, approval := range zotigodclient.PendingApprovals(m.history, m.openTurnID) {
+			m.showApproval(&approval)
+		}
 	}
 }
 
@@ -314,8 +317,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.commitLine(string(msg))
 
 	case approvalFailedMsg:
-		m.approvalSubmitted = false
-		return m, m.commitLine(string(msg))
+		if m.approval != nil && m.approval.ID == msg.id {
+			m.approvalSubmitted = false
+		}
+		return m, m.commitLine(msg.text)
 
 	case exitStoppedMsg:
 		log.Printf("cli_stop_exit session=%s result=%d err=%v", m.session.ID, msg.result, msg.err)

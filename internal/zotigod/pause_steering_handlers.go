@@ -76,6 +76,10 @@ var errPauseInputStopTimeout = errors.New("timed out waiting for in-flight input
 // channel controls. Callers must resolve the live session first so the same
 // agent kind and turn are fenced throughout command creation.
 func (h *handler) pauseActiveSession(ctx context.Context, id string, session Session, requestedTurnID string) (wire.Command, error) {
+	return h.pauseExceptApproval(ctx, id, session, requestedTurnID, "")
+}
+
+func (h *handler) pauseExceptApproval(ctx context.Context, id string, session Session, requestedTurnID, except string) (wire.Command, error) {
 	items, _, err := h.items.LoadItems(ctx, id)
 	if err != nil {
 		return wire.Command{}, fmt.Errorf("load display items: %w", err)
@@ -87,7 +91,7 @@ func (h *handler) pauseActiveSession(ctx context.Context, id string, session Ses
 	if requestedTurnID != "" && requestedTurnID != turnID {
 		return wire.Command{}, sessionlog.ErrTurnMismatch
 	}
-	if sessionlog.HasPendingApprovalForTurn(items, turnID) {
+	if sessionlog.HasPendingApprovalExcept(items, turnID, except) {
 		return wire.Command{}, errApprovalPending
 	}
 	if !h.ensureWorkerOnline(ctx, id) {
@@ -100,7 +104,7 @@ func (h *handler) pauseActiveSession(ctx context.Context, id string, session Ses
 	if sessionlog.LastOpenTurnID(items) != turnID {
 		return wire.Command{}, sessionlog.ErrNoActiveTurn
 	}
-	if sessionlog.HasPendingApprovalForTurn(items, turnID) {
+	if sessionlog.HasPendingApprovalExcept(items, turnID, except) {
 		return wire.Command{}, errApprovalPending
 	}
 	var interrupt *wire.InterruptTurn
@@ -131,7 +135,7 @@ func (h *handler) pauseActiveSession(ctx context.Context, id string, session Ses
 		if !ok {
 			return zotigosession.DisplayItem{}, workerbase.ErrSessionNotFound
 		}
-		if current.State != SessionStateRunning {
+		if current.State != SessionStateRunning && (except == "" || current.State != SessionStatePaused) {
 			return zotigosession.DisplayItem{}, errSessionBusy
 		}
 		if h.catalog != nil {
@@ -139,11 +143,11 @@ func (h *handler) pauseActiveSession(ctx context.Context, id string, session Ses
 				return zotigosession.DisplayItem{}, fmt.Errorf("pause input queue: %w", err)
 			}
 		}
-		item, appendErr := h.appendPauseCommand(ctx, id, turnID)
+		item, appendErr := h.appendPauseCommand(ctx, id, turnID, except)
 		if appendErr != nil {
 			return zotigosession.DisplayItem{}, appendErr
 		}
-		if _, transitionErr := h.registry.BeginStopping(id); transitionErr != nil {
+		if _, transitionErr := h.registry.BeginStopping(id, except != ""); transitionErr != nil {
 			return zotigosession.DisplayItem{}, transitionErr
 		}
 		return item, nil
@@ -153,10 +157,16 @@ func (h *handler) pauseActiveSession(ctx context.Context, id string, session Ses
 	}
 	command := sessionlog.PauseCommandFromItem(item)
 	h.sendCommand(ctx, id, command)
+	// Codex handles dynamic tools synchronously. Wake its wait after queuing
+	// the pause. Native workers cancel the tool context themselves and release
+	// children at turn retirement, avoiding a new model request during pause.
+	if interrupt != nil {
+		h.subagents.stop(id, "", turnID)
+	}
 	return command, nil
 }
 
-func (h *handler) appendPauseCommand(ctx context.Context, id string, turnID string) (zotigosession.DisplayItem, error) {
+func (h *handler) appendPauseCommand(ctx context.Context, id string, turnID, except string) (zotigosession.DisplayItem, error) {
 	return h.items.AppendItemIf(ctx, id, zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemSessionCommand,
 		Command: &zotigosession.DisplayCommand{
@@ -164,7 +174,7 @@ func (h *handler) appendPauseCommand(ctx context.Context, id string, turnID stri
 			TurnID: turnID,
 			Reason: wire.UserPauseReason,
 		},
-	}, requireOpenTurnWithoutPendingApproval(turnID))
+	}, requireOpenTurnWithoutPendingApproval(turnID, except))
 }
 
 func (h *handler) handleSessionSteering(w http.ResponseWriter, r *http.Request, id string) {
@@ -267,13 +277,13 @@ func (h *handler) writeSessionNotLiveOrMissing(w http.ResponseWriter, ctx contex
 	writeAPIError(w, http.StatusNotFound, "session not found")
 }
 
-func requireOpenTurnWithoutPendingApproval(turnID string) func([]zotigosession.DisplayItem) error {
+func requireOpenTurnWithoutPendingApproval(turnID, except string) func([]zotigosession.DisplayItem) error {
 	return func(items []zotigosession.DisplayItem) error {
 		openTurnID := sessionlog.LastOpenTurnID(items)
 		if openTurnID != turnID && (openTurnID != "" || !hasTerminalTurn(items, turnID)) {
 			return errSessionBusy
 		}
-		if sessionlog.HasPendingApprovalForTurn(items, turnID) {
+		if sessionlog.HasPendingApprovalExcept(items, turnID, except) {
 			return errApprovalPending
 		}
 		return nil

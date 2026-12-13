@@ -85,12 +85,15 @@ type itemSubagentResponse struct {
 }
 
 type itemSubagentEventResponse struct {
-	ToolCallID  string `json:"tool_call_id"`
-	Name        string `json:"name,omitempty"`
-	AgentType   string `json:"agent_type,omitempty"`
-	WorkDir     string `json:"workdir,omitempty"`
-	Description string `json:"description,omitempty"`
-	Status      string `json:"status,omitempty"`
+	SubagentID  string          `json:"subagent_id,omitempty"`
+	Round       int             `json:"round,omitempty"`
+	Usage       *protocol.Usage `json:"usage,omitempty"`
+	ToolCallID  string          `json:"tool_call_id"`
+	Name        string          `json:"name,omitempty"`
+	AgentType   string          `json:"agent_type,omitempty"`
+	WorkDir     string          `json:"workdir,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Status      string          `json:"status,omitempty"`
 }
 
 type itemSubagentMessageResponse struct {
@@ -264,8 +267,8 @@ func publicDisplaySubagent(subagent *zotigosession.DisplaySubagent) *itemSubagen
 		return nil
 	}
 	return &itemSubagentEventResponse{
-		ToolCallID: subagent.ToolCallID, Name: subagent.Name, AgentType: subagent.AgentType,
-		WorkDir: subagent.WorkDir, Description: subagent.Description, Status: subagent.Status,
+		SubagentID: subagent.SubagentID, Round: subagent.Round, ToolCallID: subagent.ToolCallID, Name: subagent.Name, AgentType: subagent.AgentType,
+		WorkDir: subagent.WorkDir, Description: subagent.Description, Status: subagent.Status, Usage: subagent.Usage,
 	}
 }
 

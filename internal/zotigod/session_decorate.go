@@ -146,6 +146,10 @@ func activeToolName(items []zotigosession.DisplayItem) string {
 			active[id] = item.ToolExecution.ToolName
 			order = append(order, id)
 		}
+		// Child runtimes can issue the same tool call IDs as the parent.
+		if item.Subagent != nil {
+			continue
+		}
 		for _, part := range item.Content {
 			if part.ToolResult != nil {
 				delete(active, part.ToolResult.ToolCallID)

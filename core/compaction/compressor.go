@@ -448,7 +448,7 @@ func (c *Compressor) truncateToolResults(messages []protocol.Message, maxResultT
 					// Delegated findings are the answer to a task, not disposable
 					// command logs. Keep a larger bounded report in the prompt.
 					resultTokens := maxResultTokens
-					if toolResult.ToolName == "spawn" {
+					if toolResult.ToolName == "spawn" || toolResult.ToolName == "zotigo_wait_subagent" {
 						resultTokens = max(resultTokens, 16000)
 					}
 					changed := false

@@ -200,6 +200,11 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	}
 
 	stepStarted = time.Now()
+	workspaceTools := sess.Capabilities.SessionToolsVersion >= 1 && cfg.WorkspaceID != ""
+	instructions := sess.PromptConfig.AgentInstructions
+	if cfg.RuntimeTools != nil {
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
+	}
 	ag, err := wiring.NewAgent(wiring.AgentConfig{
 		Config:      appConfig,
 		ProfileName: profileName,
@@ -210,7 +215,7 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 			WorkspaceID:       cfg.WorkspaceID,
 			WorkDir:           cwd,
 			SkillManager:      skills,
-			AgentInstructions: sess.PromptConfig.AgentInstructions,
+			AgentInstructions: instructions,
 		}),
 		UserContextBuilder: wiring.NewUserContextBuilder(wiring.PromptConfig{
 			WorkDir:                    cwd,
@@ -254,13 +259,10 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	stepStarted = time.Now()
 	lspManager := lsp.NewManager(cwd)
 	if err := wiring.RegisterDefaultTools(ag, wiring.ToolSetConfig{
-		Config:                 appConfig,
-		Profile:                profile,
-		ShellPolicy:            builtin.DefaultShellPolicy(),
-		LSPManager:             lspManager,
-		Spawn:                  true,
-		WorkspaceRoot:          cfg.WorkspaceRoot,
-		SpawnApprovalRequester: transport,
+		Config:        appConfig,
+		ShellPolicy:   builtin.DefaultShellPolicy(),
+		LSPManager:    lspManager,
+		WorkspaceRoot: cfg.WorkspaceRoot,
 	}); err != nil {
 		if ownsHookDispatcher {
 			workerbase.CloseHookDispatcher(hookDispatcher)
@@ -271,8 +273,8 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
 	var channelTools *workerbase.ChannelRuntimeToolState
-	if sess.Capabilities.SessionToolsVersion >= 1 && cfg.RuntimeTools != nil {
-		for _, spec := range workerbase.SessionToolSpecs() {
+	if cfg.RuntimeTools != nil {
+		for _, spec := range workerbase.VisibleSessionTools(workspaceTools) {
 			ag.RegisterTool(&workerbase.SessionRuntimeTool{Spec: spec, Client: cfg.RuntimeTools, TurnID: display.CurrentTurnID})
 		}
 	}

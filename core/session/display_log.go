@@ -43,12 +43,15 @@ type DisplayContentPart struct {
 }
 
 type DisplaySubagent struct {
-	ToolCallID  string `json:"tool_call_id"`
-	Name        string `json:"name,omitempty"`
-	AgentType   string `json:"agent_type,omitempty"`
-	WorkDir     string `json:"workdir,omitempty"`
-	Description string `json:"description,omitempty"`
-	Status      string `json:"status,omitempty"`
+	SubagentID  string          `json:"subagent_id,omitempty"`
+	Round       int             `json:"round,omitempty"`
+	Usage       *protocol.Usage `json:"usage,omitempty"`
+	ToolCallID  string          `json:"tool_call_id"`
+	Name        string          `json:"name,omitempty"`
+	AgentType   string          `json:"agent_type,omitempty"`
+	WorkDir     string          `json:"workdir,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Status      string          `json:"status,omitempty"`
 }
 
 type DisplayToolCall struct {

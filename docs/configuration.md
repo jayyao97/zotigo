@@ -226,23 +226,48 @@ only before any response has been delivered. If the current input still does not
 fit, the request fails with a message asking you to reduce it; history is not
 erased. Remote image URLs and file IDs stay as references and are not downloaded.
 
+## Multi-round subagents
+
+Try “Use a Zotigo subagent
+with my `review` profile to review the diff. Fix the findings, then ask the
+same reviewer to check again.” Use a profile available to the parent session.
+For Codex, start a new session after upgrading so the thread receives the tools.
+
+The reviewer starts with the task description and defaults to the parent’s
+working directory. It keeps its own history between reviews within the current parent
+turn. Each round appears in the parent's timeline. Stopping or finishing the
+parent turn releases its reviewers. Child conversations cannot resume after a
+daemon restart. To request a re-review, the parent uses `send_subagent_message`
+with the original `subagent_id`. In a workspace, for work that needs an independent entry
+in the session list, use `create_session` and follow up with
+`send_session_message` using the persistent `session_id`.
+
+Zotigo uses `spawn_subagent` in workspaces, standalone sessions (including
+the terminal and ACP clients), and authorized Channel conversations. Channel
+children inherit the sender identity and approval constraints. Choose a
+working directory inside the bound workspace. Scheduled runs and trigger
+callbacks cannot start children. Codex also has its own native agents.
+
+- The default runtime matches the parent. Use `workdir` for an existing
+  directory, absolute or relative to the parent. The profile still comes
+  from the parent's configuration.
+- The default mode is `read_only`. Choose `workspace_write` to allow edits.
+  Requests for a wider working directory or actions requiring approval appear
+  in the parent session with the child's name, subject to the parent's
+  approval policy. A read-only Codex child cannot escalate its sandbox.
+- On launch, `timeout_ms` sets the limit per round, including approval time.
+  The default is 30 minutes and the maximum is 60 minutes. The whole group
+  expires one hour after creation. The separate timeout on `wait_subagent`
+  controls polling and leaves the child running.
+
 ## Subagent reports
 
-`spawn` runs a child agent (30 minutes by default, up to 60). Its final report
-has its own budget of about 16,000 tokens (64,000 bytes) instead of the normal
-2,000-token tool-output budget, and appears before the execution trace. The full
-report is also saved to `artifacts/subagent-reports/<content-hash>.md` in the
-owning Workspace, or in the parent's working directory for sessions outside a
-Workspace. The result includes the path, so a truncated report can be read with
-`read_file` using `byte_offset` (4 KiB per read). These files are kept until you
-delete them. If saving fails, the result says so and still returns the report.
-
-`spawn` accepts an optional `profile` to run that one child with another
-profile configured for the parent's project or workspace, for example a cheaper
-model for a review. Without it the child uses the parent's current profile. An
-unknown name fails the call instead of falling back. The override applies only
-to that call; approvals, working directory and tool scope are unchanged, and a
-child still cannot spawn its own subagents.
+Each successful round saves its full report under
+`artifacts/subagent-reports/<content-hash>.md` in the parent workspace.
+Standalone sessions use the parent's working directory as the root. The
+child's working directory has no effect on this location. `wait_subagent` returns
+`report_path`. If saving fails, it returns `report_error` and the report
+remains available for paging until another round starts or the child closes.
 
 ## Observability
 

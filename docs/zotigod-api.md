@@ -776,9 +776,10 @@ Message content parts are zotigod display DTOs, not runtime protocol structs. Cu
 
 Completed Codex `imageGeneration` items and image-bearing dynamic/MCP tool results are copied into the session image store. Their display items contain a stable session image URL plus `media_type`, dimensions, and byte size; inline Base64/data URLs are not retained in the display WAL. The same media reference is returned by live events and `/sessions/{id}/items`, including after a daemon restart or Codex history synchronization.
 
-Completed `spawn` results may include `tool_result.metadata.subagent` with the child name, type, workdir, description, status, usage, and public message history. The public projection preserves renderable text, reasoning, tool calls, tool results, and media references, but omits provider continuation state, signatures, encrypted reasoning, inline media bytes, and nested internal metadata.
-
-While a spawned child is running, its completed content blocks and tool events are persisted as `assistant_message` items carrying `subagent` metadata. Their `subagent.tool_call_id` points to the parent `spawn` call; the remaining metadata identifies the child and its current `running`, `waiting_approval`, `completed`, or `failed` status. Clients should render these items in the matching subagent transcript rather than the parent conversation timeline. The final `spawn` result remains the authoritative complete child history.
+Historical `spawn` results may contain `tool_result.metadata.subagent` with
+the complete public child history. Older `assistant_message` items reference
+that call through `subagent.tool_call_id`. Render them in the child transcript.
+For new turns, see [multi-round subagents](#multi-round-subagents).
 
 Immediately before invoking a registered tool, the worker appends an internal `tool_execution_started` journal item containing `turn_id`, `tool_call_id`, and `tool_name`. The worker waits until the corresponding complete `tool_call` is durable, then persists this marker, and only then invokes the tool. A durable `tool_result` completes that execution for recovery purposes. Internal journal items are intentionally filtered before `/items` pagination and are not sent as public SSE `item` events, so existing Desktop item parsers remain compatible. Once a new worker has written this journal type, downgrading that session to an older zotigod is not supported: an older daemon may expose the unknown item to clients. Display-log format upgrades are forward-only unless a release states otherwise.
 
@@ -816,7 +817,7 @@ data: {"item_id":"item_550e8400-e29b-41d4-a716-446655440000","role":"assistant",
 
 ```
 
-Subagent deltas additionally carry a `subagent` object whose `tool_call_id` matches the parent `spawn` call. Their durable replacement is a `assistant_message` with `subagent` metadata and the same `item_id`.
+Historical subagent deltas reference the original `spawn` tool call through `subagent.tool_call_id`.
 
 All deltas for one block use the same worker-generated UUID. When the block finishes, its complete durable `assistant_message` uses that UUID as its item ID and receives the next durable sequence. Desktop should append deltas to a temporary block keyed by `item_id`, then replace that block with the durable `item` event carrying the same ID.
 
@@ -1345,7 +1346,7 @@ The case-sensitive prefixes `trigger:` and `session_tool:` are reserved for
 trigger notifications and delegated messages respectively. Public queue submissions using
 either prefix return 400.
 
-The cross-session tool `zotigo.send_message` returns `accepted` on immediate
+The cross-session tool `zotigo.send_session_message` returns `accepted` on immediate
 admission. If the worker rejects admission because a turn is active, the tool
 persists the message and returns `queued` with its command ID. At dispatch the
 daemon rechecks delegation authority and submits the original message as a
@@ -1425,6 +1426,96 @@ release metadata, compatibility, host ownership and recovery details.
 
 `POST /sessions/{id}/interactions/{interaction_id}` accepts `{"answers":{"q1":["option label"]}}`. For Codex async questions the daemon emits a non-blocking `interaction_request` with `kind: "user_input"` and `reply_as_message: true`. Its assistant text is indexed for history and search and carries the card's `followup_question_id` so clients can suppress duplicate prose. A live worker accepts answers only while the originating turn is active. Submitting steers that turn with the selected answers or free text, then emits an `interaction_response`. Repeating the same submission is idempotent.
 
+## Multi-round subagents
+
+The daemon exposes these tools through the authenticated worker connection.
+Codex receives the `zotigo` namespace at thread creation. Native workers use
+the `zotigo_` prefix. There is no public child-session endpoint.
+
+Use `send_subagent_message` with a `subagent_id` and `message` for another
+round. Use `send_session_message` with a `session_id` and `text` for a
+persistent conversation. The daemon rejects mixed IDs. Version 1 Codex threads
+retain their original tools on resume. The daemon still accepts their
+`send_message` calls and uses the original journal key for idempotent retries.
+New threads advertise only `send_session_message` for session messaging.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `spawn_subagent` | `{"name":"reviewer","profile":"review","message":"Check this diff"}` | Returns immediately with a `subagent_id` and round 1. |
+| `wait_subagent` | `{"subagent_id":"subagent_…","timeout_ms":10000}` | Returns the status, round and latest report or error. |
+| `send_subagent_message` | `{"subagent_id":"subagent_…","message":"Check the fix"}` | Starts another round on a completed child, keeping its history. |
+| `list_subagents` | `{}` | Lists this turn's children and their states without reports. |
+| `close_subagent` | `{"subagent_id":"subagent_…"}` | Cancels outstanding work and releases the child runtime. |
+
+Omit runtime options to inherit the parent selection. A `profile` selects
+Zotigo. For Codex pass `agent: "codex"` with optional `model` and
+`reasoning_effort`. The default mode is `read_only`. The optional
+`workspace_write` mode retains the parent approval policy. Children receive no
+daemon session tools. Workspace and standalone turns support children.
+Channel callers must retain access to the bound conversation and workspace.
+Children inherit the sender identity and approval constraints, and their
+working directories must stay within that workspace. Scheduled and trigger
+turns cannot use these tools. A locally delegated task can run children while its cross-session
+delegation restrictions stay in force.
+
+Each authenticated parent session, worker generation and turn owns a group.
+The daemon allows six live children and 64 total rounds per parent turn,
+independent of cross-session write quotas. Launch accepts an existing `workdir`
+relative to the parent or absolute. Native profile resolution stays anchored
+to the parent. Launch `timeout_ms` applies to each round (1–3600000 ms,
+default 1800000), including approval time. A group expires after one hour. Closing the parent turn, stopping it or disconnecting
+the worker cancels the group. The parent timeline records `subagent` events
+with a stable `subagent_id`, a one-based `round` and the parent
+`tool_call_id` for that round. Clients group by `subagent_id` and use
+`tool_call_id` for older events without this field. Tool calls and results inside
+these events belong to the child. Their IDs can overlap with parent tool IDs.
+The optional `subagent.usage` is cumulative within one round. The parent
+counts the last reported snapshot per round, including on interruption.
+Replaying a start or follow-up with
+the same call ID and arguments returns its original receipt while the group
+exists. A recorded call cannot restart a lost child.
+
+Use `subagent_ids` to wait for up to six children together. The timeout defaults
+to 10 seconds and accepts 0–20000 ms. A timeout returns current states and
+leaves the children running. The result shares a 16 KiB report budget across
+the IDs. To continue a report, use one `subagent_id` with its `next_offset` as
+the byte `offset` before starting the next round.
+
+Each successful round writes the full report to the parent workspace's
+`artifacts/subagent-reports` directory. Standalone sessions use the same
+relative path under the parent working directory. Look for `report_path` or
+`report_error` in the status. Saving errors leave report paging available.
+
+While a child is `waiting_approval`, the parent's normal approval endpoint
+accepts the decision. The pending tools identify their source as
+`subagent:<name>`. Decisions apply to the original arguments only. The daemon
+serializes sibling requests, retires outstanding requests on cancellation
+or timeout, and rejects stale decisions. A read-only Codex child cannot
+request a sandbox escalation.
+
+On Linux with Codex and bubblewrap on PATH, run the integration test in
+disposable homes with a local scripted model endpoint. The test runs a real
+daemon and both workers, verifies a file edit and re-review in all four
+runtime combinations, then exercises pause, approval and denial with
+`stop_turn` in both cross-runtime directions.
+
+```sh
+go build -o ./build/zotigod ./cmd/zotigod
+python3 scripts/subagent_e2e.py ./build/zotigod
+```
+
+To test model choice separately, opt in to billable requests using the Codex
+login and default Zotigo profile in a specified home. Set `ZOTIGO_EVAL_PROFILE`
+to select a different native profile. The test uses synthetic tasks, captures
+the first delegation choice and never dispatches a Zotigo tool. The separate
+`TestLiveAutomationChoice` checks schedule and trigger selection, supplying
+a simulated list when the model checks a target before changing it. Codex can
+inspect a temporary repository before selecting a reviewer.
+
+```sh
+ZOTIGO_LIVE_DELEGATION_HOME="$HOME" go test -tags=e2e ./internal/zotigod/codexworker -run TestLiveDelegationChoice -count=1 -v
+```
+
 ## Session discovery and delegated creation
 
 A trusted local user turn can read retained archived sessions after their
@@ -1442,7 +1533,7 @@ profiles and Codex models and reasoning efforts. For a native session pass
 `agent: "zotigo"` and a profile name. For Codex pass `agent: "codex"`, a
 model ID and optionally a supported reasoning effort. The destination uses its
 own working directory and inherits the caller's approval and prompt settings.
-Forks keep their existing workspace/runtime requirements. Use `send_message`
+Forks keep their existing workspace/runtime requirements. Use `send_session_message`
 to continue an existing session in the caller's workspace.
 
 ## Triggers: callbacks and session watches
@@ -1475,7 +1566,7 @@ session/workspace from the active host turn. `create_callback` returns
 16 unexpired pending triggers per session.
 
 `watch_session` additionally requires the watched `session_id` and accepts the
-`command_id` returned by `send_message` or `create_session`. A queued message
+`command_id` returned by `send_session_message` or `create_session`. A queued message
 fires after its own root turn ends. The daemon also checks already completed,
 failed and interrupted turns on registration and reconciles pending watches
 after restart. A watch without `command_id` binds the latest submitted input,

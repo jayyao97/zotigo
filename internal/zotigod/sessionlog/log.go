@@ -3,6 +3,7 @@ package sessionlog
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -25,11 +26,12 @@ type Log struct {
 	turnID        string
 	turnStarted   time.Time
 	turnUsage     protocol.Usage
+	hasChildren   bool
+	childUsage    protocol.Usage
 	runUsage      protocol.Usage
 	terminalID    string
 	terminal      string
 	block         *displayBlock
-	subagents     map[string]*subagentBlock
 	toolCalls     map[string]chan struct{}
 	toolCallErr   map[string]error
 	steering      map[string]wire.Command
@@ -42,11 +44,6 @@ type displayBlock struct {
 	index    int
 	partType string
 	text     string
-}
-
-type subagentBlock struct {
-	block displayBlock
-	info  zotigosession.DisplaySubagent
 }
 
 func NewLog(sessionID string, items ItemSource) *Log {
@@ -66,12 +63,13 @@ func (l *Log) startTurn(ctx context.Context, runtime *zotigosession.DisplayRunti
 	defer l.mu.Unlock()
 	l.turnStarted = time.Now()
 	l.turnUsage = protocol.Usage{}
+	l.hasChildren = false
+	l.childUsage = protocol.Usage{}
 	l.runUsage = protocol.Usage{}
 	l.turnID = fmt.Sprintf("turn_%d", l.turnStarted.UnixNano())
 	l.terminalID = ""
 	l.terminal = ""
 	l.block = nil
-	l.subagents = make(map[string]*subagentBlock)
 	l.toolCalls = make(map[string]chan struct{})
 	l.toolCallErr = make(map[string]error)
 	l.steering = make(map[string]wire.Command)
@@ -319,7 +317,7 @@ func (l *Log) Interrupt(ctx context.Context, reason string) error {
 		reason = wire.UserPauseReason
 	}
 	turnID := l.turnID
-	usage := l.turnUsage.Add(l.runUsage).Normalized()
+	usage := l.finalUsageLocked()
 	_, err := l.AppendItem(ctx, zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted,
 		Turn: &zotigosession.DisplayTurn{
@@ -396,6 +394,9 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 		return l.flushBlockLocked(ctx)
 	case protocol.EventTypeToolCallEnd:
 		if event.ToolCall != nil {
+			if event.ToolCall.Name == "zotigo_spawn_subagent" {
+				l.hasChildren = true
+			}
 			if err := l.flushBlockLocked(ctx); err != nil {
 				return err
 			}
@@ -424,7 +425,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 				Role: string(protocol.RoleAssistant),
 				Content: []zotigosession.DisplayContentPart{{
 					Type:       string(protocol.ContentTypeToolResult),
-					ToolResult: displayToolResultFromProtocol(event.ToolResult),
+					ToolResult: DisplayToolResultFromProtocol(event.ToolResult),
 				}},
 			})
 			return err
@@ -441,8 +442,6 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 				ToolName:      event.ToolResult.ToolName,
 			})
 		}
-	case protocol.EventTypeSubagent:
-		return l.handleSubagentEventLocked(ctx, event.Subagent)
 	case protocol.EventTypeContextCompacted:
 		if event.ContextCompaction == nil {
 			return nil
@@ -542,7 +541,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 			return err
 		}
 		turnID := l.turnID
-		usage := l.turnUsage
+		usage := l.finalUsageLocked()
 		var usagePointer *protocol.Usage
 		if usage != (protocol.Usage{}) {
 			usagePointer = &usage
@@ -592,144 +591,9 @@ func (l *Log) flushBlockLocked(ctx context.Context) error {
 	return nil
 }
 
-func (l *Log) handleSubagentEventLocked(ctx context.Context, subagent *protocol.SubagentEvent) error {
-	if subagent == nil || subagent.ToolCallID == "" {
-		return nil
-	}
-	info := zotigosession.DisplaySubagent{
-		ToolCallID: subagent.ToolCallID, Name: subagent.Name, AgentType: subagent.AgentType,
-		WorkDir: subagent.WorkDir, Description: subagent.Description, Status: "running",
-	}
-	if subagent.Status != "" {
-		info.Status = subagent.Status
-		return l.appendSubagentItemLocked(ctx, "", info, nil, "")
-	}
-	if subagent.Event == nil {
-		return nil
-	}
-	child := subagent.Event
-	switch child.Type {
-	case protocol.EventTypeContentDelta:
-		if child.ContentPartDelta == nil || child.ContentPartDelta.Text == "" {
-			return nil
-		}
-		partType := string(child.ContentPartDelta.Type)
-		if partType == "" {
-			partType = string(protocol.ContentTypeText)
-		}
-		current := l.subagents[subagent.ToolCallID]
-		if current != nil && (current.block.index != child.Index || current.block.partType != partType) {
-			if err := l.flushSubagentBlockLocked(ctx, subagent.ToolCallID); err != nil {
-				return err
-			}
-			current = nil
-		}
-		if current == nil {
-			current = &subagentBlock{
-				block: displayBlock{id: "item_" + uuid.NewString(), index: child.Index, partType: partType},
-				info:  info,
-			}
-			l.subagents[subagent.ToolCallID] = current
-		}
-		current.block.text += child.ContentPartDelta.Text
-		if l.Delta != nil && !l.deltaMuted {
-			l.Delta(wire.DisplayDelta{
-				ItemID: current.block.id, Role: string(protocol.RoleAssistant), PartType: partType,
-				Delta: child.ContentPartDelta.Text, Subagent: &current.info,
-			})
-		}
-		return nil
-	case protocol.EventTypeContentEnd:
-		current := l.subagents[subagent.ToolCallID]
-		if current == nil && child.ContentPart != nil && child.ContentPart.Text != "" {
-			partType := string(child.ContentPart.Type)
-			if partType == "" {
-				partType = string(protocol.ContentTypeText)
-			}
-			l.subagents[subagent.ToolCallID] = &subagentBlock{
-				block: displayBlock{id: "item_" + uuid.NewString(), index: child.Index, partType: partType, text: child.ContentPart.Text},
-				info:  info,
-			}
-		} else if current != nil && child.ContentPart != nil && child.ContentPart.Text != "" {
-			current.block.text = child.ContentPart.Text
-		}
-		return l.flushSubagentBlockLocked(ctx, subagent.ToolCallID)
-	case protocol.EventTypeToolCallEnd:
-		if err := l.flushSubagentBlockLocked(ctx, subagent.ToolCallID); err != nil {
-			return err
-		}
-		if child.ToolCall == nil {
-			return nil
-		}
-		return l.appendSubagentItemLocked(ctx, "", info, []zotigosession.DisplayContentPart{{
-			Type:     string(protocol.ContentTypeToolCall),
-			ToolCall: &zotigosession.DisplayToolCall{ID: child.ToolCall.ID, Name: child.ToolCall.Name, Arguments: child.ToolCall.Arguments},
-		}}, "")
-	case protocol.EventTypeToolResultDone:
-		if err := l.flushSubagentBlockLocked(ctx, subagent.ToolCallID); err != nil {
-			return err
-		}
-		if child.ToolResult == nil {
-			return nil
-		}
-		return l.appendSubagentItemLocked(ctx, "", info, []zotigosession.DisplayContentPart{{
-			Type: string(protocol.ContentTypeToolResult), ToolResult: displayToolResultFromProtocol(child.ToolResult),
-		}}, "")
-	case protocol.EventTypeToolProgress:
-		if child.ToolResult != nil && child.ToolResult.ToolCallID != "" && child.ToolResult.Text != "" && l.Delta != nil && !l.deltaMuted {
-			l.Delta(wire.DisplayDelta{
-				ItemID: "subagent-tool-progress:" + subagent.ToolCallID + ":" + child.ToolResult.ToolCallID,
-				Role:   string(protocol.RoleAssistant), PartType: "tool_progress", Delta: child.ToolResult.Text,
-				ToolCallID: child.ToolResult.ToolCallID, ToolName: child.ToolResult.ToolName, Subagent: &info,
-			})
-		}
-		return nil
-	case protocol.EventTypeFinish:
-		if err := l.flushSubagentBlockLocked(ctx, subagent.ToolCallID); err != nil {
-			return err
-		}
-		if child.FinishReason == "need_approval" {
-			info.Status = "waiting_approval"
-		} else {
-			info.Status = "completed"
-		}
-		return l.appendSubagentItemLocked(ctx, "", info, nil, "")
-	case protocol.EventTypeError:
-		if err := l.flushSubagentBlockLocked(ctx, subagent.ToolCallID); err != nil {
-			return err
-		}
-		info.Status = "failed"
-		if child.Error != nil {
-			return l.appendSubagentItemLocked(ctx, "", info, nil, child.Error.Error())
-		}
-	}
-	return nil
-}
-
-func (l *Log) flushSubagentBlockLocked(ctx context.Context, toolCallID string) error {
-	current := l.subagents[toolCallID]
-	if current == nil || current.block.text == "" {
-		delete(l.subagents, toolCallID)
-		return nil
-	}
-	err := l.appendSubagentItemLocked(ctx, current.block.id, current.info, []zotigosession.DisplayContentPart{{
-		Type: current.block.partType, Text: current.block.text,
-	}}, "")
-	delete(l.subagents, toolCallID)
-	return err
-}
-
-func (l *Log) appendSubagentItemLocked(ctx context.Context, itemID string, info zotigosession.DisplaySubagent, content []zotigosession.DisplayContentPart, errText string) error {
-	_, err := l.AppendItem(ctx, zotigosession.DisplayItem{
-		ID: itemID, Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
-		Content: content, Subagent: &info, Error: errText,
-	})
-	return err
-}
-
 func (l *Log) failLocked(ctx context.Context, err error) error {
 	l.block = nil
-	usage := l.turnUsage.Add(l.runUsage).Normalized()
+	usage := l.finalUsageLocked()
 	var usagePointer *protocol.Usage
 	if usage != (protocol.Usage{}) {
 		usagePointer = &usage
@@ -838,7 +702,7 @@ func (l *Log) AppendItem(ctx context.Context, item zotigosession.DisplayItem) (z
 	return stored, err
 }
 
-func displayToolResultFromProtocol(result *protocol.ToolResult) *zotigosession.DisplayToolResult {
+func DisplayToolResultFromProtocol(result *protocol.ToolResult) *zotigosession.DisplayToolResult {
 	if result == nil {
 		return nil
 	}
@@ -890,4 +754,45 @@ func (l *Log) HasToolCallWaiter(toolCallID string) bool {
 	defer l.mu.Unlock()
 	_, ok := l.toolCalls[toolCallID]
 	return ok
+}
+
+// ManagedChildUsage counts the last usage snapshot for each child round,
+// regardless of how often the parent polled or paged its report.
+func ManagedChildUsage(source ItemSource, sessionID, turnID string) protocol.Usage {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	items, _, err := source.LoadItems(ctx, sessionID)
+	if err != nil {
+		log.Printf("load subagent usage session=%s turn=%s: %v", sessionID, turnID, err)
+		return protocol.Usage{}
+	}
+	seen := make(map[string]bool)
+	var usage protocol.Usage
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type == zotigosession.DisplayItemTurnStarted {
+			if item.Turn != nil && item.Turn.ID == turnID {
+				return usage.Normalized()
+			}
+			break
+		}
+		if child := item.Subagent; child != nil && child.Usage != nil && !seen[child.ToolCallID] {
+			seen[child.ToolCallID] = true
+			usage = usage.Add(*child.Usage)
+		}
+	}
+	return protocol.Usage{}
+}
+
+func (l *Log) finalUsageLocked() protocol.Usage {
+	if l.hasChildren {
+		l.childUsage = ManagedChildUsage(l.Items, l.sessionID, l.turnID)
+	}
+	return l.turnUsage.Add(l.runUsage).Add(l.childUsage).Normalized()
+}
+
+func (l *Log) ManagedUsage() protocol.Usage {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.childUsage
 }

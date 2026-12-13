@@ -145,14 +145,7 @@ func Run(ctx context.Context, cfg Config) (returnErr error) {
 	if err != nil {
 		return err
 	}
-	var initialized any
-	if err := appClient.Call(ctx, "initialize", map[string]any{
-		"clientInfo":   map[string]any{"name": "zotigod", "title": "Zotigo", "version": "1"},
-		"capabilities": map[string]any{"experimentalApi": true},
-	}, &initialized); err != nil {
-		return fmt.Errorf("initialize codex worker connection: %w", err)
-	}
-	if err := appClient.Notify("initialized", map[string]any{}); err != nil {
+	if err = initializeWorkerClient(ctx, appClient); err != nil {
 		return err
 	}
 	if cfg.ThreadID != "" {
@@ -425,4 +418,18 @@ func serveCodexWorkerInterrupts(ctx context.Context, app codexapp.RPC, interrupt
 			cancel()
 		}
 	}
+}
+
+func initializeWorkerClient(ctx context.Context, appClient *codexapp.Client) error {
+	var initialized any
+	if err := appClient.Call(ctx, "initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "zotigod", "title": "Zotigo", "version": "1"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}, &initialized); err != nil {
+		return fmt.Errorf("initialize codex worker connection: %w", err)
+	}
+	if err := appClient.Notify("initialized", map[string]any{}); err != nil {
+		return err
+	}
+	return nil
 }

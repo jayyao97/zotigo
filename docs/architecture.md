@@ -76,15 +76,15 @@ below.
 | Foundation | `protocol`, `config`, `executor`, `debug`, `skills`, `lsp`, `catalogschema`, `acp`, `agent/prompt`, `agent/loopguard` | Data types and self-contained mechanisms. Each imports no other Zotigo package. | They are the vocabulary. If `protocol` or `config` could reach upward, every package would transitively depend on the agent. |
 | Capabilities | `tools`, `tools/builtin`, `providers/*`, `compaction`, `transport`, `observability/*`, `textassist`, `workspace` | Things an agent uses: the tool contract and leaf tools, model adapters, context compaction, the IO interface, tracing, one-shot model calls, the workspace catalog. | They are used by the agent and must not know about it. A tool that imports its caller cannot be tested or reused without the whole agent. |
 | Kernel | `agent` | The turn loop: stream from the provider, classify and run tool calls, build and compact context, keep the audit trail. | The one place where conversation semantics live. It does not know how it is hosted, driven or persisted. |
-| Around the kernel | `runner`, `subagent`, `middleware`, `session`, `acp/embed` | Things built from an agent: drive it over a transport, run a child agent as a tool, standard middleware, persist its snapshot, plug it into an ACP connection. | Each needs the agent's types, so each sits above it. Keeping them out of `agent` keeps the kernel free of transport, storage and recursion. |
+| Around the kernel | `runner`, `subagent`, `middleware`, `session`, `acp/embed` | Things built from an agent: drive it over a transport, prepare child instructions and reports, standard middleware, persist its snapshot, plug it into an ACP connection. | Each needs the agent's types, so each sits above it. Keeping them out of `agent` keeps the kernel free of transport, storage and recursion. |
 
 Notes on specific packages:
 
 - **`tools` vs `tools/builtin` vs `subagent`.** `tools` is the contract: the
   `Tool` interface, safety levels, and the per-call context values
   (`EventSink`, `CallInfo`) the agent attaches for a tool to read. `builtin`
-  holds leaf tools. The spawn tool creates a child agent, so it cannot be a
-  leaf; it lives in `subagent`.
+  holds leaf tools. The daemon owns child runtimes and registers their tools.
+  `subagent` provides shared helpers for instructions, decisions and reports.
 - **`session` sits above `agent` on purpose.** A persisted session embeds
   `agent.Snapshot`. Persistence depending on the domain model is the normal
   direction; the reverse would be the problem, and the layering check forbids
@@ -273,7 +273,7 @@ Changing any of these needs a migration or a version check, not a refactor:
   14 in `core/agent/agent_test.go`, 2 in `core/agent/conversation_state_test.go`,
   1 in `tests/e2e/safety_test.go`). Production approves through
   `ResolvePendingActions(ctx, deniedOnly)` (`core/runner/runner.go`,
-  `core/subagent/spawn.go`). The two differ in ways the tests depend on, so
+  `internal/zotigod/subagent_runtime.go`). The two differ in ways the tests depend on, so
   the tests cannot simply move:
   - it overlays the saved trace context (`ResumeTrace`) before the approved
     tools run; `ResolvePendingActions` does not, so tool spans started from a

@@ -47,6 +47,20 @@ func TestChannelMessageImagesUseSessionImageValidation(t *testing.T) {
 	}
 }
 
+func TestChannelAnswerExcludesInternalChildReport(t *testing.T) {
+	source := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{"s": {
+		{Sequence: 1, Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "t"}},
+		{Sequence: 2, Type: zotigosession.DisplayItemAssistantMessage, Content: []zotigosession.DisplayContentPart{{Type: "text", Text: "answer"}}},
+		{Sequence: 3, Type: zotigosession.DisplayItemAssistantMessage, Subagent: &zotigosession.DisplaySubagent{ToolCallID: "call"}, Content: []zotigosession.DisplayContentPart{{Type: "text", Text: "internal"}}},
+		{Sequence: 4, Type: zotigosession.DisplayItemTurnCompleted, Turn: &zotigosession.DisplayTurn{ID: "t"}},
+	}}}
+	h := &handler{items: source}
+	result, done, err := h.channelTaskResult(t.Context(), "s", 0, new(uint64), new(string), new(bool), channels.RuntimeAttribution{}, channels.ProgressDetailBrief, func(channels.Progress) {})
+	if err != nil || !done || result.Text != "answer" {
+		t.Fatalf("%+v %v", result, err)
+	}
+}
+
 type noopChannelFactory struct{}
 
 func (noopChannelFactory) Capabilities() channels.AdapterCapabilities {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -99,7 +100,7 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 	if input == nil || input.Command == nil {
 		return caller, errors.New("runtime tool caller has no durable host input")
 	}
-	if sessionScope && strings.HasPrefix(input.ID, "session_tool:") {
+	if sessionScope && strings.HasPrefix(input.ID, "session_tool:") && !workerbase.IsSubagentTool(toolName) {
 		return caller, errors.New("delegated tasks cannot invoke session tools again")
 	}
 	if sessionScope && input.Command.RequestContext != nil && input.Command.RequestContext.Source == protocol.RequestSourceSchedule {
@@ -148,18 +149,29 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 	if caller.Origin == nil && strings.HasPrefix(input.ID, "channel:") {
 		return caller, errors.New("channel input has no trusted origin")
 	}
+	// Standalone sessions may have no organization row. Only their own
+	// turn-scoped children can run without a workspace.
+	standalone := workerbase.IsSubagentTool(toolName) && caller.Origin == nil
+	caller.Stored = stored
 	if h.catalog == nil {
+		if standalone {
+			return caller, nil
+		}
 		return caller, errors.New("session tools require a workspace catalog")
 	}
 	organization, err := h.catalog.GetSessionOrganization(ctx, id)
+	if standalone && errors.Is(err, workspace.ErrNotFound) {
+		return caller, nil
+	}
 	if err != nil {
 		return caller, err
 	}
-	if organization.WorkspaceID == nil || organization.EffectiveArchived() {
+	if organization.EffectiveArchived() || organization.DeletedWorkspaceID != "" || (organization.WorkspaceID == nil && !standalone) {
 		return caller, errors.New("source session has no active workspace")
 	}
-	caller.WorkspaceID = *organization.WorkspaceID
-	caller.Stored = stored
+	if organization.WorkspaceID != nil {
+		caller.WorkspaceID = *organization.WorkspaceID
+	}
 	return caller, nil
 }
 
@@ -202,6 +214,7 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 	if request.Namespace != "zotigo" || request.CallID == "" || len(request.CallID) > 512 {
 		return "", errors.New("invalid runtime tool identity")
 	}
+	request.Name = workerbase.SessionToolName(request.Name)
 	var spec *workerbase.RuntimeToolSpec
 	for _, candidate := range workerbase.SessionToolSpecs() {
 		if candidate.Name == request.Name {
@@ -225,13 +238,22 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 	if err != nil {
 		return "", err
 	}
-	if caller.Stored.Capabilities.SessionToolsVersion < 1 {
+	// Native workers rebuild the child tool set on startup, including when
+	// resuming a session that predates persistent session tools.
+	child := workerbase.IsSubagentTool(request.Name)
+	if caller.Stored.Capabilities.SessionToolsVersion < 1 && (!child || caller.Stored.Agent == "codex") {
 		return "", errors.New("session tools were not installed for this session")
+	}
+	if err := validateDelegationTarget(request.Name, request.Arguments); err != nil {
+		return "", err
+	}
+	if child {
+		return h.authorizedChildTool(ctx, caller, request)
 	}
 	// Queue operations acquire this lock before Channel and workspace authorization.
 	var queueTarget string
 	switch request.Name {
-	case "send_message":
+	case "send_session_message":
 		var input sessionToolWriteInput
 		if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
 			return "", err
@@ -337,6 +359,35 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 	}
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
+}
+
+// Give a useful correction for mixed-up IDs before looking up the target.
+// The tool still validates its full schema and authorizes the actual target.
+func validateDelegationTarget(name string, raw json.RawMessage) error {
+	switch name {
+	case "send_session_message", "watch_session", "read_session", "send_subagent_message", "wait_subagent", "close_subagent":
+	default:
+		return nil
+	}
+	if len(raw) > 16*1024 {
+		return errors.New("tool arguments exceed 16 KiB")
+	}
+	var ids struct {
+		Session   string   `json:"session_id"`
+		Subagent  string   `json:"subagent_id"`
+		Subagents []string `json:"subagent_ids"`
+	}
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return err
+	}
+	if workerbase.IsSubagentTool(name) {
+		if ids.Session != "" || strings.HasPrefix(ids.Subagent, "sess_") || slices.ContainsFunc(ids.Subagents, func(id string) bool { return strings.HasPrefix(id, "sess_") }) {
+			return errors.New("expected subagent_id from spawn_subagent. For a persistent session use send_session_message or watch_session with session_id")
+		}
+	} else if ids.Subagent != "" || len(ids.Subagents) > 0 || strings.HasPrefix(ids.Session, "subagent_") {
+		return errors.New("expected session_id for a persistent session. For a temporary subagent use send_subagent_message or wait_subagent with subagent_id")
+	}
+	return nil
 }
 
 func decodeSessionToolArguments(raw json.RawMessage, target any) error {
@@ -595,6 +646,10 @@ func toolDigest(values ...string) string {
 }
 
 func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest) (any, error) {
+	// Keep the journal name stable for queued messages and pre-upgrade retries.
+	if request.Name == "send_session_message" {
+		request.Name = "send_message"
+	}
 	var input sessionToolWriteInput
 	if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
 		return nil, err

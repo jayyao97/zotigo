@@ -122,6 +122,7 @@ func (h *handler) closeWorkerWhenIdle(sessionID string, generation string, idle 
 }
 
 func (h *handler) handleWorkerDisconnect(id string, generation string) {
+	h.subagents.stop(id, generation, "")
 	unlock := h.sessionOps.lock(id)
 	defer unlock()
 	if !h.registry.WorkerGenerationMatches(id, generation) {

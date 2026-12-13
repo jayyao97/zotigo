@@ -1,0 +1,230 @@
+package codexworker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jayyao97/zotigo/core/protocol"
+	"github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/core/subagent"
+	"github.com/jayyao97/zotigo/internal/codexapp"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
+)
+
+// Child keeps one ephemeral app-server thread and a dedicated notification
+// connection. It never binds a resumable Codex thread to the session catalog.
+type Child struct {
+	client         *codexapp.Client
+	lease          *codexapp.Lease
+	thread, effort string
+	readOnly       bool
+	usage          protocol.Usage
+}
+
+func NewChild(ctx context.Context, host codexapp.HostProvider, cfg Config, prompt session.PromptConfig, readOnly bool) (*Child, error) {
+	if host == nil {
+		return nil, errors.New("the Codex runtime is unavailable")
+	}
+	lease, err := host.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client, err := codexapp.Dial(ctx, lease.SocketPath)
+	if err != nil {
+		_ = lease.Release()
+		return nil, err
+	}
+	child := &Child{client: client, lease: lease, effort: cfg.ReasoningEffort, readOnly: readOnly}
+	if err = child.start(ctx, cfg, prompt, readOnly); err != nil {
+		child.Close()
+		return nil, err
+	}
+	return child, nil
+}
+
+func (c *Child) Close() {
+	_ = c.client.Close()
+	_ = c.lease.Release()
+}
+
+func childThreadParams(cfg Config, prompt session.PromptConfig, readOnly bool) map[string]any {
+	cfg.DeveloperInstructions = codexDeveloperInstructions(prompt) + "\n" + subagent.ChildInstructions(false)
+	params := codexThreadParams(cfg, false)
+	params["ephemeral"] = true
+	params["approvalsReviewer"] = "user"
+	params["sandbox"] = "workspace-write"
+	if readOnly {
+		params["sandbox"] = "read-only"
+		params["developerInstructions"] = cfg.DeveloperInstructions + "\nInspect only. Do not edit files or request elevated permissions."
+	}
+	// Child threads get neither dynamic Zotigo tools nor a persistent rollout.
+	// Ask the app-server to restrict its native agent and connector features too.
+	params["config"] = map[string]any{
+		"agents":      map[string]any{"max_depth": 0, "max_threads": 1},
+		"features":    map[string]any{"multi_agent": false, "apps": false, "multi_agent_v2": false},
+		"mcp_servers": map[string]any{},
+	}
+
+	// Keep the parent's approval threshold. Read-only children deny
+	// approval requests in handleChildRequest, including any escalation.
+	if !readOnly {
+		applyCodexAutoReview(params, prompt.ReviewAllTools, codexAutoReviewPolicy(prompt))
+	}
+	return params
+}
+
+func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConfig, readOnly bool) error {
+	if err := initializeWorkerClient(ctx, c.client); err != nil {
+		return err
+	}
+	params := childThreadParams(cfg, prompt, readOnly)
+	var response struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if err := c.client.Call(ctx, "thread/start", params, &response); err != nil {
+		return err
+	}
+	c.thread = response.Thread.ID
+	if c.thread == "" {
+		return errors.New("missing Codex child thread ID")
+	}
+	return nil
+}
+
+func (c *Child) Usage() protocol.Usage { return c.usage }
+
+func (c *Child) Run(ctx context.Context, message string, origin *protocol.RequestContext, approve workerbase.ChildApprover, emit func(...session.DisplayContentPart)) (string, error) {
+	params := map[string]any{"threadId": c.thread, "input": []any{map[string]any{"type": "text", "text": message}}}
+	if origin != nil {
+		data, err := codexAdditionalContext(origin)
+		if err != nil {
+			return "", err
+		}
+		// Children do not have the parent's channel.read_messages tool.
+		params["additionalContext"] = map[string]any{"zotigo.request_context": data["zotigo.request_context"]}
+	}
+	if c.effort != "" {
+		params["effort"] = c.effort
+	}
+	var response struct {
+		Turn Turn `json:"turn"`
+	}
+	if err := c.client.Call(ctx, "turn/start", params, &response); err != nil {
+		return "", err
+	}
+	id := response.Turn.ID
+	if id == "" {
+		return "", errors.New("missing Codex child turn ID")
+	}
+	var report string
+	for {
+		select {
+		case <-ctx.Done():
+			stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = c.client.Call(stop, "turn/interrupt", map[string]any{"threadId": c.thread, "turnId": id}, nil)
+			return "", ctx.Err()
+		case msg, ok := <-c.client.Notifications():
+			if !ok {
+				return "", errors.New("lost connection to Codex subagent")
+			}
+			if len(msg.ID) > 0 {
+				if err := c.handleChildRequest(ctx, id, msg, approve); err != nil {
+					if ctx.Err() != nil {
+						continue
+					}
+					return "", err
+				}
+				continue
+			}
+			if msg.Method != "thread/tokenUsage/updated" && msg.Method != "item/started" && msg.Method != "item/completed" && msg.Method != "turn/completed" {
+				continue
+			}
+			var event struct {
+				Thread     string                          `json:"threadId"`
+				ID         string                          `json:"turnId"`
+				TokenUsage struct{ Total codexTokenUsage } `json:"tokenUsage"`
+				Item       ThreadItem                      `json:"item"`
+				Turn       Turn                            `json:"turn"`
+			}
+			if err := json.Unmarshal(msg.Params, &event); err != nil {
+				return "", err
+			}
+			if event.Thread != c.thread {
+				continue
+			}
+			if event.ID == id {
+				switch msg.Method {
+				case "thread/tokenUsage/updated":
+					c.usage = event.TokenUsage.Total.protocolUsage()
+					emit()
+				case "item/started":
+					if name, args, ok, err := codexToolCall(event.Item); ok && err == nil {
+						emit(session.DisplayContentPart{Type: string(protocol.ContentTypeToolCall), ToolCall: &session.DisplayToolCall{ID: event.Item.ID, Name: name, Arguments: args}})
+					}
+				case "item/completed":
+					if event.Item.Type == "agentMessage" {
+						report = event.Item.Text
+					}
+					if result, ok, err := codexToolResult(event.Item, ""); ok && err == nil {
+						emit(session.DisplayContentPart{Type: string(protocol.ContentTypeToolResult), ToolResult: result})
+					}
+				}
+			}
+			if msg.Method != "turn/completed" || event.Turn.ID != id {
+				continue
+			}
+			if event.Turn.Status != "completed" {
+				return "", fmt.Errorf("subagent turn ended with Codex status %s", event.Turn.Status)
+			}
+			for _, item := range event.Turn.Items {
+				if item.Type == "agentMessage" {
+					report = item.Text
+				}
+			}
+			if strings.TrimSpace(report) == "" {
+				return "", errors.New("empty report from Codex child")
+			}
+			return report, nil
+		}
+	}
+}
+
+func (c *Child) handleChildRequest(ctx context.Context, turn string, msg codexapp.Message, approve workerbase.ChildApprover) error {
+	switch msg.Method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval":
+	default:
+		return c.client.RespondError(msg.ID, -32601, "Subagent cannot request user input")
+	}
+	var ids struct {
+		ThreadID string `json:"threadId"`
+		TurnID   string `json:"turnId"`
+	}
+	if err := json.Unmarshal(msg.Params, &ids); err != nil || ids.ThreadID != c.thread || ids.TurnID != turn {
+		return c.client.RespondError(msg.ID, -32602, "Approval outside active subagent turn")
+	}
+	pending, err := decodeCodexApproval(msg, "", c.thread)
+	if err != nil {
+		return c.client.RespondError(msg.ID, -32602, err.Error())
+	}
+	// A read-only reviewer must never escalate its sandbox through approval.
+	approved := false
+	if !c.readOnly && (pending.kind == codexApprovalPermissions || pending.approve != "") {
+		decisions, err := approve(ctx, pending.request.Pending)
+		if err != nil {
+			return err
+		}
+		approved = len(decisions) == 1 && decisions[0].Approved
+	}
+	answer, err := pending.answer(approved)
+	if err != nil {
+		return c.client.RespondError(msg.ID, -32602, err.Error())
+	}
+	return c.client.RespondResult(msg.ID, answer)
+}
