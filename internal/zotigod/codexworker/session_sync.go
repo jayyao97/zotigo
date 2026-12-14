@@ -171,7 +171,7 @@ func ListThreadActivity(ctx context.Context, rpc codexapp.RPC, candidates []zoti
 
 type codexDisplayIndex struct {
 	itemIDs              map[string]bool
-	toolResults          map[string]bool
+	toolResults          map[string]bool // false for provisional subagent results, true for final results
 	startedTurns         map[string]bool
 	finishedTurns        map[string]codexTerminalState
 	localUserKeysByTurn  map[string]map[string]bool
@@ -287,10 +287,40 @@ func SyncCompletedTurns(ctx context.Context, items sessionlog.ItemSource, sessio
 			}
 			seen.startedTurns[turn.ID] = true
 		}
+		var calls subagentCalls
 		for _, item := range turn.Items {
+			if item.Type == "subAgentActivity" {
+				var ok bool
+				item, ok = calls.observe(item)
+				if !ok {
+					continue
+				}
+			}
 			if err := syncCompletedCodexItem(ctx, buffer, sessionID, turn.ID, createdAt, item, &seen); err != nil {
 				buffer.cleanup()
 				return err
+			}
+		}
+		// Close incomplete child calls before the turn boundary, in call order.
+		// The UI can then attach a later correction to the original call.
+		if len(calls.active) > 0 {
+			for _, event := range turn.Items {
+				call, pending := calls.active[event.AgentThreadID]
+				if !pending || call.ID != event.ID {
+					continue
+				}
+				if _, recorded := seen.toolResults[call.ID]; recorded {
+					continue
+				}
+				if err := appendSyncedCodexItem(ctx, buffer, sessionID, zotigosession.DisplayItem{
+					ID: "codex-tool-pending-" + call.ID, Type: zotigosession.DisplayItemAssistantMessage,
+					Role: string(protocol.RoleAssistant), Turn: &zotigosession.DisplayTurn{ID: turn.ID}, CreatedAt: completedAt,
+					Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: exitStatusUnknownResult(call.ID, call.Tool)}},
+				}); err != nil {
+					buffer.cleanup()
+					return err
+				}
+				seen.toolResults[call.ID] = false
 			}
 		}
 		itemType := zotigosession.DisplayItemTurnCompleted
@@ -376,8 +406,8 @@ func indexCodexDisplayItems(items []zotigosession.DisplayItem) codexDisplayIndex
 			continue
 		}
 		for _, part := range item.Content {
-			if part.ToolResult != nil {
-				index.toolResults[part.ToolResult.ToolCallID] = true
+			if result := part.ToolResult; result != nil && !index.toolResults[result.ToolCallID] {
+				index.toolResults[result.ToolCallID] = !provisionalSubagentResult(result)
 			}
 		}
 	}
