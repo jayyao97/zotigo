@@ -125,43 +125,15 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			return nil
 		}
 		switch started.Item.Type {
+		case "subAgentActivity":
+			// Each activity is a point event delivered via item/completed.
+			return nil
 		case "agentMessage":
 			r.trackDisplayItem(started.Item.ID, "text")
 		case "reasoning":
 			r.trackDisplayItem(started.Item.ID, "reasoning")
 		}
-		name, arguments, ok, err := codexToolCall(started.Item)
-		if err != nil || !ok {
-			return err
-		}
-		r.trackDisplayItem(started.Item.ID, "tool_progress")
-		if r.toolNames == nil {
-			r.toolNames = make(map[string]string)
-		}
-		r.toolNames[started.Item.ID] = name
-		if r.toolArguments == nil {
-			r.toolArguments = make(map[string]string)
-		}
-		if r.toolNativeNames == nil {
-			r.toolNativeNames = make(map[string]string)
-		}
-		r.toolArguments[started.Item.ID] = arguments
-		r.toolNativeNames[started.Item.ID] = started.Item.Type
-		r.toolOrder = append(r.toolOrder, started.Item.ID)
-		if err := r.Append(zotigosession.DisplayItem{
-			ID: started.Item.ID, Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
-			Content: []zotigosession.DisplayContentPart{{Type: "tool_call", ToolCall: &zotigosession.DisplayToolCall{
-				ID: started.Item.ID, Name: name, Arguments: arguments,
-			}}},
-		}); err != nil {
-			return err
-		}
-		return r.Append(zotigosession.DisplayItem{
-			Type: zotigosession.DisplayItemToolExecutionStarted,
-			ToolExecution: &zotigosession.DisplayToolExecution{
-				TurnID: r.activeTurnID, ToolCallID: started.Item.ID, ToolName: name,
-			},
-		})
+		return r.startTool(ctx, started.Item)
 	case "item/commandExecution/outputDelta":
 		var delta struct {
 			ThreadID string `json:"threadId"`
@@ -190,7 +162,24 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			return r.completeBackgroundCommand(ctx, completed.Item, command)
 		}
 		if !r.matchesActiveItem(completed.ThreadID, completed.TurnID, completed.Item.ID) {
+			if completed.ThreadID == r.threadID && completed.Item.Type == "subAgentActivity" {
+				return r.completeLateSubagent(ctx, completed)
+			}
 			return nil
+		}
+		if completed.Item.Type == "subAgentActivity" {
+			item, ok := r.subagentCalls.observe(completed.Item)
+			if !ok {
+				return nil
+			}
+			if completed.Item.Kind == "started" || completed.Item.Kind == "interacted" {
+				if err := r.startTool(ctx, item); err != nil || item.Status == "inProgress" {
+					return err
+				}
+			}
+			defer delete(r.displayItems, item.ID)
+			defer r.forgetTool(item.ID)
+			return r.finishSubagent(ctx, completed.TurnID, item)
 		}
 		defer delete(r.displayItems, completed.Item.ID)
 		switch completed.Item.Type {
@@ -317,6 +306,12 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		}
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, r.activeTurnID, status, r.turnModel, r.turnUsage)
 		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", r.activeTurnID, status, r.turnModel, r.activeRequestContext, r.turnUsage)
+		if len(r.subagentCalls.active) != 0 {
+			if r.lateSubagents == nil {
+				r.lateSubagents = make(map[string]subagentCalls)
+			}
+			r.lateSubagents[r.activeTurnID] = r.subagentCalls
+		}
 		r.activeTurnID = ""
 		r.activeRequestContext = nil
 		commandSequence := r.commandSequence
@@ -326,6 +321,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		r.messages = make(map[string]string)
 		r.messageOrder = nil
 		r.displayItems = nil
+		r.subagentCalls = subagentCalls{}
 		r.toolNames = make(map[string]string)
 		r.toolArguments = make(map[string]string)
 		r.toolNativeNames = make(map[string]string)
@@ -431,6 +427,12 @@ func (r *Runtime) finishPendingToolsWithReason(reason string) error {
 		if name == "" {
 			continue
 		}
+		if r.toolNativeNames[itemID] == "subAgentActivity" {
+			if err := r.recordPendingSubagent(context.Background(), itemID, name); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := r.Append(zotigosession.DisplayItem{
 			Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
 			Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: &zotigosession.DisplayToolResult{
@@ -475,6 +477,12 @@ func (r *Runtime) finishPendingTools(ctx context.Context) error {
 			ToolName:   name,
 			NativeName: r.toolNativeNames[itemID],
 			Arguments:  r.toolArguments[itemID],
+		}
+		if tool.NativeName == "subAgentActivity" {
+			if err := r.recordPendingSubagent(ctx, itemID, name); err != nil {
+				return err
+			}
+			continue
 		}
 		if processID, alive := live[itemID]; alive {
 			r.trackBackground(itemID, &backgroundCommand{state: backgroundRunning, processID: processID, tool: tool})
@@ -590,6 +598,47 @@ func codexToolResultStatus(itemStatus string, result *zotigosession.DisplayToolR
 	return "succeeded"
 }
 
+func (r *Runtime) startTool(ctx context.Context, item ThreadItem) error {
+	name, arguments, ok, err := codexToolCall(item)
+	if err != nil || !ok {
+		return err
+	}
+	r.trackDisplayItem(item.ID, "tool_progress")
+	if r.toolNames == nil {
+		r.toolNames = make(map[string]string)
+	}
+	r.toolNames[item.ID] = name
+	if r.toolArguments == nil {
+		r.toolArguments = make(map[string]string)
+	}
+	if r.toolNativeNames == nil {
+		r.toolNativeNames = make(map[string]string)
+	}
+	r.toolArguments[item.ID] = arguments
+	r.toolNativeNames[item.ID] = item.Type
+	r.toolOrder = append(r.toolOrder, item.ID)
+	display := zotigosession.DisplayItem{
+		ID: item.ID, Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
+		Content: []zotigosession.DisplayContentPart{{Type: "tool_call", ToolCall: &zotigosession.DisplayToolCall{
+			ID: item.ID, Name: name, Arguments: arguments,
+		}}},
+	}
+	if item.Type == "subAgentActivity" {
+		appended, err := r.appendSubagentItem(ctx, display)
+		if err != nil || !appended {
+			return err
+		}
+	} else if err := r.Append(display); err != nil {
+		return err
+	}
+	return r.Append(zotigosession.DisplayItem{
+		Type: zotigosession.DisplayItemToolExecutionStarted,
+		ToolExecution: &zotigosession.DisplayToolExecution{
+			TurnID: r.activeTurnID, ToolCallID: item.ID, ToolName: name,
+		},
+	})
+}
+
 func codexToolCall(item ThreadItem) (string, string, bool, error) {
 	name := ""
 	arguments := any(nil)
@@ -600,6 +649,15 @@ func codexToolCall(item ThreadItem) (string, string, bool, error) {
 		name, arguments = "apply_patch", map[string]any{"changes": item.Changes}
 	case "mcpToolCall", "dynamicToolCall":
 		name, arguments = item.Tool, item.Arguments
+	case "subAgentActivity":
+		if item.Tool == "" {
+			return "", "", false, nil
+		}
+		name = item.Tool
+		arguments = map[string]any{
+			"description": item.AgentPath, "agent_path": item.AgentPath, "agent_thread_id": item.AgentThreadID,
+			"model": item.Model, "reasoning_effort": item.ReasoningEffort,
+		}
 	case "collabAgentToolCall":
 		name = codexCollabToolName(item.Tool)
 		arguments = map[string]any{
@@ -692,6 +750,12 @@ func codexToolResult(item ThreadItem, name string) (*zotigosession.DisplayToolRe
 			result.JSON = item.ContentItems
 		}
 		result.IsError = codexFailedStatus(item.Status) || item.Success != nil && !*item.Success
+	case "subAgentActivity":
+		if item.Status == "inProgress" {
+			return nil, false, nil
+		}
+		result.JSON = map[string]any{"agent_thread_id": item.AgentThreadID, "agent_path": item.AgentPath, "status": item.Status}
+		result.IsError = item.Status == "interrupted"
 	case "collabAgentToolCall":
 		result.JSON = map[string]any{"receiver_thread_ids": item.ReceiverThreadIDs, "agents_states": item.AgentsStates, "status": item.Status}
 		result.IsError = codexFailedStatus(item.Status)

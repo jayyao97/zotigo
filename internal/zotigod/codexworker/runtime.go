@@ -37,6 +37,8 @@ type Runtime struct {
 	toolArguments           map[string]string
 	toolNativeNames         map[string]string
 	toolOrder               []string
+	subagentCalls           subagentCalls
+	lateSubagents           map[string]subagentCalls
 	hooks                   workerbase.HookDispatcher
 	skills                  *skills.SkillManager
 	skillTempDir            string
@@ -171,6 +173,9 @@ type ThreadItem struct {
 	Prompt            *string               `json:"prompt,omitempty"`
 	Model             *string               `json:"model,omitempty"`
 	ReasoningEffort   *string               `json:"reasoningEffort,omitempty"`
+	Kind              string                `json:"kind,omitempty"`
+	AgentThreadID     string                `json:"agentThreadId,omitempty"`
+	AgentPath         string                `json:"agentPath,omitempty"`
 	ReceiverThreadIDs []string              `json:"receiverThreadIds,omitempty"`
 	AgentsStates      map[string]AgentState `json:"agentsStates,omitempty"`
 }

@@ -39,6 +39,7 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
 
 - 模型提供商：OpenAI、Anthropic、Google Gemini 和 DeepSeek，可按会话切换。
   会话也可以使用你的 Codex 登录，运行在 Codex app-server 上。
+  工具历史会显示 Codex 原生子代理的调用及其完成或中断状态。
 - 持久会话：轮次在 daemon 中执行，客户端退出后不会中断，可以恢复、分叉、
   在运行中引导，或排队等待。
 - 工具：文件读取、写入和编辑，shell，grep 和 glob，LSP，图片查看，
