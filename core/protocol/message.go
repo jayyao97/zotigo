@@ -103,6 +103,24 @@ func (c *RequestContext) Clone() *RequestContext {
 		return nil
 	}
 	clone := *c
+	if c.Channel != nil {
+		channel := *c.Channel
+		clone.Channel = &channel
+	}
+	clone.Attachment = cloneChannelAttachment(c.Attachment)
+	if c.QuotedMessage != nil {
+		quote := *c.QuotedMessage
+		quote.Attachment = cloneChannelAttachment(quote.Attachment)
+		clone.QuotedMessage = &quote
+	}
+	return &clone
+}
+
+func cloneChannelAttachment(value *ChannelAttachment) *ChannelAttachment {
+	if value == nil {
+		return nil
+	}
+	clone := *value
 	return &clone
 }
 

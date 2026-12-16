@@ -282,12 +282,23 @@ func TestAgentSnapshotDeepCopiesAuditRequestContext(t *testing.T) {
 	ag.Restore(agent.Snapshot{Turns: []agent.TurnAudit{{
 		ID: "turn-1",
 		SafetyEvents: []agent.AuditEvent{{ContextSummary: agent.AuditContextSummary{
-			RequestContext: &protocol.RequestContext{Actor: protocol.RequestActor{ID: "ou_member", Role: "member"}},
+			RequestContext: &protocol.RequestContext{Actor: protocol.RequestActor{ID: "ou_member", Role: "member"},
+				Channel: &protocol.RequestIdentity{ID: "chat"}, Attachment: &protocol.ChannelAttachment{Name: "file"},
+				QuotedMessage: &protocol.ChannelQuote{Text: "quote", Attachment: &protocol.ChannelAttachment{Name: "picture"}}},
 		}}},
 	}}})
 
 	snapshot := ag.Snapshot()
-	snapshot.Turns[0].SafetyEvents[0].ContextSummary.RequestContext.Actor.Role = "owner"
+	rc := snapshot.Turns[0].SafetyEvents[0].ContextSummary.RequestContext
+	rc.Actor.Role = "owner"
+	rc.Channel.ID = "changed"
+	rc.Attachment.Name = "changed"
+	rc.QuotedMessage.Text = "changed"
+	rc.QuotedMessage.Attachment.Name = "changed"
+	original := ag.Snapshot().Turns[0].SafetyEvents[0].ContextSummary.RequestContext
+	if original.Channel.ID != "chat" || original.Attachment.Name != "file" || original.QuotedMessage.Text != "quote" || original.QuotedMessage.Attachment.Name != "picture" {
+		t.Fatal("snapshot shares channel context")
+	}
 	if got := ag.Snapshot().Turns[0].SafetyEvents[0].ContextSummary.RequestContext.Actor.Role; got != "member" {
 		t.Fatalf("agent audit role=%q after snapshot mutation, want member", got)
 	}
