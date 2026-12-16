@@ -52,6 +52,7 @@ type childGroup struct {
 	mu           sync.Mutex
 	approvalGate chan struct{}
 	children     map[string]*childAgent
+	active       map[*childAgent]bool // Includes cancelled rounds until their runtime has exited.
 	receipts     map[string]childReceipt
 	receiptTurn  string
 }
@@ -402,14 +403,22 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	}
 	child := g.children[id]
 	var runtime Session
+	var evict *childAgent
 	if spawn {
-		live := 0
+		live := len(g.active)
+		scope := childScope(caller)
 		for _, other := range g.children {
-			if other.status.Status != "closed" && other.status.Status != "failed" {
-				live++
+			if other.status.Status != "completed" {
+				continue
+			}
+			live++
+			if other.scope != scope && (other.delivery == nil || other.delivery.notify == nil) && (evict == nil || other.idleSince.Before(evict.idleSince)) {
+				evict = other
 			}
 		}
-		if live >= maxChildren {
+		if live < maxChildren {
+			evict = nil
+		} else if evict == nil {
 			return zero, errors.New("close an existing subagent before starting another")
 		}
 		parent := caller.Stored
@@ -477,6 +486,10 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 		return zero, err
 	}
 	if spawn {
+		if evict != nil {
+			evict.cancel()
+			delete(g.children, evict.status.ID)
+		}
 		var childCtx context.Context
 		childCtx, child.cancel = context.WithCancel(g.ctx)
 		child.root = root
@@ -492,6 +505,10 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	child.status = status
 	child.done = make(chan struct{})
 	g.receipts[req.CallID] = childReceipt{digest, status}
+	if g.active == nil {
+		g.active = make(map[*childAgent]bool)
+	}
+	g.active[child] = true
 	child.inbox <- round
 	return status, nil
 }
@@ -500,7 +517,8 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 // while subagent_id identifies the retained child across all of its rounds.
 func (h *handler) childDisplay(ctx context.Context, key childOwner, status childStatus, round childRound, dispatch bool, content ...session.DisplayContentPart) error {
 	info := &session.DisplaySubagent{SubagentID: status.ID, Round: status.Round, ToolCallID: round.callID, WorkDir: status.WorkDir, Name: status.Name, AgentType: status.Agent, Description: boundedToolText(round.message, 300), Status: status.Status}
-	if round.usage != (protocol.Usage{}) {
+	// Background rounds settle independently, even if they finish before the parent.
+	if !status.Background && round.usage != (protocol.Usage{}) {
 		info.Usage = &round.usage
 	}
 	if info.Status == "closed" {
@@ -556,7 +574,12 @@ func (h *handler) childDisplay(ctx context.Context, key childOwner, status child
 }
 
 func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent, cfg Session) {
-	defer close(child.released)
+	defer func() {
+		g.mu.Lock()
+		delete(g.active, child)
+		close(child.released)
+		g.mu.Unlock()
+	}()
 	var runtime childRuntime
 	defer func() {
 		if runtime != nil {
@@ -631,6 +654,16 @@ func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent
 			status.Error = boundedToolText(err.Error(), 1024)
 		} else {
 			status.Status = "completed"
+		}
+		if status.Background {
+			model := status.Model
+			if native, ok := runtime.(*nativeChild); ok {
+				model = native.agent.Describe().Model
+			}
+			workerbase.RecordTurnUsage(h.store, key.session, status.Agent, fmt.Sprintf("subagent:%s:%d", status.ID, status.Round), status.Status, model, round.origin, round.usage)
+		}
+		if status.Status == "completed" {
+			delete(g.active, child)
 		}
 		child.status = status
 		child.idleSince = time.Now()

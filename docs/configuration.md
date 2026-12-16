@@ -259,6 +259,9 @@ callbacks cannot start children. Codex also has its own native agents.
 - Launch returns immediately. Use `wait_subagent` to collect the result.
   Unfinished foreground work stops when the parent turn ends. In a local workspace user turn, set `run_in_background: true`
   on `spawn_subagent` to keep the initial round running after a normal reply.
+  Usage statistics count each background round separately. While a child is running,
+  wait for it to finish or close it before changing approval policy, binding the session
+  to a Channel, or archiving or deleting its workspace.
   A report returned by `wait_subagent` suppresses automatic notification.
   Otherwise the daemon queues a follow-up in the parent session. Poll timeouts
   leave notification enabled. The background round cannot request approval

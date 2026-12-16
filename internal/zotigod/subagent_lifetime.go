@@ -66,11 +66,21 @@ func (g *childGroup) expire(now time.Time) bool {
 			delete(g.children, id)
 		}
 	}
-	if len(g.children) > 0 {
+	if len(g.children) > 0 || len(g.active) > 0 {
 		return false
 	}
 	g.cancel()
 	return true
+}
+
+func (m *childManager) busy(id string) bool {
+	g := m.group(id, false)
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.active) != 0
 }
 
 func (m *childManager) stop(id, generation, turn string) {

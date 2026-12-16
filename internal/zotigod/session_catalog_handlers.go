@@ -302,6 +302,10 @@ func (h *handler) handleSessionOrganizationArchive(w http.ResponseWriter, r *htt
 	defer unlock()
 	releaseIdleWorker := false
 	if archived {
+		if h.subagents.busy(id) {
+			writeAPIError(w, http.StatusConflict, "session has active subagents")
+			return
+		}
 		if h.items != nil {
 			items, _, err := h.items.LoadItems(r.Context(), id)
 			if err != nil {

@@ -90,7 +90,7 @@ func (h *handler) handleSessionApprovalPolicy(w http.ResponseWriter, r *http.Req
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("load display items: %v", err))
 		return
 	}
-	if sessionlog.LastOpenTurnID(items) != "" || hasPendingMessageCommand(items) {
+	if sessionlog.LastOpenTurnID(items) != "" || hasPendingMessageCommand(items) || h.subagents.busy(id) {
 		writeAPIError(w, http.StatusConflict, "approval policy change requires an idle session")
 		return
 	}

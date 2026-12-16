@@ -360,7 +360,7 @@ func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID s
 	if !exists {
 		return runtime, errors.New("bound session history not found")
 	}
-	if err := requireIdleSession(items); err != nil {
+	if err := requireIdleSession(items); err != nil || h.subagents.busy(sessionID) {
 		return runtime, errChannelSessionBusy
 	}
 	if !stored.Capabilities.ChannelRestricted() {

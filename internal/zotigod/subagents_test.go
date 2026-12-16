@@ -721,3 +721,67 @@ func TestReviewerIdleExpiry(t *testing.T) {
 		t.Fatal("expired child was visible")
 	}
 }
+
+func TestCompletedDelegatedChildrenReleaseQuota(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	f.nextTurn("session_tool:other:cmd", "delegated", nil)
+	args := spawnInput{Name: "test", Message: "check", Profile: "review"}
+	for i := 0; i < 6; i++ {
+		child := f.status("spawn_subagent", fmt.Sprint(i), args)
+		if s := f.status("wait_subagent", "wait", map[string]string{"subagent_id": child.ID}); s.Status != "completed" {
+			t.Fatal(s)
+		}
+	}
+	f.h.subagents.retire(f.parent.SessionID, f.parent.Generation, "delegated", true)
+	f.nextTurn("local-request", "local", nil)
+	items, err := f.call("list_subagents", "list", struct{}{})
+	if err != nil || strings.Contains(items, "subagent_id") {
+		t.Fatal(items, err)
+	}
+	_, err = f.call("spawn_subagent", "new", args)
+	if err != nil {
+		t.Fatalf("visible=%s ; spawn failed: %v", items, err)
+	}
+}
+
+func TestDetachedChildBlocksSessionChanges(t *testing.T) {
+	stop := make(chan struct{})
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	})
+	defer close(stop)
+	f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	h, id := f.h, f.parent.SessionID
+	if _, err := h.store.AppendDisplayItem(t.Context(), id, session.DisplayItem{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: f.parent.TurnID}}); err != nil {
+		t.Fatal(err)
+	}
+	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
+	release, blocked, err := h.lockWorkspaceSessions(t.Context(), f.parent.WorkspaceID)
+	release()
+	if !blocked || err != nil {
+		t.Errorf("workspace removal blocked=%t err=%v", blocked, err)
+	}
+	rec := httptest.NewRecorder()
+	h.handleSessionApprovalPolicy(rec, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"approval_policy":"manual"}`)), id)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("approval change status=%d %s", rec.Code, rec.Body)
+	}
+}
+func TestBackgroundRoundUsage(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"report\",\"model\":\"reviewer\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14}}\n\ndata: [DONE]\n\n")
+	})
+	child := f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	f.status("wait_subagent", "wait", map[string]string{"subagent_id": child.ID})
+	activity, err := f.h.store.(*session.FileStore).UsageActivity(t.Context(), session.UsageFilter{Location: time.UTC})
+	if err != nil || activity.AllTime.Total != 14 || activity.AllTime.Turns != 1 {
+		t.Fatalf("background usage %+v err=%v", activity.AllTime, err)
+	}
+	if usage := sessionlog.ManagedChildUsage(f.h.items, f.parent.SessionID, f.parent.TurnID); usage != (protocol.Usage{}) {
+		t.Fatalf("counted again on parent: %+v", usage)
+	}
+}
