@@ -28,6 +28,7 @@ type mainSettings struct {
 }
 
 type mainController struct {
+	routingMu     sync.RWMutex
 	homeMu        sync.Mutex
 	mu            sync.Mutex
 	settings      mainSettings
@@ -68,6 +69,12 @@ func (h *handler) mainDisabled(id string) bool {
 
 func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPatch {
+		// Complete any admitted delegation and its watch before switching off.
+		// Tools waiting for workspace locks have not entered admission yet.
+		h.main.routingMu.Lock()
+		defer h.main.routingMu.Unlock()
+	}
 	// Serialize the initial profile choice with first use.
 	unlock := h.sessionOps.lock(workerbase.MainSessionID)
 	defer unlock()

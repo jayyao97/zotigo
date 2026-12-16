@@ -337,6 +337,13 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 		if fresh.WorkspaceID != caller.WorkspaceID {
 			return errors.New("source workspace changed during authorization")
 		}
+		if main && (request.Name == "create_workspace" || request.Name == "create_session" || request.Name == "send_session_message") {
+			h.main.routingMu.RLock()
+			defer h.main.routingMu.RUnlock()
+			if !h.mainEnabled() {
+				return errors.New("main agent is disabled")
+			}
+		}
 		switch request.Name {
 		case "create_callback":
 			result, err = h.createCallback(ctx, fresh, request)

@@ -1663,8 +1663,10 @@ the oldest event and considers up to 16 receipts, grouping by task ID, version,
 workspace and policy. The tool-free review has a 90-second deadline.
 Steering and schedule delivery retain their existing behavior.
 The daemon rejects deletion and delete previews of the reserved home project
-and workspace with HTTP 409. Disabling Main prevents new cross-workspace
-routing. Already queued and durably admitted inputs retain policy checks.
+and workspace with HTTP 409. Disabling Main waits for admitted workspace
+creations and delegations to finish registration. Calls still waiting for
+workspace locks recheck the switch before creating resources or dispatching.
+Already queued and durably admitted inputs retain policy checks.
 Shared reviews track all source sessions and are omitted from automatic
 context if any source is unavailable. Unreadable targets fail individually.
 When using main generation breakdowns, include optional `child_usage` once
