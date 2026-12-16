@@ -61,6 +61,10 @@ func (g *childGroup) expire(now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for id, child := range g.children {
+		// A completed background round cannot notify until its parent ends.
+		if delivery := child.delivery; delivery != nil && !delivery.detached && delivery.notify != nil {
+			continue
+		}
 		if !child.idleSince.IsZero() && now.Sub(child.idleSince) >= time.Hour {
 			child.cancel()
 			delete(g.children, id)
@@ -121,6 +125,10 @@ func (m *childManager) retire(id, generation, turn string, completed bool) {
 			// An outstanding approval belongs to the original turn only.
 			if completed && child.status.Status != "waiting_approval" {
 				delivery.detached = true
+				if delivery.result != nil && delivery.notify != nil {
+					// Start the full delivery window when both parties are ready.
+					child.idleSince = time.Now()
+				}
 				delivery.tryNotify(g.ctx)
 				continue
 			}

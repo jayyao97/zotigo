@@ -327,3 +327,35 @@ func TestAcknowledgedWaitWinsDuringQueueAdmission(t *testing.T) {
 		t.Fatalf("duplicate notification: %v %v", rows, err)
 	}
 }
+
+func TestUnreadReportSurvivesLongParentTurn(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "finished") })
+	h, id := f.h, f.parent.SessionID
+	child := f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	g := h.subagents.group(id, false)
+	g.mu.Lock()
+	done := g.children[child.ID].done
+	g.mu.Unlock()
+	<-done
+	g.mu.Lock()
+	g.children[child.ID].idleSince = time.Now().Add(-2 * time.Hour)
+	g.mu.Unlock()
+	if g.expire(time.Now()) {
+		t.Fatal("pending notification expired before the parent ended")
+	}
+	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
+	if g.expire(time.Now()) {
+		t.Fatal("missing delivery window after parent retired")
+	}
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+		rows, err := h.catalog.QueuedInputs(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("missing background report")
+}
