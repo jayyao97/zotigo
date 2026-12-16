@@ -603,7 +603,15 @@ func (h *handler) hydrateQueuedImages(command *wire.Command) error {
 }
 
 func validateQueueCapacity(rows []workspace.QueuedInput, text string, images []sessionlog.MessageImage) error {
-	if len(rows) >= 100 {
+	// Child reports are separately bounded at launch and never merged into
+	// a batch of ordinary user messages.
+	ordinary := 0
+	for _, row := range rows {
+		if !isChildReport(row.ID) {
+			ordinary++
+		}
+	}
+	if ordinary >= 100 {
 		return fmt.Errorf("queue contains too many messages (maximum 100)")
 	}
 	size, count := len(text), len(images)
@@ -611,6 +619,9 @@ func validateQueueCapacity(rows []workspace.QueuedInput, text string, images []s
 		size += base64.StdEncoding.EncodedLen(image.SizeBytes)
 	}
 	for _, row := range rows {
+		if isChildReport(row.ID) {
+			continue
+		}
 		var command wire.Command
 		if err := json.Unmarshal(row.Payload, &command); err != nil {
 			return err

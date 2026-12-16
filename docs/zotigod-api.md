@@ -1396,8 +1396,9 @@ batch ID and frozen contents until reconciliation; definite rejections unlock
 editing. New messages arriving after a claim belong to a later batch.
 
 Queue storage lives in `catalog.sqlite`, managed by migration 13. Images remain
-in session image storage, not base64 in the queue. At most 100 pending messages
-may be queued; their combined text/images must fit the normal message limits.
+in session image storage. Up to 100 pending messages share the normal
+message size and image limits. Each session also has six reserved background
+report slots. Each report is admitted as its own input.
 Drain or cancel pending queues before downgrading the schema: migration 13 down
 drops the queue table. Deploy this daemon before clients using queue endpoints.
 
@@ -1490,10 +1491,11 @@ approvals. Interrupted turns and explicit close cancel outstanding attached work
 An unconsumed background result is delivered via the policy-checked callback
 queue, keyed by child ID and round, once both parent and child finish. The worker
 acknowledges a wait result with `runtime_tool_ack` before it suppresses pending
-delivery. A disconnected worker releases unacknowledged waits. A full queue
-retries while the child is retained, for up to one hour. Reports consume no
-pending callback slots. A timed-out poll
-does not consume unfinished results. Re-reading a report is supported.
+delivery. A disconnected worker releases unacknowledged waits. A background
+round reserves a report slot at launch.
+Transient storage failures retry for up to one hour. Reports consume no pending
+callback slots. After a restart, resume paused reports like other queued inputs.
+A timed-out poll does not consume unfinished results. Re-reading a report is supported.
 
 Use `subagent_ids` to wait for up to six children together. The timeout defaults
 to 10 seconds and accepts 0–20000 ms. A timeout returns current states and

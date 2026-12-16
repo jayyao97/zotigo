@@ -232,7 +232,7 @@ func TestBackgroundReportReachesParentWorker(t *testing.T) {
 	}
 }
 
-func TestBackgroundReportRetriesFullQueue(t *testing.T) {
+func TestBackgroundReportSurvivesFullQueueDuringUpdate(t *testing.T) {
 	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
 	h, id := f.h, f.parent.SessionID
 	for i := 0; i < 16; i++ {
@@ -251,23 +251,36 @@ func TestBackgroundReportRetriesFullQueue(t *testing.T) {
 	g.mu.Lock()
 	done := g.children[child.ID].done
 	g.mu.Unlock()
+	h.updater = testUpdater(t)
+	rec := httptest.NewRecorder()
+	h.handleUpdateDrain(rec, httptest.NewRequest("POST", "/updates/drain", nil))
+	if !h.updater.Draining() || !strings.Contains(rec.Body.String(), `"data":false`) {
+		t.Fatal(rec.Body.String())
+	}
 	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
 	<-done
-	time.Sleep(100 * time.Millisecond)
-	if err := h.catalog.UpdateQueuedInput(t.Context(), id, "0", 1, nil, true); err != nil {
-		t.Fatal(err)
-	}
+
 	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
 		rows, err := h.catalog.QueuedInputs(t.Context(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) == 100 && strings.Contains(string(rows[99].Payload), child.ID) {
+		if len(rows) == 101 && strings.Contains(string(rows[100].Payload), child.ID) && !h.subagents.blocksUpdate() {
+			if err := h.catalog.RecoverQueuedInputs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			persisted, err := h.catalog.QueuedInputs(t.Context(), id)
+			if err != nil || len(persisted) != 101 || !strings.Contains(string(persisted[100].Payload), child.ID) {
+				t.Fatalf("report lost after recovery: %v", err)
+			}
+			if err := validateQueueCapacity(persisted[1:], "edited", nil); err != nil {
+				t.Fatalf("cannot edit ordinary messages: %v", err)
+			}
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatal("missing report after queue space became available")
+	t.Fatal("full queue stalled the update or dropped the report")
 }
 
 func TestInterruptedWaitPreservesBackgroundReport(t *testing.T) {
@@ -358,4 +371,20 @@ func TestUnreadReportSurvivesLongParentTurn(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("missing background report")
+}
+
+func TestBackgroundReportReservationLimit(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	for i := 0; i < maxChildren; i++ {
+		if err := f.h.catalog.QueueInput(t.Context(), f.parent.SessionID, fmt.Sprintf("trigger:tr_child_%d", i), []byte(`{"message":{"text":"report"}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input := spawnInput{Name: "test", Message: "check", Profile: "review", Background: true}
+	if _, err := f.call("spawn_subagent", "full", input); err == nil {
+		t.Fatal("accepted a background round without report capacity")
+	}
+	input.Background = false
+	child := f.status("spawn_subagent", "foreground", input)
+	f.status("wait_subagent", "wait", map[string]string{"subagent_id": child.ID})
 }

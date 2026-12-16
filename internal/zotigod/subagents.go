@@ -435,6 +435,11 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	var runtime Session
 	var evict *childAgent
 	if spawn {
+		if input.Background {
+			if err := g.checkReportCapacity(ctx, h.catalog, key.session); err != nil {
+				return zero, err
+			}
+		}
 		live := len(g.active)
 		scope := childScope(caller)
 		for _, other := range g.children {
