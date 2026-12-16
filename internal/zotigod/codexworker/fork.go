@@ -28,7 +28,7 @@ func ForkConversation(ctx context.Context, host codexapp.HostProvider, source *z
 		DeveloperInstructions: codexDeveloperInstructions(source.PromptConfig),
 		AutoReview:            source.PromptConfig.ReviewAllTools,
 		AutoReviewPolicy:      codexAutoReviewPolicy(source.PromptConfig),
-		ChannelToolsVersion:   source.Capabilities.ChannelToolsVersion,
+		ChannelManaged:        source.Capabilities.ChannelRestricted(),
 	}, false)
 	params["threadId"] = source.ConversationID
 	params["lastTurnId"] = throughTurnID

@@ -60,7 +60,7 @@ func triggerPrompt(instruction, callbackText string) string {
 // Callbacks and session watches are host-owned follow-ups. Only a local user
 // turn may register them; Channel, delegated and trigger-started turns cannot.
 func requireLocalUserTurn(caller sessionToolCaller) error {
-	if caller.Origin != nil || caller.Stored.Capabilities.ChannelToolsVersion != 0 {
+	if caller.Origin != nil || caller.Stored.Capabilities.ChannelRestricted() {
 		return errors.New("triggers require a Desktop/Web/mobile user turn")
 	}
 	return nil
@@ -217,7 +217,7 @@ func (h *handler) validateTriggerTarget(ctx context.Context, value workspace.Tri
 	if err != nil {
 		return nil, err
 	}
-	if stored == nil || triggerPolicy(stored) != value.Policy || stored.Capabilities.ChannelToolsVersion != 0 {
+	if stored == nil || triggerPolicy(stored) != value.Policy || stored.Capabilities.ChannelRestricted() {
 		return nil, errors.New("trigger session policy changed")
 	}
 	items, _, err := h.items.LoadItems(ctx, value.SessionID)

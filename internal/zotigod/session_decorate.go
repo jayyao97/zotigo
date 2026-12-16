@@ -26,7 +26,7 @@ func (h *handler) decorateSession(ctx context.Context, session Session, stored *
 		session.ApprovalPolicy = stored.ApprovalPolicy
 		session.ChannelToolsVersion = stored.Capabilities.ChannelToolsVersion
 		session.SessionToolsVersion = stored.Capabilities.SessionToolsVersion
-		session.ChannelToolsEligible = channelToolsEligible(stored.Metadata)
+		session.ChannelToolsEligible = true
 	}
 	session.ContextUsage = unavailableSessionContextUsage()
 	items, _, err := h.items.LoadItems(ctx, session.ID)
@@ -183,6 +183,6 @@ func withSessionMetadata(runtime Session, meta zotigosession.Metadata) Session {
 	runtime.LastPrompt = meta.LastPrompt
 	runtime.ChannelToolsVersion = meta.Capabilities.ChannelToolsVersion
 	runtime.SessionToolsVersion = meta.Capabilities.SessionToolsVersion
-	runtime.ChannelToolsEligible = channelToolsEligible(meta)
+	runtime.ChannelToolsEligible = true
 	return runtime
 }

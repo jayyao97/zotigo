@@ -33,6 +33,7 @@ type Config struct {
 	DeveloperInstructions string
 	AutoReview            bool
 	AutoReviewPolicy      string
+	ChannelManaged        bool
 	ChannelToolsVersion   uint64
 	SessionToolsVersion   uint64
 }
@@ -75,6 +76,7 @@ func Run(ctx context.Context, cfg Config) (returnErr error) {
 	cfg.DeveloperInstructions = codexDeveloperInstructions(storedSession.PromptConfig)
 	cfg.AutoReview = storedSession.PromptConfig.ReviewAllTools
 	cfg.AutoReviewPolicy = codexAutoReviewPolicy(storedSession.PromptConfig)
+	cfg.ChannelManaged = storedSession.Capabilities.ChannelRestricted()
 	cfg.ChannelToolsVersion = storedSession.Capabilities.ChannelToolsVersion
 	cfg.SessionToolsVersion = storedSession.Capabilities.SessionToolsVersion
 	var workerConn *websocket.Conn

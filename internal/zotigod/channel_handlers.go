@@ -17,8 +17,7 @@ import (
 )
 
 var (
-	errSessionMissingChannelTools = channels.NewChatError(nil, "codex session was started without Channel tools")
-	errChannelSessionBusy         = channels.NewChatError(nil, "a channel can only bind an idle session")
+	errChannelSessionBusy = channels.NewChatError(nil, "a channel can only bind an idle session")
 )
 
 const maxChannelRequestBytes = 256 << 10
@@ -170,8 +169,6 @@ func (h *handler) handleChannelConversation(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			if errors.Is(err, channels.ErrNotFound) {
 				h.writeChannelError(w, err)
-			} else if errors.Is(err, errSessionMissingChannelTools) {
-				writeAPIErrorCode(w, http.StatusConflict, "session_missing_channel_tools", err.Error())
 			} else {
 				writeAPIError(w, 400, err.Error())
 			}
@@ -366,16 +363,13 @@ func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID s
 	if err := requireIdleSession(items); err != nil {
 		return runtime, errChannelSessionBusy
 	}
-	if stored.Capabilities.ChannelToolsVersion < channels.RuntimeToolsVersion {
-		if zotigoruntime.AgentKind(stored.Agent) == zotigoruntime.AgentCodex && strings.TrimSpace(stored.ConversationID) != "" {
-			return runtime, errSessionMissingChannelTools
-		}
-		stored.Capabilities.ChannelToolsVersion = channels.RuntimeToolsVersion
+	if !stored.Capabilities.ChannelRestricted() {
+		stored.Capabilities.ChannelManaged = true
 		if err := h.store.Put(ctx, stored); err != nil {
-			return runtime, fmt.Errorf("prepare bound session Channel tools: %w", err)
+			return runtime, fmt.Errorf("prepare bound Channel session: %w", err)
 		}
 		// An idle worker may have loaded the old capability snapshot already.
-		// Restart it so the runtime loads the Channel tool before the next turn.
+		// Restart it to apply Channel restrictions before the next turn.
 		if h.workers != nil {
 			h.workers.CloseAsync(stored.ID)
 		}

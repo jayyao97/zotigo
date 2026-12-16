@@ -789,7 +789,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	}
 	// Channel-bound targets are not task inboxes: running here would bypass their
 	// delivery lifecycle and could expose output to another group.
-	if target.Capabilities.ChannelToolsVersion > 0 {
+	if target.Capabilities.ChannelRestricted() {
 		return nil, errors.New("cannot send delegated work to a Channel-bound session")
 	}
 	if operation.QueueOnRetry {

@@ -204,7 +204,7 @@ func (h *handler) ProvisionChannelSession(ctx context.Context, workspaceID, titl
 	session.Agent = string(agentKind)
 	session.Model = resolved.Model
 	session.ReasoningEffort = resolved.ReasoningEffort
-	session.ChannelToolsVersion = channels.RuntimeToolsVersion
+
 	if err := h.persistSession(ctx, session); err != nil {
 		return fmt.Errorf("persist channel session: %w", err)
 	}
@@ -229,6 +229,7 @@ func (h *handler) ProvisionChannelSession(ctx context.Context, workspaceID, titl
 	if storedSession == nil {
 		return cleanup(errors.New("load new channel session: session is unavailable"))
 	}
+	storedSession.Capabilities.ChannelManaged = true
 	storedSession.ApprovalPolicy = agent.ApprovalPolicy(policy)
 	storedSession.PromptConfig = zotigosession.PromptConfig{AgentInstructions: prompt.AgentInstructions, ApprovalInstructions: prompt.ApprovalInstructions, ReviewAllTools: prompt.ReviewAllTools, Revision: 1}
 	if err := h.store.Put(ctx, storedSession); err != nil {

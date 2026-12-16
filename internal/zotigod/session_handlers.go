@@ -13,7 +13,6 @@ import (
 	"github.com/jayyao97/zotigo/core/config"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	zotigoworkspace "github.com/jayyao97/zotigo/core/workspace"
-	"github.com/jayyao97/zotigo/internal/channels"
 	zotigoruntime "github.com/jayyao97/zotigo/internal/runtime"
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
@@ -350,12 +349,8 @@ func sessionFromMetadata(meta zotigosession.Metadata, state SessionState, live b
 		ContextUsage:         unavailableSessionContextUsage(),
 		ChannelToolsVersion:  meta.Capabilities.ChannelToolsVersion,
 		SessionToolsVersion:  meta.Capabilities.SessionToolsVersion,
-		ChannelToolsEligible: channelToolsEligible(meta),
+		ChannelToolsEligible: true,
 	}
-}
-
-func channelToolsEligible(meta zotigosession.Metadata) bool {
-	return zotigoruntime.AgentKind(meta.Agent) != zotigoruntime.AgentCodex || meta.Capabilities.ChannelToolsVersion >= channels.RuntimeToolsVersion || strings.TrimSpace(meta.ConversationID) == ""
 }
 
 func (h *handler) storedSession(ctx context.Context, id string) (Session, bool, error) {

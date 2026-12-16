@@ -150,10 +150,10 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 	if identity := wiring.SessionIdentity(cfg.SessionID, cfg.WorkspaceID); identity != "" {
 		instructions += "\n\n<zotigo_context>\n" + identity + "\n</zotigo_context>"
 	}
-	if instructions != "" || cfg.ChannelToolsVersion > 0 {
+	if instructions != "" || (cfg.ChannelManaged || cfg.ChannelToolsVersion > 0) {
 		params["developerInstructions"] = instructions
 	}
-	if cfg.ChannelToolsVersion > 0 && !cfg.AutoReview {
+	if (cfg.ChannelManaged || cfg.ChannelToolsVersion > 0) && !cfg.AutoReview {
 		params["approvalsReviewer"] = "user"
 	}
 	applyCodexAutoReview(params, cfg.AutoReview, cfg.AutoReviewPolicy)

@@ -53,6 +53,7 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
 - Skills：来自 `~/.agents/skills` 和 `<project>/.agents/skills`，按需读取。
 - 项目和工作区（Projects / Workspaces）：把源码仓库、笔记和产物组织在一起，会话可以绑定到工作区。
 - 频道（Channels）：接入飞书/Lark 机器人，用群聊或话题驱动会话。
+  可绑定已有的空闲会话，包括 Fork 出的会话和旧版 Codex 线程。
 - Hooks：在会话、轮次和工具事件上触发。
 - 应用内更新：已安装的 daemon 和客户端可以选择正式版或开发版更新渠道。
 

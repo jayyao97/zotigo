@@ -779,7 +779,7 @@ func TestChannelBindingRejectsSessionWithPendingMessage(t *testing.T) {
 	}
 }
 
-func TestChannelBindingPreparesUnstartedCodexSessionTools(t *testing.T) {
+func TestChannelBindingPreparesUnstartedCodexSession(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -798,12 +798,12 @@ func TestChannelBindingPreparesUnstartedCodexSessionTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, err := sessionStore.Get(ctx, session.ID)
-	if err != nil || stored.Capabilities.ChannelToolsVersion != channels.RuntimeToolsVersion {
+	if err != nil || !stored.Capabilities.ChannelManaged || stored.Capabilities.ChannelToolsVersion != 0 {
 		t.Fatalf("stored=%#v err=%v", stored, err)
 	}
 }
 
-func TestChannelBindingPreparesExistingZotigoSessionTools(t *testing.T) {
+func TestChannelBindingPreparesExistingZotigoSession(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -822,7 +822,7 @@ func TestChannelBindingPreparesExistingZotigoSessionTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored, err := sessionStore.Get(ctx, session.ID)
-	if err != nil || stored.Capabilities.ChannelToolsVersion != channels.RuntimeToolsVersion {
+	if err != nil || !stored.Capabilities.ChannelManaged || stored.Capabilities.ChannelToolsVersion != 0 {
 		t.Fatalf("stored=%#v err=%v", stored, err)
 	}
 }
@@ -879,7 +879,7 @@ func TestChannelBindingRestartsIdleWorkerOutsideDisconnectLock(t *testing.T) {
 	}
 }
 
-func TestChannelBindingRejectsStartedCodexSessionWithoutTools(t *testing.T) {
+func TestChannelBindingAllowsStartedCodexSessionWithoutTools(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -895,8 +895,12 @@ func TestChannelBindingRejectsStartedCodexSessionWithoutTools(t *testing.T) {
 	}
 	handler := &handler{registry: newSessionRegistry(), items: &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, store: sessionStore}
 	_, err = handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "codex", Model: session.Model, ReasoningEffort: session.ReasoningEffort})
-	if !errors.Is(err, errSessionMissingChannelTools) {
+	if err != nil {
 		t.Fatalf("error = %v", err)
+	}
+	stored, err := sessionStore.Get(ctx, session.ID)
+	if err != nil || stored.ConversationID != session.ConversationID || !stored.Capabilities.ChannelRestricted() || stored.Capabilities.ChannelToolsVersion != 0 {
+		t.Fatalf("binding mutated thread or skipped restrictions: %+v %v", stored, err)
 	}
 }
 

@@ -26,10 +26,17 @@ type Metadata struct {
 	UpdatedAt          time.Time            `json:"updated_at"`
 }
 
+// ChannelRestricted preserves the existing restrictions on unattended inputs
+// and delegation for Sessions prepared for Channel use, including older stores.
+func (c Capabilities) ChannelRestricted() bool {
+	return c.ChannelManaged || c.ChannelToolsVersion != 0
+}
+
 // Capabilities records runtime features that a worker must install when it
 // starts. Whether a capability can be added after the provider conversation is
 // created depends on that runtime; validators enforce those constraints.
 type Capabilities struct {
+	ChannelManaged      bool   `json:"channel_managed,omitempty"`
 	ChannelToolsVersion uint64 `json:"channel_tools_version,omitempty"`
 	SessionToolsVersion uint64 `json:"session_tools_version,omitempty"`
 }

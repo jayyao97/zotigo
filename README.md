@@ -58,6 +58,7 @@ Desktop, Web and iOS clients live in
 - Projects and Workspaces that group source repositories, notes and artifacts,
   with sessions bound to them.
 - Channels: connect a Feishu/Lark bot so a group chat or topic drives a session.
+  You can bind an idle existing session, including a fork or an older Codex thread.
 - Hooks for session, turn and tool events.
 - In-app updates for installed daemons and clients, on a stable or development
   channel.

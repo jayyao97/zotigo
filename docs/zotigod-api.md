@@ -140,7 +140,7 @@ Channel-created Sessions record a versioned Channel-tool capability before the r
 
 Channel Session tools recheck the current connection owner on every call. Owners may list and read other active Sessions within the bound Workspace; other Channel senders may only list and read their bound Session. Owners may also fork these readable Sessions through a completed turn, subject to existing runtime, approval and prompt compatibility checks. Other write/control permissions are unchanged, and cross-Workspace reads or forks remain forbidden. Ownership is resolved from the stored connection and trusted input actor, never a model argument or claimed actor role.
 
-An idle Codex Session whose provider conversation has not started can acquire the capability when it is first bound. A Codex Session with an existing thread must already carry the capability; otherwise binding returns `409` with code `session_missing_channel_tools`. Session resources expose `channel_tools_version` and `channel_tools_eligible` so clients can omit an incompatible existing Session before submitting a binding.
+Idle existing Sessions, including started and forked Codex threads, can bind without a Channel tool manifest. The compatibility field `channel_tools_eligible` is true. Channel restrictions are recorded separately from legacy tool versions.
 
 Successful Channel replies include the producing runtime plus the completed turn's measured duration and provider-reported current-turn input and output tokens when available. Cached input is shown as a subset of total input so the compact attribution does not present it as fresh input. Missing usage is omitted rather than estimated.
 
