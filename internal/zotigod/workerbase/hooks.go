@@ -48,14 +48,19 @@ func TurnUsageDelta(before protocol.Usage, after protocol.Usage) protocol.Usage 
 		delta := nonNegativeUsageDelta(*before.ReasoningTokens, *after.ReasoningTokens)
 		reasoning = &delta
 	}
-	return protocol.Usage{
-		ReasoningTokens:          reasoning,
+	usage := protocol.Usage{
 		InputTokens:              nonNegativeUsageDelta(before.InputTokens, after.InputTokens),
 		OutputTokens:             nonNegativeUsageDelta(before.OutputTokens, after.OutputTokens),
 		TotalTokens:              nonNegativeUsageDelta(before.TotalTokens, after.TotalTokens),
 		CacheCreationInputTokens: nonNegativeUsageDelta(before.CacheCreationInputTokens, after.CacheCreationInputTokens),
 		CacheReadInputTokens:     nonNegativeUsageDelta(before.CacheReadInputTokens, after.CacheReadInputTokens),
 	}
+	// An unchanged cumulative counter must keep the zero-value sentinel
+	// used to skip turns without inference, even with reported reasoning.
+	if usage != (protocol.Usage{}) || (reasoning != nil && *reasoning > 0) {
+		usage.ReasoningTokens = reasoning
+	}
+	return usage
 }
 
 func nonNegativeUsageDelta(before int, after int) int {

@@ -28,3 +28,18 @@ func TestReasoningIsASubsetOfOutput(t *testing.T) {
 		t.Fatal("partial reporting was presented as complete")
 	}
 }
+
+func TestTurnUsageDeltaEmptyAfterReasoning(t *testing.T) {
+	first, copyCount := 3, 3
+	before := protocol.Usage{ReasoningTokens: &first, OutputTokens: 7}
+	after := protocol.Usage{ReasoningTokens: &copyCount, OutputTokens: 7}
+	for _, unchanged := range []protocol.Usage{before, after} {
+		if delta := TurnUsageDelta(before, unchanged); delta != (protocol.Usage{}) {
+			t.Fatalf("no inference should produce no usage, got %+v", delta)
+		}
+	}
+	after.OutputTokens++
+	if delta := TurnUsageDelta(before, after); delta.ReasoningTokens == nil || *delta.ReasoningTokens != 0 || delta.OutputTokens != 1 {
+		t.Fatalf("lost reported zero reasoning on a measured turn: %+v", delta)
+	}
+}
