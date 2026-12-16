@@ -16,6 +16,7 @@ import (
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 type queuedInputResponse struct {
@@ -81,6 +82,21 @@ func (h *handler) handleInputQueue(w http.ResponseWriter, r *http.Request, id st
 			}
 		}
 		unlock := h.queueOps.lock(id)
+		if id == workerbase.MainSessionID {
+			// Fence insertion with settings changes after reading the body. Release
+			// both locks before writing any response or dispatching the queue.
+			releaseQueue := unlock
+			h.main.routingMu.RLock()
+			unlock = func() {
+				h.main.routingMu.RUnlock()
+				releaseQueue()
+			}
+			if !h.mainEnabled() {
+				unlock()
+				writeAPIError(w, 409, "Main Agent is disabled")
+				return
+			}
+		}
 		if unavailable, err := h.ensureSessionActivatable(r.Context(), id); err != nil || unavailable != "" {
 			unlock()
 			writeAPIError(w, 409, "session is unavailable")
@@ -487,9 +503,6 @@ func (h *handler) submitQueuedInputs(ctx context.Context, id string, rows []work
 }
 
 func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, startOnly bool, delegated *sessionToolOperation) error {
-	if h.mainDisabled(id) {
-		return errSessionUnavailable
-	}
 	h.updateMu.RLock()
 	defer h.updateMu.RUnlock()
 	command, err := mergeQueuedInputs(rows)
@@ -504,7 +517,9 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 	if err == nil {
 		var submission *workerInputSubmission
 		operationUnlock := h.sessionOps.lock(id)
-		if unavailable, checkErr := h.ensureSessionActivatable(ctx, id); checkErr != nil {
+		if h.mainDisabled(id) {
+			err = errSessionUnavailable
+		} else if unavailable, checkErr := h.ensureSessionActivatable(ctx, id); checkErr != nil {
 			err = checkErr
 		} else if unavailable != "" {
 			err = errSessionUnavailable

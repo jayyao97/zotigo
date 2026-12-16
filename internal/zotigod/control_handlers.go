@@ -308,6 +308,9 @@ func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, comm
 		unlock := h.sessionOps.lock(id)
 		defer unlock()
 
+		if h.mainDisabled(id) {
+			return errSessionUnavailable
+		}
 		if unavailable, err := h.ensureSessionActivatable(ctx, id); err != nil {
 			return fmt.Errorf("check session availability: %w", err)
 		} else if unavailable != "" {

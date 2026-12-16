@@ -2,6 +2,8 @@ package zotigod
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -14,7 +16,7 @@ import (
 )
 
 func TestMainDisableWhileWaitingForWorkspace(t *testing.T) {
-	for _, name := range []string{"create_workspace", "create_session", "send_session_message"} {
+	for _, name := range []string{"create_workspace", "create_session", "send_session_message", "create_schedule"} {
 		t.Run(name, func(t *testing.T) {
 			h, main, ordinary := mainFixture(t, "http://127.0.0.1:1")
 			ctx := t.Context()
@@ -28,6 +30,7 @@ func TestMainDisableWhileWaitingForWorkspace(t *testing.T) {
 				}
 			}
 			inputs := map[string]any{
+				"create_schedule":      map[string]string{"title": "test", "prompt": "check", "at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 				"create_workspace":     map[string]string{"title": "Test", "new_project_name": "New"},
 				"create_session":       map[string]string{"workspace_id": ordinary.WorkspaceID, "initial_message": "go"},
 				"send_session_message": map[string]string{"session_id": ordinary.SessionID, "text": "go"},
@@ -67,5 +70,63 @@ func TestMainDisableWhileWaitingForWorkspace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMainDisableWhileReadingQueueBody(t *testing.T) {
+	h, main, _ := mainFixture(t, "http://127.0.0.1:1")
+	r, w := io.Pipe()
+	t.Cleanup(func() { _ = r.Close() })
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = r.Close() }()
+		h.handleInputQueue(rec, httptest.NewRequest("POST", "/", r), main.SessionID)
+	}()
+	if _, err := io.WriteString(w, `{"text":`); err != nil {
+		t.Fatal(err)
+	}
+	settings := httptest.NewRecorder()
+	h.handleMainSettings(settings, httptest.NewRequest("PATCH", "/", strings.NewReader(`{"enabled":false}`)))
+	_, _ = io.WriteString(w, `"late"}`)
+	_ = w.Close()
+	<-done
+	rows, err := h.catalog.QueuedInputs(t.Context(), main.SessionID)
+	if settings.Code != 200 || rec.Code != 409 || err != nil || len(rows) > 0 {
+		t.Fatalf("settings=%d queue=%d rows=%d err=%v", settings.Code, rec.Code, len(rows), err)
+	}
+}
+
+func TestMainDisableWhileInputWaitsForSession(t *testing.T) {
+	h, main, _ := mainFixture(t, "http://127.0.0.1:1")
+	id := main.SessionID
+	// PATCH holds sessionOps until the new settings are visible.
+	unlock := h.sessionOps.lock(id)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.acceptSessionInputCommand(t.Context(), id, "direct", "late", nil, nil, "", false, false, nil)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.sessionOps.mu.Lock()
+		waiting := h.sessionOps.entries[id].refs > 1
+		h.sessionOps.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			unlock()
+			t.Fatal("input did not reach session lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	h.main.mu.Lock()
+	h.main.settings.Enabled = false
+	h.main.mu.Unlock()
+	unlock()
+	if err := <-done; !errors.Is(err, errSessionUnavailable) {
+		t.Fatalf("input escaped disable: %v", err)
 	}
 }
