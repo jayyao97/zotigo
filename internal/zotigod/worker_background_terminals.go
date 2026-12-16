@@ -18,6 +18,17 @@ func (c *workerConnection) hasBackgroundTerminals() bool {
 	return c != nil && len(c.backgroundTerminals) > 0
 }
 
+// HasBackgroundTerminals checks whether restarting the worker would
+// interrupt commands that outlived their parent turn.
+func (r *workerRegistry) HasBackgroundTerminals(id string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.workers[id].hasBackgroundTerminals()
+}
+
 // UpdateBackgroundTerminals replaces a worker's background set. A non-empty
 // set pauses idle reclaim; an empty set resumes a deferred idle transition.
 func (r *workerRegistry) UpdateBackgroundTerminals(sessionID, generation string, state wire.BackgroundTerminals) {

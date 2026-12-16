@@ -76,7 +76,7 @@ func (h *handler) reconcileChannelSessionPromptLocked(ctx context.Context, store
 	if !exists {
 		return nil, workerbase.ErrSessionNotFound
 	}
-	if err := requireIdleSession(items); err != nil || sessionlog.HasPendingHumanRequest(items) {
+	if err := requireIdleSession(items); err != nil || sessionlog.HasPendingHumanRequest(items) || h.workers.HasBackgroundTerminals(stored.ID) || h.subagents.busy(stored.ID) {
 		return nil, errSessionBusy
 	}
 	desired.Revision = current.Revision + 1

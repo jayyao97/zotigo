@@ -1555,3 +1555,27 @@ func TestChannelBindingRestoresCapabilitiesOnPartialWrite(t *testing.T) {
 		t.Fatalf("partial write left restrictions: %v", err)
 	}
 }
+
+func TestChannelBindingKeepsCodexBackgroundTerminal(t *testing.T) {
+	h, store, catalog, ws := newChannelProvisionFixture(t)
+	id := "codex-with-terminal"
+	if err := store.Put(t.Context(), &zotigosession.Session{Metadata: zotigosession.Metadata{ID: id, Agent: "codex", ConversationID: "thread", Model: "model", ApprovalPolicy: agent.ApprovalPolicyAuto, CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.AssignSession(t.Context(), id, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.items = sessionlog.StoredItemSource{Store: store}
+	h.registry.Add(Session{ID: id, State: SessionStateRunning, Agent: "codex"})
+	h.workers = newWorkerRegistry()
+	h.workers.workers[id] = newWorkerConnection(id, "generation", nil, h.workers)
+	h.workers.UpdateBackgroundTerminals(id, "generation", wire.BackgroundTerminals{Terminals: []wire.BackgroundTerminal{{ItemID: "terminal"}}})
+	err := h.ValidateChannelBinding(t.Context(), channels.Conversation{SessionID: id, WorkspaceID: ws.ID}, channels.SessionPromptConfig{}, channels.SessionRuntimeConfig{Agent: "codex", Model: "model"}, acceptBinding)
+	if !errors.Is(err, errChannelSessionBusy) || !h.workers.Matches(id, "generation") {
+		t.Fatalf("background terminal lost its worker: %v", err)
+	}
+	stored, err := store.Get(t.Context(), id)
+	if err != nil || stored.Capabilities.ChannelManaged {
+		t.Fatalf("busy worker was bound: %v", err)
+	}
+}

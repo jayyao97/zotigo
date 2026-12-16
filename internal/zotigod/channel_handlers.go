@@ -301,7 +301,7 @@ func (h *handler) GuardIdleChannelSession(ctx context.Context, sessionID string)
 		}
 		return nil, channels.NewChatError(nil, "shared session history is unavailable")
 	}
-	if (found && (live.Working || live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning)) || requireIdleSession(items) != nil || sessionlog.HasPendingHumanRequest(items) {
+	if (found && (live.Working || live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning)) || requireIdleSession(items) != nil || sessionlog.HasPendingHumanRequest(items) || h.workers.HasBackgroundTerminals(sessionID) || h.subagents.busy(sessionID) {
 		unlock()
 		return nil, channels.NewChatError(nil, "the shared session is still running; retry after it finishes")
 	}
@@ -351,7 +351,7 @@ func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID s
 	if !exists {
 		return errors.New("bound session history not found")
 	}
-	if err := requireIdleSession(items); err != nil || h.subagents.busy(sessionID) {
+	if err := requireIdleSession(items); err != nil || h.subagents.busy(sessionID) || h.workers.HasBackgroundTerminals(sessionID) {
 		return errChannelSessionBusy
 	}
 	prompt := channels.SessionPromptConfig{
