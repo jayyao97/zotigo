@@ -131,5 +131,5 @@ func (h *handler) handleUpdateDrain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeAPIJSON(w, 200, true)
+	writeAPIJSON(w, 200, !h.subagents.blocksUpdate())
 }

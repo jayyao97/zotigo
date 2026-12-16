@@ -89,3 +89,33 @@ func TestUpdateAPIRejectsWorkerTokenAndUnmanagedInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateDrainWaitsForDetachedChildAndUnreadReport(t *testing.T) {
+	h := &handler{updater: testUpdater(t), registry: newSessionRegistry()}
+	// The parent worker may already have been evicted.
+	g := h.subagents.group("parent", true)
+	defer h.subagents.stop("parent", "", "")
+	check := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.handleUpdateDrain(rec, httptest.NewRequest("POST", "/updates/drain", nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"data":`+want) {
+			t.Fatalf("expected %s: %s", want, rec.Body.String())
+		}
+	}
+	child := &childAgent{delivery: &childDelivery{detached: true, notify: func(context.Context, childStatus) {}}}
+	g.mu.Lock()
+	g.active = map[*childAgent]bool{child: true}
+	g.children["child"] = child
+	g.mu.Unlock()
+	check("false")
+	g.mu.Lock()
+	delete(g.active, child)
+	child.delivery.result = &childStatus{Status: "completed"}
+	g.mu.Unlock()
+	check("false")
+	g.mu.Lock()
+	child.delivery.notify = nil
+	g.mu.Unlock()
+	check("true")
+}

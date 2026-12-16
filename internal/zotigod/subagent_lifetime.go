@@ -77,6 +77,37 @@ func (g *childGroup) expire(now time.Time) bool {
 	return true
 }
 
+// An idle parent may have left the worker registry entirely. Keep the
+// daemon alive until each child exits and its pending report is durable.
+func (m *childManager) blocksUpdate() bool {
+	m.mu.Lock()
+	groups := make([]*childGroup, 0, len(m.groups))
+	for _, g := range m.groups {
+		groups = append(groups, g)
+	}
+	m.mu.Unlock()
+	for _, g := range groups {
+		if g.blocksUpdate() {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *childGroup) blocksUpdate() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.active) > 0 {
+		return true
+	}
+	for _, child := range g.children {
+		if child.delivery != nil && child.delivery.notify != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *childManager) busy(id string) bool {
 	g := m.group(id, false)
 	if g == nil {

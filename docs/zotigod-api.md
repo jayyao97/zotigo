@@ -1422,7 +1422,8 @@ Cancel requests cancellation while waiting for idle, before activation begins.
 No request accepts a shell command, repository URL, filesystem prefix or arbitrary source revision.
 
 `POST /updates/drain` is used by the host updater during a waiting job. It closes input
-admission and returns a boolean indicating whether existing turns and human requests have finished.
+admission and returns true once turns, human requests and active subagents have finished.
+Unread background reports must be queued or consumed before the daemon can restart.
 It rejects calls without a waiting job. See [application updates](application-updates.md) for
 release metadata, compatibility, host ownership and recovery details.
 
