@@ -46,7 +46,7 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
   网页搜索（Tavily 或 DeepSeek）和网页抓取，子 Agent，以及让 Agent
   读取其他会话、向其发送消息或创建新会话的会话工具。
 - [多轮子 Agent](docs/zh-CN/configuration.md#多轮子-agent) 支持 Codex 和 Zotigo
-  在同一轮任务里请同一个 Reviewer 复查，可指定 Profile 或模型、工作目录和超时。
+  在同一会话中跨轮请同一个 Reviewer 复查，可指定 Profile 或模型、工作目录和超时。
   审批在父会话中处理。工作区会话、独立会话和已授权的频道会话都支持这一用法。
 - 审批模式：手动（Manual）、自动（Auto，高风险调用由 LLM 安全分类器审核）
   和完全访问（Full access）。

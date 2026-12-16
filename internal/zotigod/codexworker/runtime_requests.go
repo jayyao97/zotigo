@@ -77,7 +77,7 @@ func (r *Runtime) executeCodexRuntimeTool(ctx context.Context, message codexapp.
 	if r.writer == nil || r.runtimeToolResults == nil {
 		return &codexRequestFatalError{err: errors.New("channel runtime tool transport is unavailable")}
 	}
-	if sessionTool && params.Tool == "spawn_subagent" {
+	if sessionTool && (params.Tool == "spawn_subagent" || params.Tool == "send_subagent_message") {
 		r.childTurn = params.TurnID
 	}
 	requestContext := r.activeRequestContext.Clone()

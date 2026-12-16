@@ -234,9 +234,10 @@ same reviewer to check again.” Use a profile available to the parent session.
 For Codex, start a new session after upgrading so the thread receives the tools.
 
 The reviewer starts with the task description and defaults to the parent’s
-working directory. It keeps its own history between reviews within the current parent
-turn. Each round appears in the parent's timeline. Stopping or finishing the
-parent turn releases its reviewers. Child conversations cannot resume after a
+working directory. It keeps its own history between reviews in the same session. Each round
+appears in the parent's timeline. A completed reviewer stays available for an
+hour of inactivity under the same caller, workspace and approval settings.
+Use `list_subagents` to find it or `close_subagent` to release it. Child conversations cannot resume after a
 daemon restart. To request a re-review, the parent uses `send_subagent_message`
 with the original `subagent_id`. In a workspace, for work that needs an independent entry
 in the session list, use `create_session` and follow up with
@@ -256,8 +257,7 @@ callbacks cannot start children. Codex also has its own native agents.
   in the parent session with the child's name, subject to the parent's
   approval policy. A read-only Codex child cannot escalate its sandbox.
 - On launch, `timeout_ms` sets the limit per round, including approval time.
-  The default is 30 minutes and the maximum is 60 minutes. The whole group
-  expires one hour after creation. The separate timeout on `wait_subagent`
+  The default is 30 minutes and the maximum is 60 minutes. The separate timeout on `wait_subagent`
   controls polling and leaves the child running.
 
 ## Subagent reports

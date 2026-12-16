@@ -261,7 +261,7 @@ func TestManagedChildReportPages(t *testing.T) {
 	group := childGroup{ctx: context.Background(), children: map[string]*childAgent{"id": {done: done, status: childStatus{Report: text}}}}
 	var joined string
 	for {
-		page, err := group.wait(t.Context(), waitInput{ID: "id", Offset: len(joined)})
+		page, err := group.wait(t.Context(), waitInput{ID: "id", Offset: len(joined)}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +277,7 @@ func TestManagedChildReportPages(t *testing.T) {
 	if text != joined {
 		t.Fatal("lost report content")
 	}
-	if _, err := group.wait(t.Context(), waitInput{ID: "id", Offset: 1}); err == nil {
+	if _, err := group.wait(t.Context(), waitInput{ID: "id", Offset: 1}, ""); err == nil {
 		t.Fatal("accepted mid-rune offset")
 	}
 }
@@ -641,6 +641,17 @@ func TestChannelSubagentAuthorization(t *testing.T) {
 		t.Fatal(status)
 	}
 	f.status("wait_subagent", "again", id)
+	other := origin.Clone()
+	other.Actor.ID = "different"
+	f.nextTurn("channel:bot:other", "other-turn", other)
+	if list, err := f.call("list_subagents", "list", struct{}{}); err != nil || strings.Contains(list, child.ID) {
+		t.Fatalf("another sender saw children %s %v", list, err)
+	}
+	if _, err := f.call("wait_subagent", "foreign", id); err == nil {
+		t.Fatal("another sender could read the report")
+	}
+	f.nextTurn("channel:bot:back", "back-turn", origin)
+	f.status("wait_subagent", "owner-wait", id)
 	conv.Enabled = false
 	if _, err = store.PutConversation(ctx, conv); err != nil {
 		t.Fatal(err)
@@ -649,5 +660,64 @@ func TestChannelSubagentAuthorization(t *testing.T) {
 		if _, err = f.call(name, "denied", input); err == nil {
 			t.Fatal("revoked Channel allowed " + name)
 		}
+	}
+}
+
+func (f *childFixture) nextTurn(inputID, turn string, origin *protocol.RequestContext) {
+	f.t.Helper()
+	for _, item := range []session.DisplayItem{
+		{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: f.parent.TurnID}},
+		{ID: inputID, Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, RequestContext: origin}},
+		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: turn}},
+	} {
+		if _, err := f.h.store.AppendDisplayItem(f.t.Context(), f.parent.SessionID, item); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.parent.TurnID = turn
+}
+
+func TestReviewerAcrossParentTurns(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(data), "review again") && !strings.Contains(string(data), "prior report") {
+			t.Error("lost child history")
+		}
+		writeChildReport(w, "prior report")
+	})
+	first := f.status("spawn_subagent", "same-call", spawnInput{Name: "reviewer", Profile: "review", Message: "first"})
+	id := map[string]string{"subagent_id": first.ID}
+	if got := f.status("wait_subagent", "wait", id); got.Status != "completed" {
+		t.Fatal(got)
+	}
+	f.h.subagents.stop(f.parent.SessionID, f.parent.Generation, "")
+	f.nextTurn("next", "second", nil)
+	if list, err := f.call("list_subagents", "list", struct{}{}); err != nil || !strings.Contains(list, first.ID) {
+		t.Fatalf("lost reviewer %s %v", list, err)
+	}
+	next := map[string]string{"subagent_id": first.ID, "message": "review again"}
+	f.status("send_subagent_message", "same-call", next)
+	if got := f.status("wait_subagent", "wait", id); got.Status != "completed" || got.Round != 2 {
+		t.Fatal(got)
+	}
+	f.nextTurn("session_tool:other:command", "third", nil)
+	for name, args := range map[string]any{"close_subagent": id, "wait_subagent": id, "send_subagent_message": next} {
+		if _, err := f.call(name, "foreign", args); err == nil {
+			t.Fatal("delegated task accessed local child", name)
+		}
+	}
+}
+
+func TestReviewerIdleExpiry(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	first := f.status("spawn_subagent", "start", spawnInput{Name: "reviewer", Profile: "review", Message: "first"})
+	id := map[string]string{"subagent_id": first.ID}
+	f.status("wait_subagent", "wait", id)
+	group := f.h.subagents.group(f.parent.SessionID, false)
+	if group.expire(time.Now().Add(59*time.Minute)) || !group.expire(time.Now().Add(61*time.Minute)) {
+		t.Fatal("incorrect idle expiry")
+	}
+	if _, err := f.call("wait_subagent", "expired", id); err == nil {
+		t.Fatal("expired child was visible")
 	}
 }

@@ -48,8 +48,8 @@ Desktop, Web and iOS clients live in
   web search (Tavily or DeepSeek) and fetch, subagents, and session tools that
   let an agent read, message or create other sessions.
 - [Multi-round subagents](docs/configuration.md#multi-round-subagents) let
-  Codex and Zotigo ask the same reviewer to check successive fixes during a
-  turn. Choose a profile or model, working directory and timeout. Approve
+  Codex and Zotigo ask the same reviewer to check successive fixes across turns in a
+  session. Choose a profile or model, working directory and timeout. Approve
   actions in the parent session. Workspace, standalone and authorized Channel
   sessions all support this workflow.
 - Approval modes: Manual, Auto (risky calls reviewed by an LLM safety

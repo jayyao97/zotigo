@@ -1448,7 +1448,7 @@ New threads advertise only `send_session_message` for session messaging.
 | `spawn_subagent` | `{"name":"reviewer","profile":"review","message":"Check this diff"}` | Returns immediately with a `subagent_id` and round 1. |
 | `wait_subagent` | `{"subagent_id":"subagent_…","timeout_ms":10000}` | Returns the status, round and latest report or error. |
 | `send_subagent_message` | `{"subagent_id":"subagent_…","message":"Check the fix"}` | Starts another round on a completed child, keeping its history. |
-| `list_subagents` | `{}` | Lists this turn's children and their states without reports. |
+| `list_subagents` | `{}` | Lists this session's visible children and their states without reports. |
 | `close_subagent` | `{"subagent_id":"subagent_…"}` | Cancels outstanding work and releases the child runtime. |
 
 Omit runtime options to inherit the parent selection. A `profile` selects
@@ -1462,13 +1462,15 @@ working directories must stay within that workspace. Scheduled and trigger
 turns cannot use these tools. A locally delegated task can run children while its cross-session
 delegation restrictions stay in force.
 
-Each authenticated parent session, worker generation and turn owns a group.
-The daemon allows six live children and 64 total rounds per parent turn,
+Each authenticated parent session owns a group. Access requires matching workspace,
+policy, principal and delegation scope. Each round uses its current worker and turn
+for its approvals and timeline. The daemon allows six live children per session
+and 64 total rounds per parent turn,
 independent of cross-session write quotas. Launch accepts an existing `workdir`
 relative to the parent or absolute. Native profile resolution stays anchored
 to the parent. Launch `timeout_ms` applies to each round (1–3600000 ms,
-default 1800000), including approval time. A group expires after one hour. Closing the parent turn, stopping it or disconnecting
-the worker cancels the group. The parent timeline records `subagent` events
+default 1800000), including approval time. Completed children expire after one idle hour. The daemon retains
+their history across parent turns and idle worker restarts. A daemon restart clears them. The parent timeline records `subagent` events
 with a stable `subagent_id`, a one-based `round` and the parent
 `tool_call_id` for that round. Clients group by `subagent_id` and use
 `tool_call_id` for older events without this field. Tool calls and results inside

@@ -37,13 +37,12 @@ type childRuntime interface {
 
 type childOwner struct{ session, generation, turn string }
 
-// A group belongs to one authenticated parent turn, never to a model-provided
-// session ID. No child is inserted into the session store or workspace catalog.
+// A daemon group outlives individual turns and idle parent workers. No child is inserted into the session store or workspace catalog.
 type childManager struct {
 	service   context.Context
 	codex     codexapp.HostProvider
 	mu        sync.Mutex
-	groups    map[childOwner]*childGroup
+	groups    map[string]*childGroup
 	approvals sync.Map // approval ID -> *childApproval
 }
 
@@ -54,6 +53,7 @@ type childGroup struct {
 	approvalGate chan struct{}
 	children     map[string]*childAgent
 	receipts     map[string]childReceipt
+	receiptTurn  string
 }
 
 type childReceipt struct {
@@ -81,6 +81,9 @@ type childStatus struct {
 }
 
 type childAgent struct {
+	scope     string
+	owner     childOwner
+	idleSince time.Time
 	workspace string
 	root      string
 	dirInfo   os.FileInfo
@@ -95,47 +98,11 @@ type childAgent struct {
 }
 
 type childRound struct {
-	callID, message string
-	origin          *protocol.RequestContext
-	usage           protocol.Usage
-}
-
-func (m *childManager) stop(id, generation, turn string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for key, group := range m.groups {
-		if key.session == id && (generation == "" || generation == key.generation) && (turn == "" || turn == key.turn) {
-			group.cancel()
-			delete(m.groups, key)
-		}
-	}
-}
-
-func (m *childManager) group(key childOwner, create bool) *childGroup {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if group := m.groups[key]; group != nil || !create {
-		return group
-	}
-	if m.groups == nil {
-		m.groups = make(map[childOwner]*childGroup)
-	}
-	service := m.service
-	if service == nil {
-		service = context.Background()
-	}
-	// Bound retained context even if a parent never sends idle or disconnects.
-	ctx, cancel := context.WithTimeout(service, time.Hour)
-	group := &childGroup{ctx: ctx, approvalGate: make(chan struct{}, 1), cancel: cancel, children: make(map[string]*childAgent), receipts: make(map[string]childReceipt)}
-	m.groups[key] = group
-	context.AfterFunc(ctx, func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.groups[key] == group {
-			delete(m.groups, key)
-		}
-	})
-	return group
+	owner            childOwner
+	approveDirectory bool
+	callID, message  string
+	origin           *protocol.RequestContext
+	usage            protocol.Usage
 }
 
 type spawnInput struct {
@@ -157,7 +124,7 @@ type waitInput struct {
 	Offset  int      `json:"offset"`
 }
 
-// A child works inside the same turn. Channel senders need access to the
+// Channel senders need access to the
 // bound conversation, not the owner's cross-session messaging permission.
 // Fence admission against configuration changes, but never hold a Channel
 // configuration lock while waiting for a report, approval or cancellation.
@@ -201,7 +168,8 @@ func (h *handler) authorizedChildTool(ctx context.Context, caller sessionToolCal
 
 func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req wire.RuntimeToolRequest) (string, error) {
 	key := childOwner{caller.SessionID, caller.Generation, caller.TurnID}
-	group := h.subagents.group(key, req.Name == "spawn_subagent")
+	group := h.subagents.group(key.session, req.Name == "spawn_subagent")
+	scope := childScope(caller)
 	var result any
 	var err error
 	switch req.Name {
@@ -213,6 +181,9 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 		if group != nil {
 			group.mu.Lock()
 			for _, child := range group.children {
+				if child.scope != scope {
+					continue
+				}
 				status := child.status
 				status.Report = ""
 				list = append(list, status)
@@ -226,7 +197,7 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 		if err = decodeSessionToolArguments(req.Arguments, &input); err != nil {
 			return "", err
 		}
-		result, err = group.wait(ctx, input)
+		result, err = group.wait(ctx, input, scope)
 	case "close_subagent":
 		var input struct {
 			ID string `json:"subagent_id"`
@@ -234,7 +205,7 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 		if err = decodeSessionToolArguments(req.Arguments, &input); err != nil {
 			return "", err
 		}
-		result, err = group.closeChild(ctx, input.ID)
+		result, err = group.closeChild(ctx, input.ID, scope)
 	default:
 		result, err = h.startChildRound(ctx, key, caller, group, req)
 	}
@@ -245,9 +216,9 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 	return string(data), err
 }
 
-var errUnknownChild = errors.New("unknown subagent_id for this parent turn. Use list_subagents to find an active reviewer")
+var errUnknownChild = errors.New("unknown subagent_id for this session and caller. Use list_subagents to find an active reviewer")
 
-func (g *childGroup) wait(ctx context.Context, in waitInput) (any, error) {
+func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any, error) {
 	if g == nil {
 		return nil, errUnknownChild
 	}
@@ -273,7 +244,7 @@ func (g *childGroup) wait(ctx context.Context, in waitInput) (any, error) {
 	var rounds []<-chan struct{}
 	for _, id := range in.IDs {
 		child := g.children[id]
-		if child == nil {
+		if child == nil || child.scope != scope {
 			g.mu.Unlock()
 			return nil, errUnknownChild
 		}
@@ -297,8 +268,12 @@ wait:
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var results []childStatus
-	for _, id := range in.IDs {
-		status := g.children[id].status
+	for index, id := range in.IDs {
+		child := g.children[id]
+		if child == nil || child.done != rounds[index] {
+			return nil, errUnknownChild
+		}
+		status := child.status
 		if in.Offset > len(status.Report) || !utf8.ValidString(status.Report[in.Offset:]) {
 			return nil, errors.New("invalid report offset")
 		}
@@ -315,17 +290,18 @@ wait:
 	return map[string]any{"subagents": results}, nil
 }
 
-func (g *childGroup) closeChild(ctx context.Context, id string) (childStatus, error) {
+func (g *childGroup) closeChild(ctx context.Context, id, scope string) (childStatus, error) {
 	if g == nil {
 		return childStatus{}, errUnknownChild
 	}
 	g.mu.Lock()
 	child := g.children[id]
-	if child == nil {
+	if child == nil || child.scope != scope {
 		g.mu.Unlock()
 		return childStatus{}, errUnknownChild
 	}
 	child.cancel()
+	child.idleSince = time.Now()
 	child.status.Status = "closed"
 	child.status.Report = ""
 	status := child.status
@@ -379,6 +355,10 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	digest := toolDigest(req.Name, string(req.Arguments))
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.receiptTurn != key.turn {
+		clear(g.receipts)
+		g.receiptTurn = key.turn
+	}
 	if prev, ok := g.receipts[req.CallID]; ok {
 		if digest != prev.digest {
 			return zero, sessionlog.ErrCommandIDConflict
@@ -424,12 +404,12 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 		}
 		id = sessionlog.NewID("subagent")
 		child = &childAgent{
-			workspace: caller.WorkspaceID, dirInfo: info, expanded: expanded, policy: parent.ApprovalPolicy, prompt: parent.PromptConfig,
+			scope: childScope(caller), workspace: caller.WorkspaceID, dirInfo: info, expanded: expanded, policy: parent.ApprovalPolicy, prompt: parent.PromptConfig,
 			status: childStatus{ID: id, WorkDir: dir, TimeoutMS: timeout, Name: input.Name, Mode: input.Mode, Agent: runtime.Agent,
 				Profile: runtime.ProfileName, Model: runtime.Model, Effort: runtime.ReasoningEffort},
 			inbox: make(chan childRound, 1), released: make(chan struct{}),
 		}
-	} else if child == nil {
+	} else if child == nil || child.scope != childScope(caller) {
 		return zero, errUnknownChild
 	} else if child.workspace != caller.WorkspaceID || child.policy != caller.Stored.ApprovalPolicy || child.prompt != caller.Stored.PromptConfig {
 		return zero, errors.New("parent constraints changed; start a fresh child")
@@ -453,7 +433,7 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	if g.ctx.Err() != nil || !h.workers.Matches(key.session, key.generation) || h.workers.InputStopping(key.session) {
 		return zero, errors.New("parent no longer active")
 	}
-	round := childRound{callID: req.CallID, message: input.Message, origin: caller.Origin.Clone()}
+	round := childRound{owner: key, approveDirectory: child.expanded && child.owner.turn != key.turn, callID: req.CallID, message: input.Message, origin: caller.Origin.Clone()}
 	status := child.status
 	status.Status = "running"
 	status.Report, status.ReportPath, status.ReportError = "", "", ""
@@ -466,8 +446,10 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 		childCtx, child.cancel = context.WithCancel(g.ctx)
 		child.root = root
 		g.children[id] = child
-		go h.runChild(childCtx, key, g, child, runtime)
+		go h.runChild(childCtx, g, child, runtime)
 	}
+	child.owner = key
+	child.idleSince = time.Time{}
 	child.status = status
 	child.done = make(chan struct{})
 	g.receipts[req.CallID] = childReceipt{digest, status}
@@ -534,7 +516,7 @@ func (h *handler) childDisplay(ctx context.Context, key childOwner, status child
 	return err
 }
 
-func (h *handler) runChild(ctx context.Context, key childOwner, g *childGroup, child *childAgent, cfg Session) {
+func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent, cfg Session) {
 	defer close(child.released)
 	var runtime childRuntime
 	defer func() {
@@ -558,10 +540,11 @@ func (h *handler) runChild(ctx context.Context, key childOwner, g *childGroup, c
 		g.mu.Lock()
 		status := child.status
 		g.mu.Unlock()
+		key := round.owner
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(status.TimeoutMS)*time.Millisecond)
 		approve := h.childApprover(key, g, child, round)
 		var err error
-		if runtime == nil && child.expanded && child.policy != agent.ApprovalPolicyBypass {
+		if round.approveDirectory && child.policy != agent.ApprovalPolicyBypass {
 			err = approveChildDirectory(runCtx, status, approve)
 		}
 		if err == nil {
@@ -611,6 +594,7 @@ func (h *handler) runChild(ctx context.Context, key childOwner, g *childGroup, c
 			status.Status = "completed"
 		}
 		child.status = status
+		child.idleSince = time.Now()
 		if g.ctx.Err() == nil {
 			recordCtx, finish := context.WithTimeout(g.ctx, 5*time.Second)
 			if recordErr := h.childDisplay(recordCtx, key, status, round, false); recordErr != nil && h.logger != nil {
