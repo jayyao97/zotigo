@@ -289,6 +289,9 @@ type sessionInputConstraints struct {
 }
 
 func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, commandID string, text string, images []sessionlog.MessageImage, selectedSkills []string, expectedTurnID string, steeringOnly bool, startOnly bool, constraints *sessionInputConstraints) (wire.Command, error) {
+	if h.mainDisabled(id) {
+		return wire.Command{}, errSessionUnavailable
+	}
 	h.updateMu.RLock()
 	defer h.updateMu.RUnlock()
 	if h.updater != nil && h.updater.Draining() {
@@ -350,6 +353,7 @@ func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, comm
 			request.RequiredPromptRevision = constraints.promptRevision
 			request.RequirePromptRevision = true
 		}
+		h.attachMainContext(ctx, id, &request)
 		submission, err = h.workers.BeginInput(id, request)
 		if err != nil {
 			return err

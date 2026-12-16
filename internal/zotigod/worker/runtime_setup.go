@@ -55,6 +55,7 @@ type Runtime struct {
 	skills           *skills.SkillManager
 	store            zotigosession.Store
 	agent            *agent.Agent
+	mainContext      *mainUserContext
 	runner           *runner.Runner
 	transport        *workerRuntimeTransport
 	display          *sessionlog.Log
@@ -140,6 +141,7 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		"worker":         true,
 	})
 	display := sessionlog.NewLog(cfg.SessionID, sessionlog.StoredItemSource{Store: cfg.Store})
+	observer = &generationMeter{Observer: observer, display: display}
 	display.Delta = cfg.SendDelta
 	display.Persisted = cfg.NotifyDisplayItem
 	display.Wake = func(context.Context) {
@@ -201,24 +203,27 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	workspaceTools := sess.Capabilities.SessionToolsVersion >= 1 && cfg.WorkspaceID != ""
 	instructions := sess.PromptConfig.AgentInstructions
 	if cfg.RuntimeTools != nil {
-		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.SessionGuidance(cfg.SessionID))
+	}
+	systemPrompt := wiring.NewSystemPromptBuilder(wiring.PromptConfig{
+		SessionID: cfg.SessionID, WorkspaceID: cfg.WorkspaceID, WorkDir: cwd,
+		SkillManager: skills, AgentInstructions: instructions,
+	})
+	userContext := wiring.NewUserContextBuilder(wiring.PromptConfig{
+		WorkDir: cwd, IncludeProjectInstructions: true,
+	})
+	var mainContext *mainUserContext
+	if cfg.SessionID == workerbase.MainSessionID {
+		systemPrompt.StaticPrompt = workerbase.MainSystemPrompt
+		mainContext = newMainUserContext(userContext, cwd)
 	}
 	ag, err := wiring.NewAgent(wiring.AgentConfig{
-		Config:      appConfig,
-		ProfileName: profileName,
-		Profile:     profile,
-		Executor:    localExec,
-		PromptBuilder: wiring.NewSystemPromptBuilder(wiring.PromptConfig{
-			SessionID:         cfg.SessionID,
-			WorkspaceID:       cfg.WorkspaceID,
-			WorkDir:           cwd,
-			SkillManager:      skills,
-			AgentInstructions: instructions,
-		}),
-		UserContextBuilder: wiring.NewUserContextBuilder(wiring.PromptConfig{
-			WorkDir:                    cwd,
-			IncludeProjectInstructions: true,
-		}),
+		Config:               appConfig,
+		ProfileName:          profileName,
+		Profile:              profile,
+		Executor:             localExec,
+		PromptBuilder:        systemPrompt,
+		UserContextBuilder:   userContext,
 		ApprovalPolicy:       approvalPolicy,
 		TranscriptDir:        transcriptDir,
 		SafeDirs:             skills.Dirs(),
@@ -271,7 +276,11 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
 	if cfg.RuntimeTools != nil {
-		for _, spec := range workerbase.VisibleSessionTools(workspaceTools) {
+		specs := workerbase.VisibleSessionTools(workspaceTools)
+		if workspaceTools && cfg.SessionID == workerbase.MainSessionID {
+			specs = workerbase.MainSessionTools()
+		}
+		for _, spec := range specs {
 			ag.RegisterTool(&workerbase.SessionRuntimeTool{Spec: spec, Client: cfg.RuntimeTools, TurnID: display.CurrentTurnID})
 		}
 	}
@@ -292,6 +301,7 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		skills:        skills,
 		store:         cfg.Store,
 		agent:         ag,
+		mainContext:   mainContext,
 		transport:     transport,
 		display:       display,
 		observer:      observer,

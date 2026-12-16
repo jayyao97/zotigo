@@ -22,21 +22,24 @@ type Log struct {
 	Barrier   func(context.Context) error
 	Delta     func(wire.DisplayDelta)
 
-	mu            sync.Mutex
-	turnID        string
-	turnStarted   time.Time
-	turnUsage     protocol.Usage
-	hasChildren   bool
-	childUsage    protocol.Usage
-	runUsage      protocol.Usage
-	terminalID    string
-	terminal      string
-	block         *displayBlock
-	toolCalls     map[string]chan struct{}
-	toolCallErr   map[string]error
-	steering      map[string]wire.Command
-	steeringOrder []string
-	deltaMuted    bool
+	mu              sync.Mutex
+	turnID          string
+	turnStarted     time.Time
+	measuredRuntime *zotigosession.DisplayRuntime
+	generations     []protocol.GenerationUsage
+	firstTextMS     *int64
+	turnUsage       protocol.Usage
+	hasChildren     bool
+	childUsage      protocol.Usage
+	runUsage        protocol.Usage
+	terminalID      string
+	terminal        string
+	block           *displayBlock
+	toolCalls       map[string]chan struct{}
+	toolCallErr     map[string]error
+	steering        map[string]wire.Command
+	steeringOrder   []string
+	deltaMuted      bool
 }
 
 type displayBlock struct {
@@ -62,6 +65,11 @@ func (l *Log) startTurn(ctx context.Context, runtime *zotigosession.DisplayRunti
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.turnStarted = time.Now()
+	l.measuredRuntime = nil
+	if runtime != nil && runtime.MeasureCalls {
+		l.measuredRuntime = runtime
+	}
+	l.generations, l.firstTextMS = nil, nil
 	l.turnUsage = protocol.Usage{}
 	l.hasChildren = false
 	l.childUsage = protocol.Usage{}
@@ -318,7 +326,7 @@ func (l *Log) Interrupt(ctx context.Context, reason string) error {
 	}
 	turnID := l.turnID
 	usage := l.finalUsageLocked()
-	_, err := l.AppendItem(ctx, zotigosession.DisplayItem{
+	_, err := l.appendTerminalLocked(ctx, zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted,
 		Turn: &zotigosession.DisplayTurn{
 			ID:         l.turnID,
@@ -349,6 +357,12 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 		return nil
 	}
 
+	if l.measuredRuntime != nil {
+		if part := event.ContentPartDelta; l.firstTextMS == nil && part != nil && (part.Type == "" || part.Type == protocol.ContentTypeText) && part.Text != "" {
+			elapsed := time.Since(l.turnStarted).Milliseconds()
+			l.firstTextMS = &elapsed
+		}
+	}
 	switch event.Type {
 	case protocol.EventTypeContentDelta:
 		if event.ContentPartDelta == nil || event.ContentPartDelta.Text == "" {
@@ -546,7 +560,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 		if usage != (protocol.Usage{}) {
 			usagePointer = &usage
 		}
-		_, err := l.AppendItem(ctx, zotigosession.DisplayItem{
+		_, err := l.appendTerminalLocked(ctx, zotigosession.DisplayItem{
 			Type: zotigosession.DisplayItemTurnCompleted,
 			Turn: &zotigosession.DisplayTurn{
 				ID:                   l.turnID,
@@ -606,7 +620,7 @@ func (l *Log) failLocked(ctx context.Context, err error) error {
 		return appendErr
 	}
 	turnID := l.turnID
-	_, appendErr := l.AppendItem(ctx, zotigosession.DisplayItem{
+	_, appendErr := l.appendTerminalLocked(ctx, zotigosession.DisplayItem{
 		Type:  zotigosession.DisplayItemTurnFailed,
 		Error: errText,
 		Turn: &zotigosession.DisplayTurn{
@@ -687,6 +701,19 @@ func (l *Log) completeToolCallLocked(toolCallID string, err error) {
 
 // AppendItem writes one item to the durable log and notifies the daemon. It is
 // exported only because a daemon-side test drives it directly.
+func (l *Log) appendTerminalLocked(ctx context.Context, item zotigosession.DisplayItem) (zotigosession.DisplayItem, error) {
+	if l.measuredRuntime != nil {
+		if l.hasChildren && l.childUsage.TotalTokens > 0 {
+			usage := l.childUsage
+			item.Turn.ChildUsage = &usage
+		}
+		item.Turn.Generations = l.generations
+		item.Turn.FirstTextMS = l.firstTextMS
+		item.Turn.Runtime = l.measuredRuntime
+	}
+	return l.AppendItem(ctx, item)
+}
+
 func (l *Log) AppendItem(ctx context.Context, item zotigosession.DisplayItem) (zotigosession.DisplayItem, error) {
 	if item.Type == zotigosession.DisplayItemAssistantMessage {
 		item.BeforeInputID = l.beforeInputIDLocked()
@@ -795,4 +822,31 @@ func (l *Log) ManagedUsage() protocol.Usage {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.childUsage
+}
+
+// RecordGeneration tracks observed costs without copying prompts or results.
+func (l *Log) RecordGeneration(turn, stage, model string, elapsed time.Duration, usage *protocol.Usage, failed bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.measuredRuntime == nil || turn == "" || turn != l.turnID {
+		return
+	}
+	index := 0
+	for index < len(l.generations) && (l.generations[index].Stage != stage || l.generations[index].Model != model) {
+		index++
+	}
+	if index == len(l.generations) {
+		l.generations = append(l.generations, protocol.GenerationUsage{Stage: stage, Model: model})
+	}
+	entry := &l.generations[index]
+	entry.Calls++
+	entry.DurationMS += elapsed.Milliseconds()
+	if failed {
+		entry.Failures++
+	}
+	if usage == nil || *usage == (protocol.Usage{}) {
+		entry.Missing++
+	} else {
+		entry.Usage = entry.Usage.Add(usage.Normalized())
+	}
 }

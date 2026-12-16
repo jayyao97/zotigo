@@ -147,7 +147,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest) (w
 	if err != nil {
 		return wire.Command{}, err
 	}
-	if err := r.startMessageTurn(ctx, stored.ID, stored.Sequence, stored.Message); err != nil {
+	if err := r.startMessageTurnWithContext(ctx, stored.ID, stored.Sequence, stored.Message, request); err != nil {
 		return wire.Command{}, err
 	}
 	return stored, nil

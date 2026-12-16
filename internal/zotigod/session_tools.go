@@ -28,6 +28,8 @@ import (
 )
 
 type sessionToolCaller struct {
+	Instruction                    string
+	Destination                    string
 	SessionID, TurnID, WorkspaceID string
 	Generation                     string
 	Origin                         *protocol.RequestContext
@@ -70,6 +72,9 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 		}
 		if item.Type == session.DisplayItemTurnStarted && item.Turn != nil && item.Turn.ID == turnID {
 			input = pending
+			if id == workerbase.MainSessionID && pending != nil {
+				caller.Instruction = reviewText(pending.Command.Text, 4096)
+			}
 			started = true
 		}
 		// Steering from the same principal preserves the turn's authority. Do
@@ -89,6 +94,9 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 					return caller, errors.New("trigger steering has no matching host receipt")
 				}
 				continue
+			}
+			if id == workerbase.MainSessionID {
+				caller.Instruction = reviewText(caller.Instruction+"\n"+item.Command.Text, 8192)
 			}
 			if input == nil || input.Command == nil ||
 				strings.HasPrefix(item.ID, "session_tool:") ||
@@ -220,7 +228,15 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 	}
 	request.Name = workerbase.SessionToolName(request.Name)
 	var spec *workerbase.RuntimeToolSpec
-	for _, candidate := range workerbase.SessionToolSpecs() {
+	if h.mainDisabled(id) {
+		return "", errors.New("main agent is disabled")
+	}
+	main := id == workerbase.MainSessionID
+	specs := workerbase.SessionToolSpecs()
+	if main {
+		specs = workerbase.MainSessionTools()
+	}
+	for _, candidate := range specs {
 		if candidate.Name == request.Name {
 			copy := candidate
 			spec = &copy
@@ -286,6 +302,12 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			return errors.New("stale runtime tool worker")
 		}
 		destination := caller.WorkspaceID
+		if request.Name == "send_session_message" {
+			destination, err = h.mainDestination(ctx, caller, queueTarget)
+			if err != nil {
+				return err
+			}
+		}
 		if request.Name == "create_session" || request.Name == "list_runtimes" {
 			var routing struct {
 				WorkspaceID string `json:"workspace_id"`
@@ -332,18 +354,36 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			result, err = h.updateScheduleTool(ctx, fresh, request)
 		case "delete_schedule":
 			result, err = h.deleteScheduleTool(ctx, fresh, request)
+		case "update_task":
+			result, err = h.updateMainTask(ctx, fresh, request)
+		case "create_workspace":
+			if err := requireLocalUserTurn(fresh); err != nil {
+				return err
+			}
+			result, err = h.createMainWorkspace(ctx, request)
 		case "list_runtimes":
 			dir := fresh.Stored.WorkingDirectory
 			if destination != fresh.WorkspaceID {
 				dir = spaces[destination].RootPath
 			}
-			result, err = h.listToolRuntimes(ctx, dir, request.Arguments)
+			runtimes, loadErr := h.listToolRuntimes(ctx, dir, request.Arguments)
+			if loadErr != nil {
+				return loadErr
+			}
+			if main && requireLocalUserTurn(fresh) == nil {
+				runtimes["projects"], err = h.mainProjects(ctx)
+			}
+			result = runtimes
 		case "list_sessions":
 			result, err = h.listToolSessions(ctx, caller, request.Arguments)
 		case "read_session":
 			result, err = h.readToolSession(ctx, caller, request.Arguments)
 		default:
+			caller.Destination = destination
 			result, err = h.writeToolSession(ctx, caller, request)
+			if err == nil && main && requireLocalUserTurn(fresh) == nil {
+				h.trackMainDispatch(ctx, fresh, request, result)
+			}
 		}
 		return err
 	}
@@ -450,6 +490,8 @@ func (h *handler) authorizeToolTarget(ctx context.Context, caller sessionToolCal
 }
 
 type toolSessionSummary struct {
+	Summary              string       `json:"session_summary,omitempty"`
+	SummarySequence      uint64       `json:"summarized_through,omitempty"`
 	Archived             bool         `json:"archived"`
 	ID                   string       `json:"session_id"`
 	Title                string       `json:"title,omitempty"`
@@ -501,6 +543,26 @@ func (h *handler) listToolSessions(ctx context.Context, caller sessionToolCaller
 	results, next, err := h.discoverToolSessions(ctx, caller, req, window)
 	if err != nil {
 		return nil, err
+	}
+	// Keep bounded session summaries available outside the recent snapshot.
+	// Never expand the original discovery scope or a time-filtered lookup.
+	if caller.SessionID == workerbase.MainSessionID && h.mainEnabled() && caller.Origin == nil && window.Since == nil && window.Until == nil && len(results) > 0 {
+		ids := make([]string, 0, len(results))
+		for _, row := range results {
+			ids = append(ids, row.ID)
+		}
+		activities, err := h.catalog.MainActivity(ctx, caller.SessionID, workspace.MainActivityQuery{SessionIDs: ids, Limit: len(ids)})
+		if err == nil {
+			byID := make(map[string]workspace.SessionActivity, len(activities))
+			for _, a := range activities {
+				byID[a.ID] = a
+			}
+			for i, row := range results {
+				a := byID[row.ID]
+				results[i].Summary = reviewText(a.Summary, 320)
+				results[i].SummarySequence = a.Summarized
+			}
+		}
 	}
 	return map[string]any{"sessions": results, "next_after_id": next}, nil
 }
@@ -616,6 +678,7 @@ func (h *handler) readToolSession(ctx context.Context, caller sessionToolCaller,
 }
 
 type sessionToolWriteInput struct {
+	taskInput
 	Agent           string              `json:"agent,omitempty"`
 	Model           string              `json:"model,omitempty"`
 	Profile         string              `json:"profile,omitempty"`
@@ -629,6 +692,7 @@ type sessionToolWriteInput struct {
 }
 
 type sessionToolOperation struct {
+	Destination     string                   `json:"destination,omitempty"`
 	ApprovalPolicy  agent.ApprovalPolicy     `json:"approval_policy"`
 	PromptConfig    session.PromptConfig     `json:"prompt_config"`
 	WorkspaceID     string                   `json:"workspace_id"`
@@ -656,6 +720,9 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	}
 	var input sessionToolWriteInput
 	if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
+		return nil, err
+	}
+	if err := h.validateTask(ctx, caller, input.taskInput); err != nil {
 		return nil, err
 	}
 	text := input.Text
@@ -713,6 +780,9 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	dir := filepath.Join(root, "runtime-tool-operations", turnKey)
 	path := filepath.Join(dir, callKey+".json")
 	operation := sessionToolOperation{ApprovalPolicy: caller.Stored.ApprovalPolicy, PromptConfig: caller.Stored.PromptConfig, WorkspaceID: caller.WorkspaceID, SourceSessionID: caller.SessionID, SourceTurnID: caller.TurnID, CallID: request.CallID, Name: request.Name, Input: input, TargetID: input.SessionID, Origin: caller.Origin}
+	if request.Name == "send_message" && caller.Destination != caller.WorkspaceID {
+		operation.Destination = caller.Destination
+	}
 	if request.Name == "create_session" {
 		operation.TargetID = "sess_tool_" + toolDigest(turnKey, callKey)
 	}
@@ -722,7 +792,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		if err = json.Unmarshal(data, &existing); err != nil {
 			return nil, err
 		}
-		if existing.SourceSessionID != operation.SourceSessionID || existing.SourceTurnID != operation.SourceTurnID || existing.CallID != operation.CallID || existing.Name != operation.Name || !reflect.DeepEqual(existing.Input, input) || existing.TargetID != operation.TargetID {
+		if existing.SourceSessionID != operation.SourceSessionID || existing.SourceTurnID != operation.SourceTurnID || existing.CallID != operation.CallID || existing.Name != operation.Name || !reflect.DeepEqual(existing.Input, input) || existing.TargetID != operation.TargetID || existing.Destination != operation.Destination {
 			return nil, sessionlog.ErrCommandIDConflict
 		}
 		operation = existing
@@ -752,6 +822,9 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		}
 	}
 	targetScope := caller
+	if operation.Destination != "" {
+		targetScope.WorkspaceID = operation.Destination
+	}
 	if operation.Name == "create_session" {
 		targetScope.WorkspaceID = input.WorkspaceID
 	}
@@ -1027,7 +1100,7 @@ func (h *handler) selectToolRuntime(ctx context.Context, child *Session, in sess
 	}
 }
 
-func (h *handler) listToolRuntimes(ctx context.Context, dir string, raw json.RawMessage) (any, error) {
+func (h *handler) listToolRuntimes(ctx context.Context, dir string, raw json.RawMessage) (map[string]any, error) {
 	var input struct {
 		WorkspaceID string `json:"workspace_id"`
 	}

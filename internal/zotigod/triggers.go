@@ -15,6 +15,7 @@ import (
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 func triggerPolicy(stored *session.Session) string {
@@ -67,6 +68,7 @@ func requireLocalUserTurn(caller sessionToolCaller) error {
 }
 
 type followUpInput struct {
+	taskInput
 	Title        string `json:"title"`
 	OnFire       string `json:"on_fire"`
 	TTL          int    `json:"expires_in_seconds"`
@@ -108,7 +110,7 @@ func (h *handler) createCallback(ctx context.Context, caller sessionToolCaller, 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"trigger_id": value.ID, "callback_url": h.callbackBaseURL + "/triggers/" + value.ID + "/fire", "callback_token": token, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}, nil
+	return taskReceipt(value, map[string]any{"trigger_id": value.ID, "callback_url": h.callbackBaseURL + "/triggers/" + value.ID + "/fire", "callback_token": token, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
 }
 
 func (h *handler) watchSession(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest) (any, error) {
@@ -152,7 +154,7 @@ func (h *handler) watchSession(ctx context.Context, caller sessionToolCaller, re
 	if value.State == "pending" {
 		go h.reconcileSessionWatches(context.Background(), value.WatchSessionID)
 	}
-	return map[string]any{"trigger_id": value.ID, "watch_session_id": value.WatchSessionID, "watch_command_id": value.BoundCommandID, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}, nil
+	return taskReceipt(value, map[string]any{"trigger_id": value.ID, "watch_session_id": value.WatchSessionID, "watch_command_id": value.BoundCommandID, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
 }
 
 // The ID derives from the tool call, so a replayed call returns the original receipt.
@@ -162,6 +164,17 @@ func (h *handler) registerTrigger(ctx context.Context, caller sessionToolCaller,
 	value.Title, value.OnFire, value.TTL, value.DeliveryMode = input.Title, input.OnFire, input.TTL, input.DeliveryMode
 	value.Policy = triggerPolicy(caller.Stored)
 	value.ExpiresAt = time.Now().UTC().Add(time.Duration(input.TTL) * time.Second)
+	if h.mainDisabled(caller.SessionID) {
+		return workspace.Trigger{}, "", errors.New("main agent is disabled")
+	}
+	if caller.SessionID == workerbase.MainSessionID && value.DeliveryMode == "queue" {
+		if err := h.validateTask(ctx, caller, input.taskInput); err != nil {
+			return workspace.Trigger{}, "", err
+		}
+		initTask(caller, request, input, &value)
+	} else if input.taskInput != (taskInput{}) {
+		return workspace.Trigger{}, "", errors.New("task fields require Main Agent queue mode")
+	}
 	return h.catalog.CreateTrigger(ctx, value)
 }
 
@@ -170,10 +183,17 @@ func (h *handler) listTriggers(ctx context.Context, caller sessionToolCaller, re
 		return nil, err
 	}
 	var input struct {
-		IncludeHistory bool `json:"include_history"`
+		IncludeHistory bool   `json:"include_history"`
+		TaskID         string `json:"task_id"`
 	}
 	if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
 		return nil, err
+	}
+	if input.TaskID != "" {
+		if caller.SessionID != workerbase.MainSessionID {
+			return nil, errors.New("task lookup requires Main Agent")
+		}
+		return h.mainTaskDetails(ctx, caller.SessionID, input.TaskID)
 	}
 	items, err := h.triggerViews(ctx, caller.SessionID, input.IncludeHistory, "")
 	if err != nil {
@@ -308,13 +328,29 @@ func (h *handler) handleFireTrigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAPIJSON(w, 202, map[string]string{"state": "accepted"})
-	go func() { _ = h.dispatchQueuedInputs(value.SessionID, false, false) }()
+	if value.Review == nil {
+		go func() { _ = h.dispatchQueuedInputs(value.SessionID, false, false) }()
+	}
 }
 
 // The caller holds the destination session queue lock.
 func (h *handler) enqueueTrigger(ctx context.Context, value workspace.Trigger, callbackText string) (bool, error) {
 	if _, err := h.validateTriggerTarget(ctx, value); err != nil {
 		return false, err
+	}
+	if value.Review != nil {
+		inserted, err := h.catalog.FireTrigger(ctx, value.ID, callbackText, nil)
+		if inserted && err == nil {
+			select {
+			case h.mainWake <- struct{}{}:
+			default:
+			}
+		}
+		// No input was inserted into the foreground queue.
+		return false, err
+	}
+	if h.mainDisabled(value.SessionID) {
+		return false, errors.New("main agent is disabled")
 	}
 	text := triggerPrompt(value.OnFire, callbackText)
 	rows, err := h.catalog.QueuedInputs(ctx, value.SessionID)
@@ -368,6 +404,10 @@ func (h *handler) triggerViews(ctx context.Context, sessionID string, history bo
 	if err != nil {
 		return nil, err
 	}
+	versions, err := h.catalog.TaskVersions(ctx, sessionID, values)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]map[string]any, 0, len(values))
 	for _, value := range values {
 		callbackState, err := h.triggerDeliveryState(ctx, value)
@@ -381,6 +421,16 @@ func (h *handler) triggerViews(ctx context.Context, sessionID string, history bo
 		}
 		if value.WatchSessionID != "" {
 			item["watch_session_id"] = value.WatchSessionID
+		}
+		if value.Review != nil {
+			item["review"] = value.Review
+			if history := versions[value.Review.TaskID]; len(history) > 0 {
+				task := history[0]
+				item["current_version"] = task.Version
+				item["task_state"] = task.State
+				item["current_goal"] = reviewText(task.Goal, 400)
+				item["current"] = task.Current(value.Review)
+			}
 		}
 		items = append(items, item)
 	}
@@ -396,6 +446,12 @@ func (h *handler) triggerDeliveryState(ctx context.Context, value workspace.Trig
 		return "waiting", nil
 	case "cancelled", "expired":
 		return value.State, nil
+	}
+	if value.Review != nil {
+		if value.Review.State == "running" {
+			return "queued", nil
+		}
+		return value.Review.State, nil
 	}
 	row, err := h.catalog.QueuedInputByID(ctx, value.SessionID, "trigger:"+value.ID)
 	if err != nil {

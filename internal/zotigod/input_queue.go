@@ -28,6 +28,10 @@ type queuedInputResponse struct {
 }
 
 func (h *handler) handleInputQueue(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method == http.MethodPost && h.mainDisabled(id) {
+		writeAPIError(w, 409, "Main Agent is disabled")
+		return
+	}
 	if h.catalog == nil {
 		writeAPIError(w, 503, "queue storage unavailable")
 		return
@@ -483,6 +487,9 @@ func (h *handler) submitQueuedInputs(ctx context.Context, id string, rows []work
 }
 
 func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, startOnly bool, delegated *sessionToolOperation) error {
+	if h.mainDisabled(id) {
+		return errSessionUnavailable
+	}
 	h.updateMu.RLock()
 	defer h.updateMu.RUnlock()
 	command, err := mergeQueuedInputs(rows)
@@ -534,6 +541,9 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 				}
 			}
 			if err == nil {
+				if delegated == nil {
+					h.attachMainContext(ctx, id, &request)
+				}
 				submission, err = h.workers.BeginInput(id, request)
 			}
 			if err == nil {

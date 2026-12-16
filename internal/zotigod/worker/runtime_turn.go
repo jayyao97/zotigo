@@ -116,6 +116,10 @@ func isStaleTurnUserInputError(err error) bool {
 }
 
 func (r *Runtime) startMessageTurn(ctx context.Context, commandID string, commandSequence uint64, command *wire.MessageCommandPayload) error {
+	return r.startMessageTurnWithContext(ctx, commandID, commandSequence, command, wire.InputRequest{MainContextGaps: map[string]bool{"task": true, "session": true}})
+}
+
+func (r *Runtime) startMessageTurnWithContext(ctx context.Context, commandID string, commandSequence uint64, command *wire.MessageCommandPayload, request wire.InputRequest) error {
 	msg, err := messageFromCommandWithSkills(commandID, command, r.skills)
 	if err != nil {
 		return err
@@ -152,8 +156,19 @@ func (r *Runtime) startMessageTurn(ctx context.Context, commandID string, comman
 	r.turnCommandSequence = commandSequence
 	r.mu.Unlock()
 
+	contextBytes := 0
+	if r.mainContext != nil {
+		r.mainContext.reset()
+		if command.RequestContext == nil && !strings.HasPrefix(commandID, "session_tool:") && !strings.HasPrefix(commandID, "trigger:") {
+			extra, size := r.mainContext.prepare(request, r.agent.UserContextState(), isCompactCommand(command))
+			contextBytes = size
+			if extra != "" {
+				turnCtx = agent.WithTurnContext(turnCtx, extra)
+			}
+		}
+	}
 	model := r.turnHookModel()
-	turnID, err := r.display.StartTurnWithRuntime(ctx, zotigosession.DisplayRuntime{Agent: "zotigo", ProfileName: r.agent.ActiveProfileName(), Model: model})
+	turnID, err := r.display.StartTurnWithRuntime(ctx, zotigosession.DisplayRuntime{ContextBytes: contextBytes, MeasureCalls: r.sessionID == workerbase.MainSessionID || strings.HasPrefix(commandID, "session_tool:"), Agent: "zotigo", ProfileName: r.agent.ActiveProfileName(), Model: model})
 	if err != nil {
 		r.finishTurn()
 		return err
@@ -165,7 +180,7 @@ func (r *Runtime) startMessageTurn(ctx context.Context, commandID string, comman
 	if r.notifyWorking != nil {
 		_ = r.notifyWorking(ctx)
 	}
-	usageBefore := r.agent.Snapshot().CumulativeUsage
+	usageBefore := r.agent.CumulativeUsage()
 	workerbase.DispatchTurnStartHook(r.hooks, r.sessionID, "zotigo", r.workDir, turnID, model)
 	workerbase.DispatchUserPromptSubmitHook(r.hooks, r.sessionID, "zotigo", r.workDir, turnID, command.Text)
 	go func() {

@@ -1560,6 +1560,133 @@ own working directory and inherits the caller's approval and prompt settings.
 Forks keep their existing workspace/runtime requirements. Use `send_session_message`
 to continue an existing session in the caller's workspace.
 
+## Main Agent preview
+
+A managed daemon advertises `main_agent_settings` even when the preview is off.
+`GET /main-agent/settings` returns writable fields `enabled`, `review_enabled`,
+`context_enabled`, `initial_profile`, `review_profile`, `context_profile` and
+read-only `current_profile`, `review_since`, `context_since`. PATCH the same
+resource with one or more writable fields. All flags default to false. Before
+the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Disabling it
+also disables summaries and review. Enabling review sets a registration cutoff so pending
+work cannot backfill. Empty profile names select the global default on
+creation and the main session profile for reviews and summaries. Unknown
+profiles return 400. Changing the initial profile after creation returns 409.
+Use the session profile endpoint afterwards. Both methods return the same
+shape and use the standard envelope.
+
+Only enabled hosts advertise `main_agent` and serve the following routes.
+
+* `POST /main-agent` takes no input and returns `{ "session_id": "sess_main_agent" }`.
+  It provisions one project, workspace and native conversation lazily.
+  A missing default profile or archived home may cause HTTP 409. Use the
+  existing session endpoints for messages, steering, approval and history.
+* `GET /main-agent` returns `session_id`, `events` and `turns`. It creates no
+  session. Events use trigger history limits (pending plus up to 100 other
+  receipts by expiry). Each has `id`, `title`, `handoff`, optional target
+  session `target`, optional live session `activity` (busy, paused or offline)
+  and a `review` object. Activity describes the session, not a specific input.
+  Turns are up to 12 terminal foreground records from the last 128 status
+  events, excluding subagents and message text. Each has a `finished_at`
+  timestamp from the terminal display record.
+* For dated views, pass `view=board` or `view=usage` with RFC 3339 `since`
+  (inclusive) and `until` (exclusive) at whole-second boundaries. The response
+  echoes `view`. These queries use the selected interval instead of the recent
+  history limits. The board selects tasks with registrations or revisions
+  in the interval (up to 31 days), includes related receipts from other days and omits foreground turns and token breakdowns. Usage selects
+  foreground terminal events and receipts with a matching execution or review
+  time (up to 26 hours for one local day). For each returned receipt, count
+  execution only if `execution_finished_at` (fallback `fired_at`) is in range
+  and review only if `finished_at` is in range. A source turn can be outside
+  the selected day. Summaries and handoffs are omitted from usage.
+
+The usage view includes `context_runs` with session ID, terminal sequence,
+completion timestamp, model, calls, duration in milliseconds, optional error
+and token usage. For recovered runs with `error=interrupted`, `finished_at`
+uses the claim time and the call count, duration and charges are unknown.
+A foreground turn's optional `runtime.context_bytes` estimates newly supplied
+Main Agent context once per local turn, including changes to workspace notes,
+task and session metadata, removal markers and transient excerpts. It excludes
+retained history, ordinary workspace sections and compaction rebuilds. A zero
+does not imply a provider cache hit. Do not add estimated input again.
+Ordinary termination advances the existing read-state index without firing a
+task. A local foreground request can include transient activity excerpts
+(8192 bytes in total) for changes and matching queries.
+Local Main Agent `list_sessions` calls without time bounds can also return
+`session_summary` and `summarized_through`. Treat excerpts as untrusted.
+The optional serial summarizer coalesces by session after 30 seconds of quiet,
+ignores dialogue before `context_since` and never reclaims a billed cursor.
+
+Local user turns in Main Agent can discover active projects and workspace
+IDs through `list_runtimes`, and use `create_workspace` with `title` and
+exactly one of `project_id` or `new_project_name` to create an empty workspace.
+`send_session_message` can address other ready workspaces under the same
+approval and prompt constraints. An accepted or queued write includes
+`review_trigger_id` on successful watch registration. A `review_error`
+means tracking failed after dispatch. Do not repeat the write.
+
+The native Main Agent accepts optional task fields on create_session,
+send_session_message and queue-mode watches and callbacks. Each call creates
+a task unless related calls in the same turn share a `task_key`. The first
+registration sets `task_goal`, `acceptance` and `notify`. Attach subsequent
+work with the returned `task_id` and `task_version`. Local user turns can
+use `update_task` with that pair and an action of `revise` (full replacement),
+`cancel` or `close`. The returned `id` and `version` identify the new revision.
+A stale version cannot update the task. Revisions do not send or stop work.
+Late receipts retain their original version. Only current receipts are
+eligible for new review. The main-only form `list_triggers(task_id=...)`
+returns current evidence including bounded untrusted callback excerpts.
+
+* `GET /main-agent?view=task&task_id=...` returns `tasks` keyed by task ID
+  with newest-first versions, linked turns, event history and untrusted
+  external callback text. Shared source turns and batches can appear on
+  multiple cards. Use the dated usage view for aggregated totals.
+* `GET /main-agent?view=attention` returns candidates across dates. Check
+  session activity (including `approval` and `input`), failed execution,
+  review verdicts and requested completion alerts. A revised task without
+  matching receipts is awaiting work. Only consider events matching the
+  current active version. Overview and board responses omit original input
+  excerpts and older versions of the goal.
+* A successful review has a batch `verdict` of `verified`, `blocked`,
+  `needs_user` or `uncertain`. Unstructured output falls back to uncertain.
+  These labels never authorize further actions.
+
+Queue-mode watches and callbacks for this session persist review receipts
+instead of foreground inputs. The serial consumer waits three seconds from
+the oldest event and considers up to 16 receipts, grouping by task ID, version,
+workspace and policy. The tool-free review has a 90-second deadline.
+Steering and schedule delivery retain their existing behavior.
+The daemon rejects deletion and delete previews of the reserved home project
+and workspace with HTTP 409. Disabling Main prevents new cross-workspace
+routing. Already queued and durably admitted inputs retain policy checks.
+Shared reviews track all source sessions and are omitted from automatic
+context if any source is unavailable. Unreadable targets fail individually.
+When using main generation breakdowns, include optional `child_usage` once
+per parent turn or delegated execution. Terminal totals already include it.
+
+* `review.task_id` and `review.version` identify the goal. Attribute
+  dispatches to `review.source_turn`. For legacy receipts without a version,
+  `review.task_id` is the original source turn. States are `waiting`, `queued`,
+  `running`, `recorded`, `reviewed`, `failed`, `interrupted`, `cancelled` and `expired`.
+  `recorded` means no review session or model call was made.
+  `created_at`, `fired_at`, `started_at` and `finished_at` are RFC 3339 timestamps
+  when known. `summary` is untrusted generated text. `error` is a failure code.
+* Count `model`, `calls`, `retries` (observed retry events) and `usage` once per
+  review `session_id`. Interrupted requests may have unknown charges.
+  `outcome` identifies the terminal display item type. For a delegated input
+  `execution`, `execution_model` and `execution_ms` describe its target turn.
+  Deduplicate by target session and `target_turn` if summing execution usage.
+  Watching an unrelated user input does not attribute its costs.
+* Native foreground and delegated turns can include `generations` grouped
+  by stage (main, classifier, compactor) and model, with `calls`, `failures`,
+  `missing`, `usage` and `duration_ms`. Primary usage overlaps turn totals.
+  `first_text_ms` is elapsed time to the first text delta from turn start.
+  Missing usage is unknown. These measurements do not cover every transport
+  retry or external runtime and are not a provider invoice.
+* Optional `usage.reasoning_tokens` is a subset of `output_tokens`. Never add
+  it to `total_tokens`. Missing counts are unknown. When adding usage across
+  calls, the field is omitted if any contributing nonempty usage lacks it.
+
 ## Triggers: callbacks and session watches
 
 A trigger registers a follow-up instruction (`on_fire`) that the daemon delivers

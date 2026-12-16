@@ -87,6 +87,14 @@ func (h *handler) withDelegatedInput(ctx context.Context, targetID, commandID st
 	}
 	validate := func() error {
 		destination := operation.WorkspaceID
+		if operation.Destination != "" {
+			// Disabling Main stops new routing. A durable queue entry or an
+			// admitted command can continue under its original constraints.
+			if operation.SourceSessionID != workerbase.MainSessionID || (forAdmission && !operation.QueueOnRetry) || operation.Origin != nil || operation.Name != "send_message" {
+				return errors.New("invalid main agent delegation")
+			}
+			destination = operation.Destination
+		}
 		if operation.Name == "create_session" && operation.Input.WorkspaceID != "" {
 			destination = operation.Input.WorkspaceID
 			if operation.Origin != nil && destination != operation.WorkspaceID {

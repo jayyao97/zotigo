@@ -41,7 +41,15 @@ func DispatchTurnEndHook(dispatcher HookDispatcher, sessionID string, agentName 
 func TurnUsageDelta(before protocol.Usage, after protocol.Usage) protocol.Usage {
 	before = before.Normalized()
 	after = after.Normalized()
+	var reasoning *int
+	if before == (protocol.Usage{}) {
+		reasoning = after.ReasoningTokens
+	} else if before.ReasoningTokens != nil && after.ReasoningTokens != nil {
+		delta := nonNegativeUsageDelta(*before.ReasoningTokens, *after.ReasoningTokens)
+		reasoning = &delta
+	}
 	return protocol.Usage{
+		ReasoningTokens:          reasoning,
 		InputTokens:              nonNegativeUsageDelta(before.InputTokens, after.InputTokens),
 		OutputTokens:             nonNegativeUsageDelta(before.OutputTokens, after.OutputTokens),
 		TotalTokens:              nonNegativeUsageDelta(before.TotalTokens, after.TotalTokens),
