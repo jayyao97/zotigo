@@ -638,6 +638,9 @@ func (h *handler) lockProjectLifecycle(ctx context.Context, projectID string) (f
 		unlocks = append(unlocks, h.sessionOps.lock(sessionID))
 	}
 	for _, sessionID := range sessionIDs {
+		if h.subagents.busy(sessionID) {
+			return release, true, nil
+		}
 		if session, ok := h.registry.Get(sessionID); ok && sessionIsActive(session) {
 			return release, true, nil
 		}
@@ -673,6 +676,9 @@ func (h *handler) lockWorkspaceSessions(ctx context.Context, workspaceID string)
 	// locks keep message admission and queue draining out until removal finishes.
 	idleSessions := make([]string, 0)
 	for _, sessionID := range sessionIDs {
+		if h.subagents.busy(sessionID) {
+			return release, true, nil
+		}
 		session, exists := h.registry.Get(sessionID)
 		active := exists && sessionIsActive(session)
 		if active && h.items != nil {

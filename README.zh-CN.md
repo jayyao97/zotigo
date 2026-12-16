@@ -46,13 +46,16 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
   网页搜索（Tavily 或 DeepSeek）和网页抓取，子 Agent，以及让 Agent
   读取其他会话、向其发送消息或创建新会话的会话工具。
 - [多轮子 Agent](docs/zh-CN/configuration.md#多轮子-agent) 支持 Codex 和 Zotigo
-  在同一轮任务里请同一个 Reviewer 复查，可指定 Profile 或模型、工作目录和超时。
+  在同一会话中跨轮请同一个 Reviewer 复查，可指定 Profile 或模型、工作目录和超时。
   审批在父会话中处理。工作区会话、独立会话和已授权的频道会话都支持这一用法。
 - 审批模式：手动（Manual）、自动（Auto，高风险调用由 LLM 安全分类器审核）
   和完全访问（Full access）。
 - Skills：来自 `~/.agents/skills` 和 `<project>/.agents/skills`，按需读取。
 - 项目和工作区（Projects / Workspaces）：把源码仓库、笔记和产物组织在一起，会话可以绑定到工作区。
 - 频道（Channels）：接入飞书/Lark 机器人，用群聊或话题驱动会话。
+  可绑定已有的空闲会话，包括 Fork 出的会话和旧版 Codex 线程。
+  消息会附带可用的直接引用内容、图片和文件或音视频元数据。查询更多历史消息或下载附件时，
+  请在 daemon 所在机器上为对应机器人配置 `lark-cli`。基础聊天无需安装 CLI。
 - Hooks：在会话、轮次和工具事件上触发。
 - 应用内更新：已安装的 daemon 和客户端可以选择正式版或开发版更新渠道。
 

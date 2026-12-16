@@ -255,6 +255,7 @@ type Message struct {
 }
 
 type InboundMessage struct {
+	Attachment         *protocol.ChannelAttachment
 	EventID            string
 	MessageID          string
 	ParentMessageID    string
@@ -288,6 +289,8 @@ type InboundImage struct {
 // referenced by the current request. The service never accepts its ID from
 // model-controlled tool arguments.
 type ReferencedMessage struct {
+	Attachment       *protocol.ChannelAttachment
+	Images           []InboundImage
 	ProviderID       string
 	ParentProviderID string
 	Sender           Sender
@@ -315,6 +318,11 @@ type SessionRuntimeConfig struct {
 }
 
 type Task struct {
+	WorkspaceID          string
+	Attachment           *protocol.ChannelAttachment
+	Quote                *protocol.ChannelQuote
+	QuoteImages          []InboundImage
+	HistoryHint          string
 	ApprovalPolicy       string
 	ConnectionID         string
 	ConversationID       string

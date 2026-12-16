@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bytedance/sonic"
 	"github.com/jayyao97/zotigo/core/agent"
 	"github.com/jayyao97/zotigo/core/protocol"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
-	channelruntime "github.com/jayyao97/zotigo/internal/channels"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/wiring"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
@@ -141,39 +139,21 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 		"approvalPolicy": codexApprovalPolicy(cfg.ApprovalPolicy),
 	}
 	instructions := cfg.DeveloperInstructions
-	if instructions != "" && cfg.ChannelToolsVersion >= channelruntime.RuntimeToolsVersion {
-		instructions += "\n\n- When the user refers to a quoted or replied-to message, or to earlier Channel messages that are absent from the current input, call channel.read_messages before answering. Use referenced_message when returned; otherwise match external_parent_message_id to a returned message_id."
-	}
 	if cfg.SessionToolsVersion >= 1 && (includeDynamicTools || cfg.SessionToolsVersion >= workerbase.SessionToolsVersion) {
 		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
 	}
 	if identity := wiring.SessionIdentity(cfg.SessionID, cfg.WorkspaceID); identity != "" {
 		instructions += "\n\n<zotigo_context>\n" + identity + "\n</zotigo_context>"
 	}
-	if instructions != "" || cfg.ChannelToolsVersion > 0 {
+	if instructions != "" || cfg.ChannelManaged || cfg.ChannelToolsVersion > 0 {
 		params["developerInstructions"] = instructions
 	}
-	if cfg.ChannelToolsVersion > 0 && !cfg.AutoReview {
+	if (cfg.ChannelManaged || cfg.ChannelToolsVersion > 0) && !cfg.AutoReview {
 		params["approvalsReviewer"] = "user"
 	}
 	applyCodexAutoReview(params, cfg.AutoReview, cfg.AutoReviewPolicy)
-	if includeDynamicTools && cfg.ChannelToolsVersion >= channelruntime.RuntimeToolsVersion {
-		params["dynamicTools"] = []any{map[string]any{
-			"type": "namespace", "name": "channel",
-			"description": "Read-only tools for the Channel conversation bound to this Session.",
-			"tools": []any{map[string]any{
-				"type": "function", "name": channelruntime.RuntimeToolReadMessages,
-				"description": "Read recent messages from the current Channel conversation, including message IDs and the provider-fetched message directly referenced by the current request. Use this when the user refers to a quoted/replied-to message or earlier group messages that were not included in the request.",
-				"inputSchema": map[string]any{
-					"type": "object", "additionalProperties": false,
-					"properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 20}},
-				},
-			}},
-		}}
-	}
 	if includeDynamicTools && cfg.SessionToolsVersion >= 1 {
-		dynamicTools, _ := params["dynamicTools"].([]any)
-		params["dynamicTools"] = append(dynamicTools, workerbase.CodexSessionToolNamespace(cfg.WorkspaceID != ""))
+		params["dynamicTools"] = []any{workerbase.CodexSessionToolNamespace(cfg.WorkspaceID != "")}
 	}
 	return params
 }
@@ -182,27 +162,21 @@ func codexAdditionalContext(requestContext *protocol.RequestContext) (map[string
 	if requestContext == nil {
 		return nil, nil
 	}
-	encoded, err := sonic.MarshalString(requestContext)
+	encoded, err := requestContext.ProvenanceJSON()
 	if err != nil {
 		return nil, fmt.Errorf("encode Codex request context: %w", err)
 	}
 	context := map[string]any{
 		"zotigo.request_context": map[string]any{
 			"kind":  "application",
-			"value": encoded,
+			"value": string(encoded),
 		},
 	}
 	if requestContext.Source == protocol.RequestSourceSchedule {
 		context["zotigo.schedule_history_guidance"] = map[string]any{"kind": "application", "value": workerbase.ScheduledSessionHistoryGuidance}
 	}
-	if guidance := requestContext.ChannelHistoryGuidance("channel.read_messages"); guidance != "" {
+	if guidance := requestContext.ChannelHistoryGuidance(); guidance != "" {
 		context["zotigo.channel_history_guidance"] = map[string]any{"kind": "application", "value": guidance}
-	}
-	if strings.TrimSpace(requestContext.ExternalParentMessageID) != "" {
-		context["zotigo.channel_reference_guidance"] = map[string]any{
-			"kind":  "application",
-			"value": "The current Channel request directly references another message. Before answering, call channel.read_messages and use referenced_message from its result. Do not claim the referenced content is unavailable before calling the tool.",
-		}
 	}
 	return context, nil
 }

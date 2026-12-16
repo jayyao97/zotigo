@@ -295,7 +295,19 @@ func (w *Writer) SendConversationBound(ctx context.Context, conversationID strin
 }
 
 func (w *Writer) SendRuntimeToolRequest(ctx context.Context, request wire.RuntimeToolRequest) error {
-	msg := wire.Message{Type: wire.MessageRuntimeToolRequest, RuntimeToolRequest: &request}
+	return w.sendToolMessage(ctx, wire.MessageRuntimeToolRequest, request)
+}
+
+// AcknowledgeWait confirms that the active worker accepted the report.
+func (w *Writer) AcknowledgeWait(ctx context.Context, turn, requestID string) error {
+	return w.sendToolMessage(ctx, wire.MessageRuntimeToolAck, wire.RuntimeToolRequest{TurnID: turn, RequestID: requestID, Name: "wait_subagent"})
+}
+
+func (w *Writer) sendToolMessage(ctx context.Context, kind wire.MessageType, request wire.RuntimeToolRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	msg := wire.Message{Type: kind, RuntimeToolRequest: &request}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

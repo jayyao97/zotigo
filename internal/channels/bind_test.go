@@ -138,9 +138,9 @@ func (d bindingDispatcher) ResolveChannelBindTarget(_ context.Context, id string
 	return ChannelBindTarget{}, NewChatError(nil, "%s was not found", id)
 }
 
-func (d bindingDispatcher) ValidateChannelBinding(_ context.Context, conversation Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error) {
+func (d bindingDispatcher) ValidateChannelBinding(_ context.Context, conversation Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig, commit BindingCommit) error {
 	d.validated <- conversation
-	return prompt, runtime, nil
+	return commit(prompt, runtime)
 }
 
 func startBindingService(t *testing.T, aliases []BindAlias) (*Service, *Store, *replyingAdapter, bindingDispatcher, context.Context) {

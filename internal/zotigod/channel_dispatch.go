@@ -76,7 +76,7 @@ func (h *handler) reconcileChannelSessionPromptLocked(ctx context.Context, store
 	if !exists {
 		return nil, workerbase.ErrSessionNotFound
 	}
-	if err := requireIdleSession(items); err != nil || sessionlog.HasPendingHumanRequest(items) {
+	if err := requireIdleSession(items); err != nil || sessionlog.HasPendingHumanRequest(items) || h.workers.HasBackgroundTerminals(stored.ID) || h.subagents.busy(stored.ID) {
 		return nil, errSessionBusy
 	}
 	desired.Revision = current.Revision + 1
@@ -204,7 +204,7 @@ func (h *handler) ProvisionChannelSession(ctx context.Context, workspaceID, titl
 	session.Agent = string(agentKind)
 	session.Model = resolved.Model
 	session.ReasoningEffort = resolved.ReasoningEffort
-	session.ChannelToolsVersion = channels.RuntimeToolsVersion
+
 	if err := h.persistSession(ctx, session); err != nil {
 		return fmt.Errorf("persist channel session: %w", err)
 	}
@@ -229,6 +229,7 @@ func (h *handler) ProvisionChannelSession(ctx context.Context, workspaceID, titl
 	if storedSession == nil {
 		return cleanup(errors.New("load new channel session: session is unavailable"))
 	}
+	storedSession.Capabilities.ChannelManaged = true
 	storedSession.ApprovalPolicy = agent.ApprovalPolicy(policy)
 	storedSession.PromptConfig = zotigosession.PromptConfig{AgentInstructions: prompt.AgentInstructions, ApprovalInstructions: prompt.ApprovalInstructions, ReviewAllTools: prompt.ReviewAllTools, Revision: 1}
 	if err := h.store.Put(ctx, storedSession); err != nil {
@@ -265,6 +266,11 @@ func (h *handler) StopChannelTask(parent context.Context, task channels.Task, pr
 	defer completeAdmission()
 	ctx, cancel := context.WithTimeout(parent, h.inputStopTimeout)
 	defer cancel()
+	// Admission can start a worker and interrupt an in-flight Codex input
+	// before the durable pause command rechecks ownership under sessionOps.
+	if err := h.checkChannelWorkspace(ctx, task.SessionID, task.WorkspaceID); err != nil {
+		return channels.TaskResult{}, err
+	}
 	session, ok := h.registry.Get(task.SessionID)
 	if !ok || session.State != SessionStateRunning {
 		completeAdmission()
@@ -273,7 +279,7 @@ func (h *handler) StopChannelTask(parent context.Context, task channels.Task, pr
 		}
 		return channels.TaskResult{Text: "There is no active task to stop."}, nil
 	}
-	if _, err := h.pauseActiveSession(ctx, task.SessionID, session, ""); err != nil {
+	if _, err := h.pauseExceptApproval(ctx, task.SessionID, session, "", "", task.WorkspaceID); err != nil {
 		completeAdmission()
 		switch {
 		case errors.Is(err, sessionlog.ErrNoActiveTurn), errors.Is(err, errSessionBusy), errors.Is(err, errInvalidSessionTransition):
@@ -322,6 +328,9 @@ func (h *handler) DispatchChannelTask(parent context.Context, task channels.Task
 	err = func() error {
 		unlock := h.sessionOps.lock(task.SessionID)
 		defer unlock()
+		if err := h.checkChannelWorkspace(ctx, task.SessionID, task.WorkspaceID); err != nil {
+			return err
+		}
 		var loadErr error
 		stored, loadErr = h.store.Get(ctx, task.SessionID)
 		if loadErr != nil {
@@ -359,8 +368,17 @@ func (h *handler) DispatchChannelTask(parent context.Context, task channels.Task
 	if err != nil {
 		return channels.TaskResult{}, err
 	}
+	if task.Quote != nil && len(task.QuoteImages) > 0 {
+		// Validate the combined budget and keep the original input on failure.
+		if combined, err := channelMessageImages(append(task.Images, task.QuoteImages...)); err == nil {
+			images = combined
+			task.Quote.Images = len(task.QuoteImages)
+			task.Quote.ImagesUnavailable = false
+		}
+	}
 	commandID := "channel:" + task.ConnectionID + ":" + task.MessageID
 	requestContext := &protocol.RequestContext{
+		Attachment: task.Attachment, QuotedMessage: task.Quote, HistoryHint: task.HistoryHint,
 		Source: task.Origin.Provider, ConnectionID: task.ConnectionID, ConnectionName: task.Origin.ConnectionName,
 		Channel:        &protocol.RequestIdentity{ID: task.Origin.ChannelID, DisplayName: task.Origin.ChannelName},
 		ConversationID: task.Origin.ConversationID, ConversationName: task.Origin.ConversationName,

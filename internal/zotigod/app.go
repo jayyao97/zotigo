@@ -276,7 +276,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		case wire.MessageDisplayWake:
 			if msg.PreviewRetirement != nil {
 				if msg.PreviewRetirement.Terminal {
-					handler.subagents.stop(sessionID, generation, "")
+					handler.subagents.retire(sessionID, generation, msg.PreviewRetirement.TurnID, msg.PreviewRetirement.Completed)
 				}
 				handler.events.Retire(sessionID, *msg.PreviewRetirement)
 				handler.registry.FinishTools(sessionID, msg.PreviewRetirement.ToolCallIDs)
@@ -315,6 +315,10 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 			}
 		case wire.MessageConversationBound:
 			handler.handleConversationBound(sessionID, generation, msg.ConversationBound)
+		case wire.MessageRuntimeToolAck:
+			if req := msg.RuntimeToolRequest; req != nil {
+				handler.subagents.finishWait(childWaitKey{childOwner{sessionID, generation, req.TurnID}, req.RequestID}, true)
+			}
 		case wire.MessageRuntimeToolRequest:
 			if msg.RuntimeToolRequest != nil {
 				request := *msg.RuntimeToolRequest
@@ -328,7 +332,9 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 					} else {
 						result.Text = value
 					}
-					handler.workers.SendRuntimeToolResult(sessionID, generation, result)
+					if sent := handler.workers.SendRuntimeToolResult(sessionID, generation, result); (!sent || err != nil) && request.Name == "wait_subagent" {
+						handler.subagents.finishWait(childWaitKey{childOwner{sessionID, generation, request.TurnID}, request.RequestID}, false)
+					}
 				}()
 			}
 		case wire.MessageBackgroundTerminals:
@@ -344,7 +350,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 				// Keep Working state changes in worker event order, even while
 				// queue preparation runs asynchronously.
 				handler.events.Retire(sessionID, wire.PreviewRetirement{Terminal: true})
-				handler.subagents.stop(sessionID, generation, "")
+				handler.subagents.retire(sessionID, generation, "", true)
 				handler.registry.MarkIdle(sessionID)
 				if handler.catalog != nil {
 					go handler.reconcileSessionWatches(context.Background(), sessionID)

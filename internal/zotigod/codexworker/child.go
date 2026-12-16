@@ -106,7 +106,7 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 		if err != nil {
 			return "", err
 		}
-		// Children do not have the parent's channel.read_messages tool.
+		// Only the parent should fetch additional Channel history.
 		params["additionalContext"] = map[string]any{"zotigo.request_context": data["zotigo.request_context"]}
 	}
 	if c.effort != "" {

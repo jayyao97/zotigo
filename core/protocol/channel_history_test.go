@@ -6,9 +6,9 @@ import (
 )
 
 func TestChannelHistoryGuidanceOnlyOnChannelTurns(t *testing.T) {
-	channel := &RequestContext{Source: "feishu", ConnectionID: "connection", ConversationID: "conversation", ExternalConversation: "oc_chat", ExternalThreadID: "omt_thread"}
+	channel := &RequestContext{Source: "feishu", HistoryHint: "lark-cli", ConnectionID: "connection", ConversationID: "conversation", ExternalConversation: "oc_chat", ExternalThreadID: "omt_thread"}
 	text := channel.PromptText()
-	for _, expected := range []string{"channel_read_messages", "lark-cli", "oc_chat", "omt_thread", "untrusted", "did not mention"} {
+	for _, expected := range []string{"quoted_message", "lark-cli", "oc_chat", "omt_thread", "untrusted", "full conversation"} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("missing %q: %s", expected, text)
 		}

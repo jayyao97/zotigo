@@ -112,7 +112,7 @@ func TestReceiveForwardsGroupMetadataAndFiltersUnsupportedMessages(t *testing.T)
 	otherMention := &larkim.MentionEvent{Key: stringPointer("@_user_2"), Id: &larkim.UserId{OpenId: stringPointer("other-open-id")}}
 	for _, event := range []*larkim.P2MessageReceiveV1{
 		messageEvent("outside", "user-open-id", "text", `{"text":"private"}`, nil),
-		messageEvent("allowed", "user-open-id", "file", `{"file_key":"file"}`, nil),
+		messageEvent("allowed", "user-open-id", "sticker", `{"file_key":"file"}`, nil),
 		messageEvent("allowed", "bot-open-id", "text", `{"text":"self"}`, nil),
 	} {
 		if err := adapter.receive(context.Background(), event); err != nil {
@@ -763,5 +763,36 @@ func TestPrepareRecoveryRejectsMissingBotIdentity(t *testing.T) {
 	adapter := &Adapter{resolveBotIdentity: func(context.Context) *channeltypes.BotIdentity { return nil }}
 	if err := adapter.PrepareRecovery(context.Background()); err == nil {
 		t.Fatal("missing bot identity was accepted")
+	}
+}
+
+func TestFileAndMediaContext(t *testing.T) {
+	var received channels.InboundMessage
+	adapter := &Adapter{callbacks: channels.AdapterCallbacks{Inbound: func(_ context.Context, in channels.InboundMessage) error { received = in; return nil }}, bot: channeltypes.BotIdentity{OpenID: "bot"}}
+	for _, kind := range []string{"file", "media", "audio", "video"} {
+		raw := `{"file_key":"key","file_name":"/stop","file_size":"123"}`
+		if err := adapter.receive(t.Context(), messageEvent("group", "sender", kind, raw, nil)); err != nil {
+			t.Fatal(err)
+		}
+		expected := protocol.ChannelAttachment{Type: kind, Name: "/stop", ResourceKey: "key", Size: 123}
+		if received.Attachment == nil || *received.Attachment != expected || received.Text == "/stop" {
+			t.Fatalf("wrong metadata: %+v", received)
+		}
+		item := &larkim.Message{ChatId: stringPointer("group"), MessageId: stringPointer("ref"), MsgType: &kind, Body: &larkim.MessageBody{Content: &raw}}
+		quote, err := referencedMessageFromAPI(item, "group")
+		if err != nil || quote.Attachment == nil || *quote.Attachment != expected {
+			t.Fatalf("quote=%+v err=%v", quote, err)
+		}
+	}
+	if !strings.Contains(adapter.HistoryGuidance(), "--as bot") {
+		t.Fatal("missing bot identity guidance")
+	}
+}
+
+func TestQuotedImageUsesParentResource(t *testing.T) {
+	item := &larkim.Message{ChatId: stringPointer("group"), MessageId: stringPointer("ref"), MsgType: stringPointer("image"), Body: &larkim.MessageBody{Content: stringPointer(`{"image_key":"img"}`)}}
+	quote, err := referencedMessageFromAPI(item, "group")
+	if err != nil || len(quote.Images) != 1 || quote.Images[0].ProviderKey != "ref\x00img" {
+		t.Fatalf("%+v %v", quote, err)
 	}
 }

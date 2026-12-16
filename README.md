@@ -48,8 +48,8 @@ Desktop, Web and iOS clients live in
   web search (Tavily or DeepSeek) and fetch, subagents, and session tools that
   let an agent read, message or create other sessions.
 - [Multi-round subagents](docs/configuration.md#multi-round-subagents) let
-  Codex and Zotigo ask the same reviewer to check successive fixes during a
-  turn. Choose a profile or model, working directory and timeout. Approve
+  Codex and Zotigo ask the same reviewer to check successive fixes across turns in a
+  session. Choose a profile or model, working directory and timeout. Approve
   actions in the parent session. Workspace, standalone and authorized Channel
   sessions all support this workflow.
 - Approval modes: Manual, Auto (risky calls reviewed by an LLM safety
@@ -58,6 +58,10 @@ Desktop, Web and iOS clients live in
 - Projects and Workspaces that group source repositories, notes and artifacts,
   with sessions bound to them.
 - Channels: connect a Feishu/Lark bot so a group chat or topic drives a session.
+  You can bind an idle existing session, including a fork or an older Codex thread.
+  Messages include available direct quotes, images and file or media metadata.
+  For additional history or attachment downloads, configure `lark-cli` for
+  the matching bot on the daemon host. Basic chat works without it.
 - Hooks for session, turn and tool events.
 - In-app updates for installed daemons and clients, on a stable or development
   channel.

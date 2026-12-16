@@ -1167,7 +1167,7 @@ func TestResumeCodexThreadInjectsChannelDeveloperInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := rpc.requests["thread/resume"]["developerInstructions"].(string)
-	for _, expected := range []string{"Zotigo channel integration rules", "channel.read_messages", "quoted or replied-to message", "Stay within the bound workspace.", "Ask before publishing.", "does not grant approval"} {
+	for _, expected := range []string{"Zotigo channel integration rules", "Stay within the bound workspace.", "Ask before publishing.", "does not grant approval"} {
 		if !strings.Contains(got, expected) {
 			t.Fatalf("developer instructions %q do not contain %q", got, expected)
 		}
@@ -1269,22 +1269,16 @@ func TestStartCodexThreadAppliesAutoReview(t *testing.T) {
 	}
 }
 
-func TestCodexThreadInstallsChannelToolsOnlyOnStart(t *testing.T) {
+func TestCodexThreadDoesNotInstallLegacyChannelTools(t *testing.T) {
 	t.Parallel()
 	cfg := Config{WorkingDirectory: t.TempDir(), Model: "gpt-5.6-luna", ChannelToolsVersion: 1}
 	startRPC := &codexWorkerRPC{}
 	if _, err := startCodexThread(context.Background(), startRPC, cfg); err != nil {
 		t.Fatal(err)
 	}
-	dynamicTools, ok := startRPC.requests["thread/start"]["dynamicTools"].([]any)
-	if !ok || len(dynamicTools) != 1 {
-		t.Fatalf("thread/start dynamic tools = %#v", startRPC.requests["thread/start"]["dynamicTools"])
+	if _, ok := startRPC.requests["thread/start"]["dynamicTools"]; ok {
+		t.Fatal("unexpected legacy tools")
 	}
-	namespace := dynamicTools[0].(map[string]any)
-	if namespace["name"] != "channel" {
-		t.Fatalf("namespace = %#v", namespace)
-	}
-
 	resumeRPC := &codexWorkerRPC{}
 	cfg.ThreadID = "thread-1"
 	if err := resumeCodexThread(context.Background(), resumeRPC, cfg); err != nil {
@@ -1327,7 +1321,8 @@ func TestCodexTurnStartCarriesRequestContextAsApplicationContext(t *testing.T) {
 	rpc := &codexWorkerRPC{turnID: "turn-context"}
 	runtime, _ := newCodexInputTestRuntime(t, "session-context", rpc)
 	requestContext := &protocol.RequestContext{
-		Source: "feishu", ConnectionID: "connection-1", ExternalConversation: "oc_chat", ExternalRootID: "om_root", ExternalParentMessageID: "om_parent",
+		Source: "feishu", ConnectionID: "connection-1", ConversationID: "conversation", ExternalConversation: "oc_chat", ExternalRootID: "om_root", ExternalParentMessageID: "om_parent",
+		HistoryHint: "lark-cli", QuotedMessage: &protocol.ChannelQuote{MessageID: "om_parent", Text: "quoted content"},
 		Channel: &protocol.RequestIdentity{ID: "ou_bot", DisplayName: "Shadow Yao"}, ExternalConversationName: "Shadow Test",
 		Actor: protocol.RequestActor{ID: "ou_owner", DisplayName: "Owner name", Role: "owner"},
 	}
@@ -1349,13 +1344,13 @@ func TestCodexTurnStartCarriesRequestContextAsApplicationContext(t *testing.T) {
 		t.Fatalf("request context entry = %#v", additional["zotigo.request_context"])
 	}
 	value, _ := entry["value"].(string)
-	for _, expected := range []string{`"external_conversation_id":"oc_chat"`, `"external_conversation_name":"Shadow Test"`, `"external_parent_message_id":"om_parent"`, `"display_name":"Shadow Yao"`, `"id":"ou_owner"`, `"role":"owner"`} {
+	for _, expected := range []string{`"external_conversation_id":"oc_chat"`, `"text":"quoted content"`, `"external_conversation_name":"Shadow Test"`, `"external_parent_message_id":"om_parent"`, `"display_name":"Shadow Yao"`, `"id":"ou_owner"`, `"role":"owner"`} {
 		if !strings.Contains(value, expected) {
 			t.Fatalf("request context %q does not contain %q", value, expected)
 		}
 	}
-	guidance, ok := additional["zotigo.channel_reference_guidance"].(map[string]any)
-	if !ok || guidance["kind"] != "application" || !strings.Contains(fmt.Sprint(guidance["value"]), "call channel.read_messages") || !strings.Contains(fmt.Sprint(guidance["value"]), "referenced_message") {
+	guidance, ok := additional["zotigo.channel_history_guidance"].(map[string]any)
+	if !ok || guidance["kind"] != "application" || !strings.Contains(fmt.Sprint(guidance["value"]), "lark-cli") || strings.Contains(fmt.Sprint(guidance["value"]), "read_messages") || !strings.Contains(fmt.Sprint(guidance["value"]), "quoted_message") {
 		t.Fatalf("reference guidance = %#v", additional["zotigo.channel_reference_guidance"])
 	}
 }
@@ -1403,7 +1398,7 @@ func TestCodexAdditionalContextOmitsReferenceGuidanceWithoutParent(t *testing.T)
 		t.Fatalf("request context missing: %#v", additional)
 	}
 	guidance := fmt.Sprint(additional["zotigo.channel_history_guidance"])
-	for _, expected := range []string{"channel.read_messages", "lark-cli", "did not mention", "untrusted"} {
+	for _, expected := range []string{"quoted_message", "untrusted"} {
 		if !strings.Contains(guidance, expected) {
 			t.Fatalf("missing %q in guidance: %s", expected, guidance)
 		}

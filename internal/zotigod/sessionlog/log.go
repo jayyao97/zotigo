@@ -394,7 +394,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 		return l.flushBlockLocked(ctx)
 	case protocol.EventTypeToolCallEnd:
 		if event.ToolCall != nil {
-			if event.ToolCall.Name == "zotigo_spawn_subagent" {
+			if event.ToolCall.Name == "zotigo_spawn_subagent" || event.ToolCall.Name == "zotigo_send_subagent_message" {
 				l.hasChildren = true
 			}
 			if err := l.flushBlockLocked(ctx); err != nil {

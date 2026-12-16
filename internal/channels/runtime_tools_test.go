@@ -164,3 +164,25 @@ func TestExecuteRuntimeToolRejectsMismatchedResolvedMessage(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestTaskDirectQuoteOnly(t *testing.T) {
+	task := Task{Origin: TaskOrigin{ExternalConversation: "chat", ExternalParentMessageID: "ref"}}
+	adapter := &fakeAdapter{resolveReferenced: func(_ context.Context, chat, id string) (ReferencedMessage, error) {
+		if chat != "chat" || id != "ref" {
+			t.Fatal(chat, id)
+		}
+		return ReferencedMessage{ProviderID: "ref", Text: "quoted", Images: []InboundImage{{Data: []byte("img")}}}, nil
+	}}
+	task.addChannelContext(t.Context(), adapter)
+	if task.Quote == nil || task.Quote.Text != "quoted" || len(task.QuoteImages) != 1 {
+		t.Fatalf("%+v", task)
+	}
+	task = Task{Origin: task.Origin}
+	adapter.resolveReferenced = func(context.Context, string, string) (ReferencedMessage, error) {
+		return ReferencedMessage{ProviderID: "wrong"}, nil
+	}
+	task.addChannelContext(t.Context(), adapter)
+	if task.Quote != nil {
+		t.Fatal("mismatched message accepted")
+	}
+}

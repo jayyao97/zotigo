@@ -126,7 +126,7 @@ func (h *handler) withDelegatedInput(ctx context.Context, targetID, commandID st
 		if err := h.authorizeToolTarget(ctx, caller, targetID, false); err != nil {
 			return err
 		}
-		if source.ApprovalPolicy != operation.ApprovalPolicy || source.PromptConfig != operation.PromptConfig || target.ApprovalPolicy != operation.ApprovalPolicy || target.PromptConfig != operation.PromptConfig || target.Capabilities.ChannelToolsVersion != 0 {
+		if source.ApprovalPolicy != operation.ApprovalPolicy || source.PromptConfig != operation.PromptConfig || target.ApprovalPolicy != operation.ApprovalPolicy || target.PromptConfig != operation.PromptConfig || target.Capabilities.ChannelRestricted() {
 			return errors.New("delegated target policy changed")
 		}
 		unavailable, err := h.ensureSessionActivatable(ctx, targetID)

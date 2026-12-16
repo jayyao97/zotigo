@@ -32,6 +32,7 @@ type sessionToolCaller struct {
 	Generation                     string
 	Origin                         *protocol.RequestContext
 	CanReadWorkspaceSessions       bool
+	DelegationID                   string
 	Stored                         *session.Session
 }
 
@@ -100,7 +101,10 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 	if input == nil || input.Command == nil {
 		return caller, errors.New("runtime tool caller has no durable host input")
 	}
-	if sessionScope && strings.HasPrefix(input.ID, "session_tool:") && !workerbase.IsSubagentTool(toolName) {
+	if strings.HasPrefix(input.ID, "session_tool:") {
+		caller.DelegationID = input.ID
+	}
+	if sessionScope && caller.DelegationID != "" && !workerbase.IsSubagentTool(toolName) {
 		return caller, errors.New("delegated tasks cannot invoke session tools again")
 	}
 	if sessionScope && input.Command.RequestContext != nil && input.Command.RequestContext.Source == protocol.RequestSourceSchedule {
@@ -150,7 +154,7 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 		return caller, errors.New("channel input has no trusted origin")
 	}
 	// Standalone sessions may have no organization row. Only their own
-	// turn-scoped children can run without a workspace.
+	// session-scoped children can run without a workspace.
 	standalone := workerbase.IsSubagentTool(toolName) && caller.Origin == nil
 	caller.Stored = stored
 	if h.catalog == nil {
@@ -789,7 +793,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	}
 	// Channel-bound targets are not task inboxes: running here would bypass their
 	// delivery lifecycle and could expose output to another group.
-	if target.Capabilities.ChannelToolsVersion > 0 {
+	if target.Capabilities.ChannelRestricted() {
 		return nil, errors.New("cannot send delegated work to a Channel-bound session")
 	}
 	if operation.QueueOnRetry {

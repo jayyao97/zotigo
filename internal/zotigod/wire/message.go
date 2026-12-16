@@ -29,6 +29,7 @@ const (
 	MessageInputResult             MessageType = "input_result"
 	MessageInterruptTurn           MessageType = "interrupt_turn"
 	MessageIdle                    MessageType = "idle"
+	MessageRuntimeToolAck          MessageType = "runtime_tool_ack"
 	MessageRuntimeToolRequest      MessageType = "runtime_tool_request"
 	MessageRuntimeToolResult       MessageType = "runtime_tool_result"
 	MessageBackgroundTerminals     MessageType = "background_terminals"

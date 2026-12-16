@@ -60,7 +60,7 @@ func triggerPrompt(instruction, callbackText string) string {
 // Callbacks and session watches are host-owned follow-ups. Only a local user
 // turn may register them; Channel, delegated and trigger-started turns cannot.
 func requireLocalUserTurn(caller sessionToolCaller) error {
-	if caller.Origin != nil || caller.Stored.Capabilities.ChannelToolsVersion != 0 {
+	if caller.Origin != nil || caller.Stored.Capabilities.ChannelRestricted() {
 		return errors.New("triggers require a Desktop/Web/mobile user turn")
 	}
 	return nil
@@ -212,13 +212,17 @@ func (h *handler) validateTriggerInput(ctx context.Context, sessionID, commandID
 	return h.validateTriggerTarget(ctx, value)
 }
 
+var errTriggerPolicyChanged = errors.New("trigger session policy changed")
+
+var errTriggerWorkspaceChanged = errors.New("trigger workspace changed or was archived")
+
 func (h *handler) validateTriggerTarget(ctx context.Context, value workspace.Trigger) (*session.Session, error) {
 	stored, err := h.store.Get(ctx, value.SessionID)
 	if err != nil {
 		return nil, err
 	}
-	if stored == nil || triggerPolicy(stored) != value.Policy || stored.Capabilities.ChannelToolsVersion != 0 {
-		return nil, errors.New("trigger session policy changed")
+	if stored == nil || triggerPolicy(stored) != value.Policy || stored.Capabilities.ChannelRestricted() {
+		return nil, errTriggerPolicyChanged
 	}
 	items, _, err := h.items.LoadItems(ctx, value.SessionID)
 	if err != nil {
@@ -232,7 +236,7 @@ func (h *handler) validateTriggerTarget(ctx context.Context, value workspace.Tri
 		return nil, err
 	}
 	if organization.WorkspaceID == nil || *organization.WorkspaceID != value.WorkspaceID || organization.EffectiveArchived() {
-		return nil, errors.New("trigger workspace changed or was archived")
+		return nil, errTriggerWorkspaceChanged
 	}
 	if unavailable, err := h.ensureSessionActivatable(ctx, value.SessionID); err != nil {
 		return nil, err

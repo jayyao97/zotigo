@@ -472,22 +472,5 @@ func ScheduleTriggerPrefix(scheduleID string) string {
 // together. The receipt authorizes durable replay like other triggers.
 func (s *Store) DeliverScheduledTrigger(ctx context.Context, value Trigger, payload []byte) error {
 	value.Kind, value.State = "schedule", "fired"
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Like other fired triggers, receipts are kept: they authorize the queued
-	// input and its durable replay for as long as either may still happen.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES(?,?,'schedule',?,?,'fired')`, value.ID, value.SessionID, string(encoded), value.ExpiresAt.Unix()); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO session_input_queue(session_id,id,payload,state) VALUES(?,?,?,'trigger_queued')`, value.SessionID, "trigger:"+value.ID, string(payload)); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.deliverFiredTrigger(ctx, value, payload)
 }

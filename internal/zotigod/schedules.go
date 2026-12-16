@@ -608,7 +608,7 @@ func (h *handler) newClientSchedule(ctx context.Context, workspaceID, sessionID,
 		if stored == nil {
 			return value, 404, workerbase.ErrSessionNotFound
 		}
-		if stored.Capabilities.ChannelToolsVersion != 0 {
+		if stored.Capabilities.ChannelRestricted() {
 			return value, 400, errors.New("schedules cannot deliver into a Channel-bound session")
 		}
 		organization, err := h.catalog.GetSessionOrganization(ctx, sessionID)

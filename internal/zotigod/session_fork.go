@@ -176,6 +176,7 @@ func (h *handler) forkSessionInWorkspace(ctx context.Context, targetID, sourceID
 	child.BackendSyncVersion = 0
 	child.LastPrompt = ""
 	child.Capabilities.ChannelToolsVersion = 0
+	child.Capabilities.ChannelManaged = false
 	if source.Agent == "codex" {
 		child.ConversationID, err = codexworker.ForkConversation(ctx, h.codexSync.host, source, throughTurnID)
 		if err != nil {

@@ -234,9 +234,10 @@ same reviewer to check again.” Use a profile available to the parent session.
 For Codex, start a new session after upgrading so the thread receives the tools.
 
 The reviewer starts with the task description and defaults to the parent’s
-working directory. It keeps its own history between reviews within the current parent
-turn. Each round appears in the parent's timeline. Stopping or finishing the
-parent turn releases its reviewers. Child conversations cannot resume after a
+working directory. It keeps its own history between reviews in the same session. Each round
+appears in the parent's timeline. A completed reviewer stays available for an
+hour of inactivity under the same caller, workspace and approval settings.
+Use `list_subagents` to find it or `close_subagent` to release it. Child conversations cannot resume after a
 daemon restart. To request a re-review, the parent uses `send_subagent_message`
 with the original `subagent_id`. In a workspace, for work that needs an independent entry
 in the session list, use `create_session` and follow up with
@@ -255,9 +256,24 @@ callbacks cannot start children. Codex also has its own native agents.
   Requests for a wider working directory or actions requiring approval appear
   in the parent session with the child's name, subject to the parent's
   approval policy. A read-only Codex child cannot escalate its sandbox.
+- Launch returns immediately. Use `wait_subagent` to collect the result.
+  Unfinished foreground work stops when the parent turn ends. In a local workspace user turn, set `run_in_background: true`
+  on `spawn_subagent` to keep the initial round running after a normal reply.
+  Each session reserves six slots for outstanding background reports across
+  active rounds and queued results. If all six are in use, collect a report
+  or drain the queue before launching another background round.
+  Usage statistics count each background round separately. While a child is running,
+  wait for it to finish or close it before changing approval policy, binding the session
+  to a Channel, or archiving or deleting its workspace.
+  A report returned by `wait_subagent` suppresses automatic notification.
+  Otherwise the daemon queues a follow-up in the parent session. Poll timeouts
+  leave notification enabled. The background round cannot request approval
+  once the parent finishes. Follow-up rounds run in the foreground.
+  Channel, standalone and delegated inputs cannot register this follow-up.
+  Existing Codex threads keep their original schema. Start a new thread if
+  the option is missing.
 - On launch, `timeout_ms` sets the limit per round, including approval time.
-  The default is 30 minutes and the maximum is 60 minutes. The whole group
-  expires one hour after creation. The separate timeout on `wait_subagent`
+  The default is 30 minutes and the maximum is 60 minutes. The separate timeout on `wait_subagent`
   controls polling and leaves the child running.
 
 ## Subagent reports

@@ -19,7 +19,7 @@ func TestCodexSessionToolsStartResumeAndCallback(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(specs), "spawn_subagent") {
 		t.Fatal("channel missing subagents")
 	}
-	if len(specs) != 2 {
+	if len(specs) != 1 {
 		t.Fatalf("namespaces=%v", specs)
 	}
 	if _, ok := codexThreadParams(cfg, false)["dynamicTools"]; ok {

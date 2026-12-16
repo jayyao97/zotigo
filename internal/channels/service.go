@@ -951,20 +951,20 @@ func (s *Service) PutConversation(ctx context.Context, id string, input Conversa
 // configuration write lock. The validator runs when the Workspace, Session, or
 // Session runtime selection changes. Keeping validation inside this lock gives
 // callers a single config -> session lock order, matching inbound admission.
-func (s *Service) PutConversationValidated(ctx context.Context, id string, input ConversationInput, validateBinding func(context.Context, Conversation, SessionPromptConfig, SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error)) (Conversation, error) {
+func (s *Service) PutConversationValidated(ctx context.Context, id string, input ConversationInput, validateBinding bindingValidator) (Conversation, error) {
 	return s.putConversation(ctx, id, input, validateBinding, nil)
 }
 
 // putConversation runs precondition, when given, once the locks are held, so
 // a chat command can confirm its connection is still current before writing.
-func (s *Service) putConversation(ctx context.Context, id string, input ConversationInput, validateBinding func(context.Context, Conversation, SessionPromptConfig, SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error), precondition func() error) (Conversation, error) {
+func (s *Service) putConversation(ctx context.Context, id string, input ConversationInput, validateBinding bindingValidator, precondition func() error) (Conversation, error) {
 	return s.updateConversation(ctx, id, func(Conversation) (ConversationInput, error) { return input, nil }, validateBinding, precondition)
 }
 
 // updateConversation builds the input from the conversation as stored when the
 // write locks are held. A chat command that read the group earlier changes
 // only its own fields this way, so it cannot undo an edit made meanwhile.
-func (s *Service) updateConversation(ctx context.Context, id string, build func(latest Conversation) (ConversationInput, error), validateBinding func(context.Context, Conversation, SessionPromptConfig, SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error), precondition func() error) (Conversation, error) {
+func (s *Service) updateConversation(ctx context.Context, id string, build func(latest Conversation) (ConversationInput, error), validateBinding bindingValidator, precondition func() error) (Conversation, error) {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	s.configMu.Lock()
@@ -1135,7 +1135,7 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 			if validateBinding != nil && c.SessionID != "" && (c.RuntimeOverride == nil || *c.RuntimeOverride != *override) {
 				group := c
 				group.SessionID = ""
-				if _, _, err := validateBinding(ctx, group, resolvePromptSnapshot(connection, group), *override); err != nil {
+				if err := validateBinding(ctx, group, resolvePromptSnapshot(connection, group), *override, func(SessionPromptConfig, SessionRuntimeConfig) error { return nil }); err != nil {
 					return c, err
 				}
 			}
@@ -1159,6 +1159,16 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 			return c, bindErr
 		}
 	}
+	if validateBinding != nil && c.RootID != "" && c.SessionID != "" {
+		group, err := s.store.GetConversationByScope(ctx, c.ConnectionID, c.ChatID, "")
+		if err != nil {
+			return c, err
+		}
+		if group.WorkspaceID == "" || (c.WorkspaceID != "" && c.WorkspaceID != group.WorkspaceID) {
+			return c, NewChatError(nil, "topic must belong to the group workspace")
+		}
+		c.WorkspaceID = group.WorkspaceID
+	}
 	if c.RootID == "" && c.Enabled && c.SenderPolicy == SenderPolicyOwners && len(connection.OwnerSenderIDs) == 0 {
 		return c, NewChatError(nil, "application owner has not been resolved")
 	}
@@ -1181,23 +1191,24 @@ func (s *Service) updateConversation(ctx context.Context, id string, build func(
 	if previousSessionID != "" && c.SessionID == previousSessionID && previousRuntime != runtime {
 		return c, errors.New("bound session runtime snapshot cannot be changed")
 	}
-	if validateBinding != nil && (c.SessionID != previousSessionID || c.WorkspaceID != previousWorkspaceID || runtime != previousRuntime) {
-		canonicalPrompt, canonicalRuntime, validateErr := validateBinding(ctx, c, prompt, runtime)
-		if validateErr != nil {
-			return c, validateErr
-		}
+	var saved Conversation
+	commit := func(canonicalPrompt SessionPromptConfig, canonicalRuntime SessionRuntimeConfig) error {
 		if c.SessionID != "" {
-			prompt = canonicalPrompt
 			applyRuntimeSnapshot(&c, canonicalRuntime)
+			// Keep the original prompt snapshot for diagnostics on later edits.
+			if c.RootID != "" && c.SessionID != previousSessionID {
+				applyPromptSnapshot(&c, canonicalPrompt)
+			}
 		}
+		var saveErr error
+		saved, saveErr = s.store.PutConversation(ctx, c)
+		return saveErr
 	}
-	// Rooted conversations retain the prompt that created them for diagnostics.
-	// Their next Channel turn still resolves the current group policy below, so
-	// prompt edits do not rewrite history or strand an existing Session.
-	if c.RootID != "" && c.SessionID != "" && c.SessionID != previousSessionID {
-		applyPromptSnapshot(&c, prompt)
+	if validateBinding != nil && (c.SessionID != previousSessionID || c.WorkspaceID != previousWorkspaceID || runtime != previousRuntime) {
+		err = validateBinding(ctx, c, prompt, runtime, commit)
+	} else {
+		err = commit(prompt, runtime)
 	}
-	saved, err := s.store.PutConversation(ctx, c)
 	return withEffectiveRuntime(connection, saved), err
 }
 
@@ -1722,6 +1733,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		externalRoot, externalThread = in.RootID, in.ThreadID
 	}
 	task := Task{
+		WorkspaceID: group.WorkspaceID, Attachment: in.Attachment,
 		ConnectionID: connectionID, ConversationID: conversation.ID, SessionID: conversation.SessionID, MessageID: in.MessageID,
 		ApprovalPolicy: prompt.ApprovalPolicy, Text: in.Text, Images: append([]InboundImage(nil), in.Images...), AgentInstructions: agentText, ApprovalInstructions: approvalText, ReviewAllTools: review,
 		ProgressDetail: resolveProgressDetail(connection, group),
@@ -1781,6 +1793,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 			if isStop {
 				result, dispatchErr = controller.StopChannelTask(run.ctx, task, deliverProgress, signalAdmissionComplete)
 			} else {
+				task.addChannelContext(run.ctx, run.adapter)
 				result, dispatchErr = dispatcher.DispatchChannelTask(run.ctx, task, deliverProgress, signalAdmissionComplete)
 			}
 		}

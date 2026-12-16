@@ -150,9 +150,6 @@ func (r *Runtime) startMessageTurn(ctx context.Context, commandID string, comman
 	r.readyDone = false
 	r.doneDone = false
 	r.turnCommandSequence = commandSequence
-	if r.channelTools != nil {
-		r.channelTools.SetRequestContext(command.RequestContext)
-	}
 	r.mu.Unlock()
 
 	model := r.turnHookModel()
@@ -346,9 +343,6 @@ func (r *Runtime) finishTurn() {
 	r.turnActive = false
 	r.turnCompacting = false
 	r.turnStopping = false
-	if r.channelTools != nil {
-		r.channelTools.SetRequestContext(nil)
-	}
 	r.turnReady = nil
 	r.turnDone = nil
 }

@@ -666,7 +666,8 @@ func TestChannelBindingPreservesBypassSessionSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := channels.NewService(channelStore, secretStore, log.New(io.Discard, "", 0), map[string]channels.AdapterFactory{channels.ProviderFeishu: noopChannelFactory{}})
-	handler := newHandler(newSessionRegistry(), sessionlog.StoredItemSource{Store: sessionStore}, handlerOptions{store: sessionStore, channels: service})
+	catalog := assignChannelTestSession(t, channelStore, conversation, session.ID)
+	handler := newHandler(newSessionRegistry(), sessionlog.StoredItemSource{Store: sessionStore}, handlerOptions{catalog: catalog, store: sessionStore, channels: service})
 	body := `{"display_name":"Shadow Test","session_id":"session-bypass","workspace_id":"","enabled":true,"allowed_sender_ids":["user-1"],"agent_instructions_mode":"inherit","agent_instructions":"","approval_instructions_mode":"inherit","approval_instructions":""}`
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/channels/conversations/"+conversation.ID, strings.NewReader(body)))
@@ -710,7 +711,8 @@ func TestChannelBindingAllowsIdleRunningSessionWithHistory(t *testing.T) {
 	service := channels.NewService(channelStore, secretStore, log.New(io.Discard, "", 0), map[string]channels.AdapterFactory{channels.ProviderFeishu: noopChannelFactory{}})
 	registry := newSessionRegistry()
 	registry.Add(Session{ID: session.ID, State: SessionStateRunning, Agent: "zotigo", Working: false})
-	handler := newHandler(registry, items, handlerOptions{store: sessionStore, channels: service})
+	catalog := assignChannelTestSession(t, channelStore, conversation, session.ID)
+	handler := newHandler(registry, items, handlerOptions{catalog: catalog, store: sessionStore, channels: service})
 	body := `{"display_name":"Shadow Test","session_id":"session-private","workspace_id":"","enabled":true,"allowed_sender_ids":["user-1"],"agent_instructions_mode":"inherit","agent_instructions":"","approval_instructions_mode":"inherit","approval_instructions":""}`
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/channels/conversations/"+conversation.ID, strings.NewReader(body)))
@@ -748,7 +750,7 @@ func TestChannelBindingRejectsSessionWithOpenTurn(t *testing.T) {
 		{ID: "active-turn", Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "turn-1"}},
 	}}}
 	daemonHandler := &handler{registry: registry, items: items, store: sessionStore}
-	_, err = daemonHandler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: channels.SessionAgentZotigo})
+	err = daemonHandler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: channels.SessionAgentZotigo}, acceptBinding)
 	if err == nil || !strings.Contains(err.Error(), "idle session") {
 		t.Fatalf("error=%v", err)
 	}
@@ -773,13 +775,13 @@ func TestChannelBindingRejectsSessionWithPendingMessage(t *testing.T) {
 		{ID: "pending-message", Type: zotigosession.DisplayItemUserMessage, Command: &zotigosession.DisplayCommand{Type: wire.CommandMessage, Text: "not started yet"}},
 	}}}
 	daemonHandler := &handler{registry: registry, items: items, store: sessionStore}
-	_, err = daemonHandler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: channels.SessionAgentZotigo})
+	err = daemonHandler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: channels.SessionAgentZotigo}, acceptBinding)
 	if err == nil || !strings.Contains(err.Error(), "idle session") {
 		t.Fatalf("error=%v", err)
 	}
 }
 
-func TestChannelBindingPreparesUnstartedCodexSessionTools(t *testing.T) {
+func TestChannelBindingPreparesUnstartedCodexSession(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -794,16 +796,16 @@ func TestChannelBindingPreparesUnstartedCodexSessionTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := &handler{registry: newSessionRegistry(), items: &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, store: sessionStore}
-	if _, err := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "codex", Model: session.Model, ReasoningEffort: session.ReasoningEffort}); err != nil {
+	if err := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "codex", Model: session.Model, ReasoningEffort: session.ReasoningEffort}, acceptBinding); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := sessionStore.Get(ctx, session.ID)
-	if err != nil || stored.Capabilities.ChannelToolsVersion != channels.RuntimeToolsVersion {
+	if err != nil || !stored.Capabilities.ChannelManaged || stored.Capabilities.ChannelToolsVersion != 0 {
 		t.Fatalf("stored=%#v err=%v", stored, err)
 	}
 }
 
-func TestChannelBindingPreparesExistingZotigoSessionTools(t *testing.T) {
+func TestChannelBindingPreparesExistingZotigoSession(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -818,11 +820,11 @@ func TestChannelBindingPreparesExistingZotigoSessionTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := &handler{registry: newSessionRegistry(), items: &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, store: sessionStore}
-	if _, err := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "zotigo", ProfileName: "default"}); err != nil {
+	if err := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "zotigo", ProfileName: "default"}, acceptBinding); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := sessionStore.Get(ctx, session.ID)
-	if err != nil || stored.Capabilities.ChannelToolsVersion != channels.RuntimeToolsVersion {
+	if err != nil || !stored.Capabilities.ChannelManaged || stored.Capabilities.ChannelToolsVersion != 0 {
 		t.Fatalf("stored=%#v err=%v", stored, err)
 	}
 }
@@ -860,7 +862,7 @@ func TestChannelBindingRestartsIdleWorkerOutsideDisconnectLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		unlock := operations.lock(session.ID)
-		_, validateErr := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "zotigo", ProfileName: "default"})
+		validateErr := handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "zotigo", ProfileName: "default"}, acceptBinding)
 		unlock()
 		done <- validateErr
 	}()
@@ -879,7 +881,7 @@ func TestChannelBindingRestartsIdleWorkerOutsideDisconnectLock(t *testing.T) {
 	}
 }
 
-func TestChannelBindingRejectsStartedCodexSessionWithoutTools(t *testing.T) {
+func TestChannelBindingAllowsStartedCodexSessionWithoutTools(t *testing.T) {
 	ctx := context.Background()
 	sessionStore, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {
@@ -894,9 +896,13 @@ func TestChannelBindingRejectsStartedCodexSessionWithoutTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := &handler{registry: newSessionRegistry(), items: &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, store: sessionStore}
-	_, err = handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "codex", Model: session.Model, ReasoningEffort: session.ReasoningEffort})
-	if !errors.Is(err, errSessionMissingChannelTools) {
+	err = handler.validateChannelSessionBinding(ctx, session.ID, channels.SessionRuntimeConfig{Agent: "codex", Model: session.Model, ReasoningEffort: session.ReasoningEffort}, acceptBinding)
+	if err != nil {
 		t.Fatalf("error = %v", err)
+	}
+	stored, err := sessionStore.Get(ctx, session.ID)
+	if err != nil || stored.ConversationID != session.ConversationID || !stored.Capabilities.ChannelRestricted() || stored.Capabilities.ChannelToolsVersion != 0 {
+		t.Fatalf("binding mutated thread or skipped restrictions: %+v %v", stored, err)
 	}
 }
 
@@ -952,7 +958,8 @@ func TestChannelBindingAllowsPromptUpdateWithoutMutatingSessionEagerly(t *testin
 	}
 	service := channels.NewService(channelStore, secretStore, log.New(io.Discard, "", 0), map[string]channels.AdapterFactory{channels.ProviderFeishu: noopChannelFactory{}})
 	items := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}
-	handler := newHandler(newSessionRegistry(), items, handlerOptions{store: sessionStore, channels: service})
+	catalog := assignChannelTestSession(t, channelStore, conversation, session.ID)
+	handler := newHandler(newSessionRegistry(), items, handlerOptions{catalog: catalog, store: sessionStore, channels: service})
 	body := `{"display_name":"Root","session_id":"session-snapshot","enabled":true,"allowed_sender_ids":["owner-1"],"agent_instructions_mode":"inherit","approval_instructions_mode":"inherit"}`
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/channels/conversations/"+conversation.ID, strings.NewReader(body)))
@@ -1127,7 +1134,8 @@ func TestManualCodexChannelBindingDoesNotExposeStoredProfileSentinel(t *testing.
 		t.Fatal(err)
 	}
 	service := channels.NewService(channelStore, secretStore, log.New(io.Discard, "", 0), map[string]channels.AdapterFactory{channels.ProviderFeishu: noopChannelFactory{}})
-	handler := newHandler(newSessionRegistry(), &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, handlerOptions{store: sessionStore, channels: service})
+	catalog := assignChannelTestSession(t, channelStore, conversation, session.ID)
+	handler := newHandler(newSessionRegistry(), &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{session.ID: {}}}, handlerOptions{catalog: catalog, store: sessionStore, channels: service})
 	body := `{"display_name":"Codex root","session_id":"manual-codex","agent":"codex","profile_name":"","model":"gpt-channel","reasoning_effort":"high","enabled":true,"allowed_sender_ids":["owner-1"]}`
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/channels/conversations/"+conversation.ID, strings.NewReader(body)))
@@ -1273,12 +1281,16 @@ func TestChannelStopKeepsAdmissionClosedUntilDurablePauseIsAccepted(t *testing.T
 	workers.mu.Lock()
 	workers.workers[sessionID] = worker
 	workers.mu.Unlock()
-	handler := &handler{registry: registry, items: source, workers: workers, inputStopTimeout: time.Second, sessionOps: newSessionOperationLocks()}
+	_, _, catalog, ws := newChannelProvisionFixture(t)
+	if _, err := catalog.AssignSession(t.Context(), sessionID, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	handler := &handler{catalog: catalog, registry: registry, items: source, workers: workers, inputStopTimeout: time.Second, sessionOps: newSessionOperationLocks()}
 
 	admitted := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		_, err := handler.StopChannelTask(context.Background(), channels.Task{SessionID: sessionID, MessageID: "message-stop"}, func(channels.Progress) {
+		_, err := handler.StopChannelTask(context.Background(), channels.Task{WorkspaceID: ws.ID, SessionID: sessionID, MessageID: "message-stop"}, func(channels.Progress) {
 			select {
 			case <-admitted:
 			default:
@@ -1325,8 +1337,12 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			}
 			defer store.Close()
 			const id = "channel-input"
+			_, _, catalog, ws := newChannelProvisionFixture(t)
+			if _, err := catalog.AssignSession(ctx, id, ws.ID); err != nil {
+				t.Fatal(err)
+			}
 			now := time.Now().UTC()
-			dir := t.TempDir()
+			dir := ws.RootPath
 			if err := store.Put(ctx, &zotigosession.Session{
 				Metadata: zotigosession.Metadata{ID: id, WorkingDirectory: dir, CreatedAt: now, UpdatedAt: now, ApprovalPolicy: agent.ApprovalPolicyAuto, PromptConfig: zotigosession.PromptConfig{Revision: 1}},
 			}); err != nil {
@@ -1338,7 +1354,7 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			workers := newWorkerRegistry()
 			events := sessionlog.NewEventBroker()
 			ops := newSessionOperationLocks()
-			h := &handler{registry: registry, store: store, items: source, workers: workers, events: events, sessionOps: ops}
+			h := &handler{registry: registry, store: store, items: source, workers: workers, events: events, sessionOps: ops, workspaceOps: newSessionOperationLocks(), catalog: catalog}
 			server := httptest.NewServer(newHandler(registry, source, handlerOptions{store: store, workers: workers, events: events, sessionOps: ops}))
 			defer server.Close()
 			worker, generation := connectWorkerForActivation(t, server, id, "0")
@@ -1350,8 +1366,25 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			}
 			done := make(chan outcome, 1)
 			var progressEvents []channels.PublicExecutionEvent
+			data, err := base64.StdEncoding.DecodeString(tinyPNGBase64())
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := channels.Task{WorkspaceID: ws.ID, SessionID: id, ConnectionID: "connection", MessageID: "message", Text: "additional evidence", ApprovalPolicy: "auto",
+				Origin:      channels.TaskOrigin{Provider: "feishu", ActorRole: "owner", ConversationID: "chat", ExternalParentMessageID: "parent"},
+				Images:      []channels.InboundImage{{Data: data}},
+				Quote:       &protocol.ChannelQuote{MessageID: "parent", Text: "quoted", ImagesUnavailable: true},
+				QuoteImages: []channels.InboundImage{{Data: data}},
+				Attachment:  &protocol.ChannelAttachment{Type: "file", ResourceKey: "file"}, HistoryHint: "lark-cli",
+			}
+			if steering {
+				task.QuoteImages[0].Data = []byte("corrupted")
+			}
 			go func() {
-				result, err := h.DispatchChannelTask(ctx, channels.Task{SessionID: id, ConnectionID: "connection", MessageID: "message", Text: "additional evidence", ApprovalPolicy: "auto", Origin: channels.TaskOrigin{Provider: "feishu", ActorRole: "owner"}}, func(p channels.Progress) { progressEvents = append(progressEvents, p.Events...) }, nil)
+				result, err := h.DispatchChannelTask(ctx, task, func(p channels.Progress) { progressEvents = append(progressEvents, p.Events...) }, nil)
+				if err != nil {
+					t.Errorf("dispatch failed: %v", err)
+				}
 				done <- outcome{result, err}
 			}()
 			if err := worker.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
@@ -1368,8 +1401,16 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			if !request.RequirePromptRevision || request.RequiredPromptRevision != 1 || request.RequiredApprovalPolicy != agent.ApprovalPolicyAuto {
 				t.Fatalf("lost policy fence: %+v", request)
 			}
-			if request.Command.Message.RequestContext.Source != "feishu" {
-				t.Fatal("lost trusted origin")
+			origin := request.Command.Message.RequestContext
+			if origin.Source != "feishu" || origin.Attachment == nil || origin.Attachment.ResourceKey != "file" || origin.HistoryHint != "lark-cli" || origin.QuotedMessage == nil || origin.QuotedMessage.Text != "quoted" {
+				t.Fatalf("lost Channel context %+v", origin)
+			}
+			expected := 2
+			if steering {
+				expected = 1
+			}
+			if len(request.Command.Message.Images) != expected || origin.QuotedMessage.Images != expected-1 || origin.QuotedMessage.ImagesUnavailable != steering {
+				t.Fatalf("wrong quoted image fallback %+v", origin.QuotedMessage)
 			}
 			command := request.Command
 			if steering {
@@ -1410,5 +1451,131 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 				t.Fatal("channel dispatch did not finish")
 			}
 		})
+	}
+}
+
+func TestChannelBindingRejectsWrongWorkspaceWithoutMutation(t *testing.T) {
+	for _, root := range []string{"", "topic"} {
+		h, store, catalog, ws := newChannelProvisionFixture(t)
+		s := newSession(ws.RootPath, "channel-default")
+		if err := h.persistSession(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := catalog.AssignSession(t.Context(), s.ID, ws.ID); err != nil {
+			t.Fatal(err)
+		}
+		h.items = sessionlog.StoredItemSource{Store: store}
+		err := h.ValidateChannelBinding(t.Context(), channels.Conversation{RootID: root, SessionID: s.ID, WorkspaceID: "other"}, channels.SessionPromptConfig{}, channels.SessionRuntimeConfig{Agent: "zotigo"}, acceptBinding)
+		if err == nil {
+			t.Errorf("root %q accepted cross-workspace binding", root)
+		}
+		saved, err := store.Get(t.Context(), s.ID)
+		if err != nil || saved.Capabilities.ChannelManaged {
+			t.Errorf("root %q failed binding changed session: %v", root, err)
+		}
+	}
+}
+
+func acceptBinding(channels.SessionPromptConfig, channels.SessionRuntimeConfig) error { return nil }
+func assignChannelTestSession(t *testing.T, store *channels.Store, topic channels.Conversation, id string) *zotigoworkspace.Store {
+	t.Helper()
+	_, _, catalog, ws := newChannelProvisionFixture(t)
+	if _, err := catalog.AssignSession(t.Context(), id, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	group, err := store.EnsureConversationRoot(t.Context(), topic.ConnectionID, topic.ChatID, "", "", "group", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	group.WorkspaceID = ws.ID
+	if _, err := store.PutConversation(t.Context(), group); err != nil {
+		t.Fatal(err)
+	}
+	return catalog
+}
+func TestChannelBindingRestoresCapabilitiesOnSaveError(t *testing.T) {
+	h, store, catalog, ws := newChannelProvisionFixture(t)
+	s := newSession(ws.RootPath, "channel-default")
+	if err := h.persistSession(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.AssignSession(t.Context(), s.ID, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.items = sessionlog.StoredItemSource{Store: store}
+	failed := errors.New("save failed")
+	err := h.ValidateChannelBinding(t.Context(), channels.Conversation{SessionID: s.ID, WorkspaceID: ws.ID}, channels.SessionPromptConfig{}, channels.SessionRuntimeConfig{Agent: "zotigo"}, func(channels.SessionPromptConfig, channels.SessionRuntimeConfig) error { return failed })
+	if !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	saved, err := store.Get(t.Context(), s.ID)
+	if err != nil || saved.Capabilities.ChannelManaged {
+		t.Errorf("save error changed session: %v", err)
+	}
+}
+
+func TestChannelStopRejectsWrongWorkspaceBeforeInterrupt(t *testing.T) {
+	h, store, catalog, ws := newChannelProvisionFixture(t)
+	const id = "codex-interrupt"
+	if err := store.Put(t.Context(), &zotigosession.Session{Metadata: zotigosession.Metadata{ID: id, Agent: "codex", ConversationID: "thread", CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.AssignSession(t.Context(), id, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.items = &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{id: {{Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "turn"}}}}}
+	h.registry.Add(Session{ID: id, State: SessionStateRunning, Agent: "codex"})
+	h.inputStopTimeout = 100 * time.Millisecond
+	h.workers = newWorkerRegistry()
+	worker := newWorkerConnection(id, "generation", nil, h.workers)
+	worker.inputRequests = map[string]*workerInputSubmission{"pending": {}}
+	h.workers.workers[id] = worker
+	_, err := h.StopChannelTask(t.Context(), channels.Task{WorkspaceID: "other", SessionID: id}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "selected workspace") || len(worker.sendCh) > 0 {
+		t.Fatalf("wrong workspace stop err=%v, sent %d messages", err, len(worker.sendCh))
+	}
+}
+
+func TestChannelBindingRestoresCapabilitiesOnPartialWrite(t *testing.T) {
+	h, store, _, ws := newChannelProvisionFixture(t)
+	s := newSession(ws.RootPath, "channel-default")
+	if err := h.persistSession(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	h.items = &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{s.ID: {}}}
+	// FileStore writes the authoritative JSON before SQLite checks cancellation.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := h.validateChannelSessionBinding(ctx, s.ID, channels.SessionRuntimeConfig{Agent: "zotigo"}, acceptBinding)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancelled index write: %v", err)
+	}
+	saved, err := store.Get(t.Context(), s.ID)
+	if err != nil || saved.Capabilities.ChannelManaged {
+		t.Fatalf("partial write left restrictions: %v", err)
+	}
+}
+
+func TestChannelBindingKeepsCodexBackgroundTerminal(t *testing.T) {
+	h, store, catalog, ws := newChannelProvisionFixture(t)
+	id := "codex-with-terminal"
+	if err := store.Put(t.Context(), &zotigosession.Session{Metadata: zotigosession.Metadata{ID: id, Agent: "codex", ConversationID: "thread", Model: "model", ApprovalPolicy: agent.ApprovalPolicyAuto, CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.AssignSession(t.Context(), id, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.items = sessionlog.StoredItemSource{Store: store}
+	h.registry.Add(Session{ID: id, State: SessionStateRunning, Agent: "codex"})
+	h.workers = newWorkerRegistry()
+	h.workers.workers[id] = newWorkerConnection(id, "generation", nil, h.workers)
+	h.workers.UpdateBackgroundTerminals(id, "generation", wire.BackgroundTerminals{Terminals: []wire.BackgroundTerminal{{ItemID: "terminal"}}})
+	err := h.ValidateChannelBinding(t.Context(), channels.Conversation{SessionID: id, WorkspaceID: ws.ID}, channels.SessionPromptConfig{}, channels.SessionRuntimeConfig{Agent: "codex", Model: "model"}, acceptBinding)
+	if !errors.Is(err, errChannelSessionBusy) || !h.workers.Matches(id, "generation") {
+		t.Fatalf("background terminal lost its worker: %v", err)
+	}
+	stored, err := store.Get(t.Context(), id)
+	if err != nil || stored.Capabilities.ChannelManaged {
+		t.Fatalf("busy worker was bound: %v", err)
 	}
 }

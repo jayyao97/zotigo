@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jayyao97/zotigo/core/agent"
 	"github.com/jayyao97/zotigo/core/config"
@@ -17,8 +18,7 @@ import (
 )
 
 var (
-	errSessionMissingChannelTools = channels.NewChatError(nil, "codex session was started without Channel tools")
-	errChannelSessionBusy         = channels.NewChatError(nil, "a channel can only bind an idle session")
+	errChannelSessionBusy = channels.NewChatError(nil, "a channel can only bind an idle session")
 )
 
 const maxChannelRequestBytes = 256 << 10
@@ -170,8 +170,6 @@ func (h *handler) handleChannelConversation(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			if errors.Is(err, channels.ErrNotFound) {
 				h.writeChannelError(w, err)
-			} else if errors.Is(err, errSessionMissingChannelTools) {
-				writeAPIErrorCode(w, http.StatusConflict, "session_missing_channel_tools", err.Error())
 			} else {
 				writeAPIError(w, 400, err.Error())
 			}
@@ -185,40 +183,33 @@ func (h *handler) handleChannelConversation(w http.ResponseWriter, r *http.Reque
 }
 
 // ValidateChannelBinding checks a group or topic binding against the Workspace
-// or Session it names and returns the Session's canonical prompt and runtime.
-func (h *handler) ValidateChannelBinding(ctx context.Context, conversation channels.Conversation, prompt channels.SessionPromptConfig, runtime channels.SessionRuntimeConfig) (channels.SessionPromptConfig, channels.SessionRuntimeConfig, error) {
-	if conversation.RootID == "" && strings.TrimSpace(conversation.SessionID) == "" {
-		return prompt, runtime, h.validateChannelWorkspaceBinding(ctx, conversation.WorkspaceID, runtime)
-	}
+// or Session it names and commits the canonical prompt and runtime under lock.
+func (h *handler) ValidateChannelBinding(ctx context.Context, conversation channels.Conversation, prompt channels.SessionPromptConfig, runtime channels.SessionRuntimeConfig, commit channels.BindingCommit) error {
 	if strings.TrimSpace(conversation.SessionID) == "" {
-		return prompt, runtime, nil
+		if conversation.RootID == "" {
+			if err := h.validateChannelWorkspaceBinding(ctx, conversation.WorkspaceID, runtime); err != nil {
+				return err
+			}
+		}
+		return commit(prompt, runtime)
 	}
 	unlock := h.sessionOps.lock(conversation.SessionID)
 	defer unlock()
-	canonicalRuntime, err := h.validateChannelSessionBinding(ctx, conversation.SessionID, runtime)
-	if err != nil {
-		return prompt, runtime, err
+	if err := h.checkChannelWorkspace(ctx, conversation.SessionID, conversation.WorkspaceID); err != nil {
+		return err
 	}
-	session, err := h.store.Get(ctx, conversation.SessionID)
-	if err != nil || session == nil {
-		return prompt, runtime, channels.NewChatError(nil, "bound session is unavailable")
+	return h.validateChannelSessionBinding(ctx, conversation.SessionID, runtime, commit)
+}
+
+func (h *handler) checkChannelWorkspace(ctx context.Context, id, workspaceID string) error {
+	if h.catalog == nil {
+		return errors.New("workspace catalog is unavailable")
 	}
-	if conversation.RootID == "" {
-		if h.catalog == nil {
-			return prompt, runtime, errors.New("workspace catalog is unavailable")
-		}
-		organization, organizationErr := h.catalog.GetSessionOrganization(ctx, conversation.SessionID)
-		if organizationErr != nil || organization.WorkspaceID == nil || *organization.WorkspaceID != conversation.WorkspaceID {
-			return prompt, runtime, channels.NewChatError(nil, "shared session must belong to the selected workspace")
-		}
+	org, err := h.catalog.GetSessionOrganization(ctx, id)
+	if err != nil || workspaceID == "" || org.WorkspaceID == nil || *org.WorkspaceID != workspaceID || org.EffectiveArchived() {
+		return channels.NewChatError(nil, "bound session must belong to the selected workspace")
 	}
-	canonicalPrompt := channels.SessionPromptConfig{
-		ApprovalPolicy:       string(session.ApprovalPolicy),
-		AgentInstructions:    session.PromptConfig.AgentInstructions,
-		ApprovalInstructions: session.PromptConfig.ApprovalInstructions,
-		ReviewAllTools:       session.PromptConfig.ReviewAllTools,
-	}
-	return canonicalPrompt, canonicalRuntime, nil
+	return nil
 }
 
 // ResolveChannelBindTarget resolves the ID in an owner's /bind command.
@@ -310,26 +301,23 @@ func (h *handler) GuardIdleChannelSession(ctx context.Context, sessionID string)
 		}
 		return nil, channels.NewChatError(nil, "shared session history is unavailable")
 	}
-	if (found && (live.Working || live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning)) || requireIdleSession(items) != nil || sessionlog.HasPendingHumanRequest(items) {
+	if (found && (live.Working || live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning)) || requireIdleSession(items) != nil || sessionlog.HasPendingHumanRequest(items) || h.workers.HasBackgroundTerminals(sessionID) || h.subagents.busy(sessionID) {
 		unlock()
 		return nil, channels.NewChatError(nil, "the shared session is still running; retry after it finishes")
 	}
 	return unlock, nil
 }
 
-func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID string, runtime channels.SessionRuntimeConfig) (channels.SessionRuntimeConfig, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return runtime, nil
-	}
+func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID string, runtime channels.SessionRuntimeConfig, commit channels.BindingCommit) error {
 	if h.store == nil {
-		return runtime, errors.New("session store is unavailable")
+		return errors.New("session store is unavailable")
 	}
 	stored, err := h.store.Get(ctx, strings.TrimSpace(sessionID))
 	if err != nil {
-		return runtime, fmt.Errorf("load bound session: %w", err)
+		return fmt.Errorf("load bound session: %w", err)
 	}
 	if stored == nil {
-		return runtime, channels.NewChatError(nil, "bound session not found")
+		return channels.NewChatError(nil, "bound session not found")
 	}
 	canonicalRuntime := channels.SessionRuntimeConfig{Agent: stored.Agent}
 	switch zotigoruntime.AgentKind(stored.Agent) {
@@ -340,47 +328,61 @@ func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID s
 		canonicalRuntime.ReasoningEffort = stored.ReasoningEffort
 	}
 	if zotigoruntime.AgentKind(stored.Agent) != zotigoruntime.AgentKind(runtime.Agent) {
-		return runtime, channels.NewChatError(nil, "bound session agent does not match the channel runtime")
+		return channels.NewChatError(nil, "bound session agent does not match the channel runtime")
 	}
 	if zotigoruntime.AgentKind(stored.Agent) == zotigoruntime.AgentZotigo && runtime.ProfileName != "" && stored.ProfileName != runtime.ProfileName {
-		return runtime, channels.NewChatError(nil, "bound session profile does not match the channel runtime")
+		return channels.NewChatError(nil, "bound session profile does not match the channel runtime")
 	}
 	if zotigoruntime.AgentKind(stored.Agent) == zotigoruntime.AgentCodex && (stored.Model != runtime.Model || stored.ReasoningEffort != runtime.ReasoningEffort) {
-		return runtime, channels.NewChatError(nil, "bound session Codex settings do not match the channel runtime")
+		return channels.NewChatError(nil, "bound session Codex settings do not match the channel runtime")
 	}
 	if stored.ApprovalPolicy != agent.ApprovalPolicyAuto && stored.ApprovalPolicy != agent.ApprovalPolicyBypass {
-		return runtime, channels.NewChatError(nil, "unsupported channel approval policy")
+		return channels.NewChatError(nil, "unsupported channel approval policy")
 	}
 	if live, ok := h.registry.Get(stored.ID); ok {
 		if live.Working || (live.State != SessionStateCreated && live.State != SessionStateOffline && live.State != SessionStateRunning) {
-			return runtime, errChannelSessionBusy
+			return errChannelSessionBusy
 		}
 	}
 	items, exists, err := h.items.LoadItems(ctx, stored.ID)
 	if err != nil {
-		return runtime, fmt.Errorf("load bound session history: %w", err)
+		return fmt.Errorf("load bound session history: %w", err)
 	}
 	if !exists {
-		return runtime, errors.New("bound session history not found")
+		return errors.New("bound session history not found")
 	}
-	if err := requireIdleSession(items); err != nil {
-		return runtime, errChannelSessionBusy
+	if err := requireIdleSession(items); err != nil || h.subagents.busy(sessionID) || h.workers.HasBackgroundTerminals(sessionID) {
+		return errChannelSessionBusy
 	}
-	if stored.Capabilities.ChannelToolsVersion < channels.RuntimeToolsVersion {
-		if zotigoruntime.AgentKind(stored.Agent) == zotigoruntime.AgentCodex && strings.TrimSpace(stored.ConversationID) != "" {
-			return runtime, errSessionMissingChannelTools
-		}
-		stored.Capabilities.ChannelToolsVersion = channels.RuntimeToolsVersion
-		if err := h.store.Put(ctx, stored); err != nil {
-			return runtime, fmt.Errorf("prepare bound session Channel tools: %w", err)
-		}
-		// An idle worker may have loaded the old capability snapshot already.
-		// Restart it so the runtime loads the Channel tool before the next turn.
-		if h.workers != nil {
-			h.workers.CloseAsync(stored.ID)
-		}
+	prompt := channels.SessionPromptConfig{
+		ApprovalPolicy: string(stored.ApprovalPolicy), AgentInstructions: stored.PromptConfig.AgentInstructions,
+		ApprovalInstructions: stored.PromptConfig.ApprovalInstructions, ReviewAllTools: stored.PromptConfig.ReviewAllTools,
 	}
-	return canonicalRuntime, nil
+	if stored.Capabilities.ChannelRestricted() {
+		return commit(prompt, canonicalRuntime)
+	}
+	stored.Capabilities.ChannelManaged = true
+	// Put can fail after writing the authoritative JSON but before indexing
+	// it. Restore the marker on either a partial write or a failed binding.
+	if err = h.store.Put(ctx, stored); err != nil {
+		err = fmt.Errorf("prepare bound Channel session: %w", err)
+	} else {
+		err = commit(prompt, canonicalRuntime)
+	}
+	if err != nil {
+		stored.Capabilities.ChannelManaged = false
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rollbackErr := h.store.Put(rollbackCtx, stored); rollbackErr != nil {
+			return errors.Join(err, fmt.Errorf("restore Channel capabilities: %w", rollbackErr))
+		}
+		return err
+	}
+	// Restart an idle worker only once the binding has been committed.
+	if h.workers != nil {
+		h.workers.CloseAsync(stored.ID)
+	}
+	return nil
 }
 
 func (h *handler) handleChannelMessages(w http.ResponseWriter, r *http.Request, id string) {

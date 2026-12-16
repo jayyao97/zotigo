@@ -136,11 +136,11 @@ For a Codex Channel Session, zotigod passes the effective agent and approval gui
 
 After any unbinding (including replacement, disconnect, or archive), the next new Session turn clears its Channel prompt and automatic-review overrides and restarts an idle worker if needed. An existing active turn retains its current configuration until it ends. Codex receives explicit empty `developerInstructions` and `approvalsReviewer: "user"` on resume to remove previous Channel overrides; its registered dynamic tools remain present but cannot read without an authorized binding.
 
-Channel-created Sessions record a versioned Channel-tool capability before the runtime's provider conversation is created. Codex receives a namespaced `channel.read_messages` dynamic tool on `thread/start`; `thread/resume` relies on the tool manifest retained by that thread because the resume API cannot add dynamic tools. The daemon resolves every call from the bound Session and the host-attributed current-turn `RequestContext`; model arguments can select only a bounded message count, never a connection or conversation ID. The result is the authorized conversation's retained seven-day message history with provider message and parent-message IDs. When the current request directly references a message absent from that cache, the active provider adapter fetches only that host-attributed message ID and verifies it belongs to the bound chat. Results therefore include an optional `referenced_message`, as well as messages that were stored with `mention_required` and therefore did not start a turn. Codex's Channel developer instructions direct it to use this tool when a request refers to a quoted/replied-to message or omitted earlier messages. Calls from local turns or mismatched Channel context are rejected. Every call rechecks that the Connection, group, and conversation are enabled, the group still has a Workspace, and the current actor is still allowed by the group sender policy; revocation blocks subsequent reads within an already active turn.
+New threads use provider-specific history guidance. Existing Codex threads with a registered channel.read_messages tool retain the legacy authenticated handler. Only the current authorized Channel request may use it. The daemon supplies current and directly quoted content in request context, with validated image inputs ordered current first. A missing quote or unavailable quoted image does not block delivery. The Feishu adapter supplies file and media metadata and prompts the agent to consult lark-im and use lark-cli with a matching bot for additional authorized reads. The local delivery log remains available for diagnostics and legacy calls.
 
 Channel Session tools recheck the current connection owner on every call. Owners may list and read other active Sessions within the bound Workspace; other Channel senders may only list and read their bound Session. Owners may also fork these readable Sessions through a completed turn, subject to existing runtime, approval and prompt compatibility checks. Other write/control permissions are unchanged, and cross-Workspace reads or forks remain forbidden. Ownership is resolved from the stored connection and trusted input actor, never a model argument or claimed actor role.
 
-An idle Codex Session whose provider conversation has not started can acquire the capability when it is first bound. A Codex Session with an existing thread must already carry the capability; otherwise binding returns `409` with code `session_missing_channel_tools`. Session resources expose `channel_tools_version` and `channel_tools_eligible` so clients can omit an incompatible existing Session before submitting a binding.
+Idle existing Sessions, including started and forked Codex threads, can bind without a Channel tool manifest. The compatibility field `channel_tools_eligible` is true. Channel restrictions are recorded separately from legacy tool versions.
 
 Successful Channel replies include the producing runtime plus the completed turn's measured duration and provider-reported current-turn input and output tokens when available. Cached input is shown as a subset of total input so the compact attribution does not present it as fresh input. Missing usage is omitted rather than estimated.
 
@@ -1396,8 +1396,9 @@ batch ID and frozen contents until reconciliation; definite rejections unlock
 editing. New messages arriving after a claim belong to a later batch.
 
 Queue storage lives in `catalog.sqlite`, managed by migration 13. Images remain
-in session image storage, not base64 in the queue. At most 100 pending messages
-may be queued; their combined text/images must fit the normal message limits.
+in session image storage. Up to 100 pending messages share the normal
+message size and image limits. Each session also has six reserved background
+report slots. Each report is admitted as its own input.
 Drain or cancel pending queues before downgrading the schema: migration 13 down
 drops the queue table. Deploy this daemon before clients using queue endpoints.
 
@@ -1422,7 +1423,8 @@ Cancel requests cancellation while waiting for idle, before activation begins.
 No request accepts a shell command, repository URL, filesystem prefix or arbitrary source revision.
 
 `POST /updates/drain` is used by the host updater during a waiting job. It closes input
-admission and returns a boolean indicating whether existing turns and human requests have finished.
+admission and returns true once turns, human requests and active subagents have finished.
+Unread background reports must be queued or consumed before the daemon can restart.
 It rejects calls without a waiting job. See [application updates](application-updates.md) for
 release metadata, compatibility, host ownership and recovery details.
 
@@ -1448,7 +1450,7 @@ New threads advertise only `send_session_message` for session messaging.
 | `spawn_subagent` | `{"name":"reviewer","profile":"review","message":"Check this diff"}` | Returns immediately with a `subagent_id` and round 1. |
 | `wait_subagent` | `{"subagent_id":"subagent_…","timeout_ms":10000}` | Returns the status, round and latest report or error. |
 | `send_subagent_message` | `{"subagent_id":"subagent_…","message":"Check the fix"}` | Starts another round on a completed child, keeping its history. |
-| `list_subagents` | `{}` | Lists this turn's children and their states without reports. |
+| `list_subagents` | `{}` | Lists this session's visible children and their states without reports. |
 | `close_subagent` | `{"subagent_id":"subagent_…"}` | Cancels outstanding work and releases the child runtime. |
 
 Omit runtime options to inherit the parent selection. A `profile` selects
@@ -1462,22 +1464,38 @@ working directories must stay within that workspace. Scheduled and trigger
 turns cannot use these tools. A locally delegated task can run children while its cross-session
 delegation restrictions stay in force.
 
-Each authenticated parent session, worker generation and turn owns a group.
-The daemon allows six live children and 64 total rounds per parent turn,
+Each authenticated parent session owns a group. Access requires matching workspace,
+policy, principal and delegation scope. Each round uses its current worker and turn
+for its approvals and timeline. The daemon allows six live children per session
+and 64 total rounds per parent turn,
 independent of cross-session write quotas. Launch accepts an existing `workdir`
 relative to the parent or absolute. Native profile resolution stays anchored
 to the parent. Launch `timeout_ms` applies to each round (1–3600000 ms,
-default 1800000), including approval time. A group expires after one hour. Closing the parent turn, stopping it or disconnecting
-the worker cancels the group. The parent timeline records `subagent` events
+default 1800000), including approval time. Completed children expire after one idle hour. The daemon retains
+their history across parent turns and idle worker restarts. A daemon restart clears them. The parent timeline records `subagent` events
 with a stable `subagent_id`, a one-based `round` and the parent
 `tool_call_id` for that round. Clients group by `subagent_id` and use
 `tool_call_id` for older events without this field. Tool calls and results inside
 these events belong to the child. Their IDs can overlap with parent tool IDs.
 The optional `subagent.usage` is cumulative within one round. The parent
-counts the last reported snapshot per round, including on interruption.
+counts the last reported snapshot per foreground round, including on interruption.
+Background rounds record their final usage independently by child ID and round,
+even if the parent is still running.
 Replaying a start or follow-up with
-the same call ID and arguments returns its original receipt while the group
-exists. A recorded call cannot restart a lost child.
+the same call ID and arguments returns its original receipt within that parent turn. A recorded call cannot restart a lost child.
+
+Foreground work ends with the parent turn. A local workspace user may pass
+`run_in_background: true` to `spawn_subagent` for the initial round only.
+On normal turn completion, eligible work continues without further interactive
+approvals. Interrupted turns and explicit close cancel outstanding attached work.
+An unconsumed background result is delivered via the policy-checked callback
+queue, keyed by child ID and round, once both parent and child finish. The worker
+acknowledges a wait result with `runtime_tool_ack` before it suppresses pending
+delivery. A disconnected worker releases unacknowledged waits. A background
+round reserves a report slot at launch.
+Transient storage failures retry for up to one hour. Reports consume no pending
+callback slots. After a restart, resume paused reports like other queued inputs.
+A timed-out poll does not consume unfinished results. Re-reading a report is supported.
 
 Use `subagent_ids` to wait for up to six children together. The timeout defaults
 to 10 seconds and accepts 0–20000 ms. A timeout returns current states and
