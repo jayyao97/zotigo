@@ -197,6 +197,42 @@ func TestCodexSessionSyncReadsHistoryOnlyWhenMetadataChanges(t *testing.T) {
 	}
 }
 
+func TestCodexSessionSyncBackfillsDisplayActivitiesOnce(t *testing.T) {
+	store, err := zotigosession.NewFileStore(newTestStoreRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.Put(t.Context(), &zotigosession.Session{Metadata: zotigosession.Metadata{
+		ID: "session-1", Agent: "codex", ConversationID: "thread-1", CreatedAt: now, UpdatedAt: now,
+		BackendUpdatedAt: now, BackendSyncVersion: 3,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	source := sessionlog.StoredItemSource{Store: store}
+	turn := codexworker.Turn{ID: "turn-1", Status: "completed"}
+	if err := codexworker.SyncCompletedTurns(t.Context(), source, "session-1", now, []codexworker.Turn{turn}); err != nil {
+		t.Fatal(err)
+	}
+	turn.Items = []codexworker.ThreadItem{{ID: "web", Type: "webSearch"}}
+	rpc := &codexSyncRPC{thread: codexworker.Thread{ID: "thread-1", UpdatedAt: now.Unix(), Turns: []codexworker.Turn{turn}}}
+	syncer := newCodexSessionSyncer(&codexSyncHost{rpc: rpc}, store, source, nil, newSessionRegistry(), newSessionOperationLocks())
+	for range 2 {
+		syncer.lastCheck = time.Time{}
+		if err := syncer.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, _, err := store.ListDisplayItems(t.Context(), "session-1")
+	if err != nil || len(items) != 4 || items[2].ID != "web" || items[2].Turn.ID != turn.ID || items[3].Content[0].ToolResult.ToolCallID != "web" {
+		t.Fatalf("missing or duplicated activity after backfill: %v %v", items, err)
+	}
+	if fmt.Sprint(rpc.calls) != "[list read turns items list]" {
+		t.Fatalf("unexpected repeated sync: %v", rpc.calls)
+	}
+}
+
 func TestCodexSessionSyncOrchestratesAndThrottlesSuccessfulRefresh(t *testing.T) {
 	store, err := zotigosession.NewFileStore(newTestStoreRoot(t))
 	if err != nil {

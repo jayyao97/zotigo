@@ -33,6 +33,8 @@ type Runtime struct {
 	messages                map[string]string
 	messageOrder            []string
 	displayItems            map[string]codexActiveDisplayItem
+	activities              activityTracker
+	toolLog                 toolLogIndex
 	toolNames               map[string]string
 	toolArguments           map[string]string
 	toolNativeNames         map[string]string
@@ -143,6 +145,7 @@ type asyncUserInputQuestion struct {
 }
 
 type ThreadItem struct {
+	activityArgs     map[string]string
 	Questions        []asyncUserInputQuestion `json:"questions,omitempty"`
 	ID               string                   `json:"id"`
 	ClientID         *string                  `json:"clientId,omitempty"`
@@ -217,6 +220,9 @@ func (r *Runtime) Close() error {
 		}); err != nil {
 			return errors.Join(interruptErr, err)
 		}
+	}
+	if err := r.finishActivities(context.Background()); err != nil {
+		return errors.Join(interruptErr, err)
 	}
 	if err := r.finishPendingToolsWithReason("codex worker disconnected"); err != nil {
 		return errors.Join(interruptErr, err)

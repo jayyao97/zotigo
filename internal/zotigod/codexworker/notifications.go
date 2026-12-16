@@ -124,6 +124,9 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if !r.matchesActiveItem(started.ThreadID, started.TurnID, started.Item.ID) {
 			return nil
 		}
+		if displayActivity(started.Item.Type) {
+			return r.recordActivity(ctx, started.Item, false)
+		}
 		switch started.Item.Type {
 		case "subAgentActivity":
 			// Each activity is a point event delivered via item/completed.
@@ -182,6 +185,9 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			return r.finishSubagent(ctx, completed.TurnID, item)
 		}
 		defer delete(r.displayItems, completed.Item.ID)
+		if displayActivity(completed.Item.Type) {
+			return r.recordActivity(ctx, completed.Item, true)
+		}
 		switch completed.Item.Type {
 		case "agentMessage":
 			text := completed.Item.Text
@@ -251,9 +257,10 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 	case "turn/completed":
 		var completed struct {
 			Turn struct {
-				ID       string `json:"id"`
-				Status   string `json:"status"`
-				Duration int64  `json:"durationMs"`
+				ID       string       `json:"id"`
+				Status   string       `json:"status"`
+				Duration int64        `json:"durationMs"`
+				Items    []ThreadItem `json:"items"`
 				Error    *struct {
 					Message string `json:"message"`
 				} `json:"error"`
@@ -264,6 +271,13 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		}
 		if completed.Turn.ID != r.activeTurnID {
 			return nil
+		}
+		for _, item := range completed.Turn.Items {
+			if displayActivity(item.Type) {
+				if err := r.recordActivity(ctx, snapshotActivity(item, completed.Turn.Status), true); err != nil {
+					return err
+				}
+			}
 		}
 		for _, itemID := range r.messageOrder {
 			if err := r.Append(zotigosession.DisplayItem{
@@ -288,6 +302,9 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		duration := completed.Turn.Duration
 		if duration == 0 && !r.turnStarted.IsZero() {
 			duration = time.Since(r.turnStarted).Milliseconds()
+		}
+		if err := r.finishActivities(ctx); err != nil {
+			return err
 		}
 		if err := r.finishPendingTools(ctx); err != nil {
 			return err
@@ -624,7 +641,7 @@ func (r *Runtime) startTool(ctx context.Context, item ThreadItem) error {
 		}}},
 	}
 	if item.Type == "subAgentActivity" {
-		appended, err := r.appendSubagentItem(ctx, display)
+		appended, err := r.appendUniqueToolItem(ctx, display)
 		if err != nil || !appended {
 			return err
 		}
@@ -665,6 +682,10 @@ func codexToolCall(item ThreadItem) (string, string, bool, error) {
 			"reasoning_effort": item.ReasoningEffort, "receiver_thread_ids": item.ReceiverThreadIDs,
 		}
 	default:
+		if displayActivity(item.Type) {
+			call := item.activityCall()
+			return call.Name, call.Arguments, true, nil
+		}
 		return "", "", false, nil
 	}
 	encoded, err := sonic.Marshal(arguments)
@@ -760,6 +781,9 @@ func codexToolResult(item ThreadItem, name string) (*zotigosession.DisplayToolRe
 		result.JSON = map[string]any{"receiver_thread_ids": item.ReceiverThreadIDs, "agents_states": item.AgentsStates, "status": item.Status}
 		result.IsError = codexFailedStatus(item.Status)
 	default:
+		if displayActivity(item.Type) {
+			return item.activityResult(), true, nil
+		}
 		return nil, false, nil
 	}
 	return result, true, nil

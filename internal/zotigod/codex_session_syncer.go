@@ -17,7 +17,7 @@ import (
 
 const (
 	codexSessionSyncInterval = 10 * time.Second
-	codexSessionSyncVersion  = 3
+	codexSessionSyncVersion  = 4
 )
 
 type codexSessionSyncFailure struct {

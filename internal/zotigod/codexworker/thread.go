@@ -142,6 +142,11 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 	if cfg.SessionToolsVersion >= 1 && (includeDynamicTools || cfg.SessionToolsVersion >= workerbase.SessionToolsVersion) {
 		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
 	}
+	if cfg.WorkspaceID != "" {
+		instructions = strings.TrimSpace(instructions + `
+
+For Zotigo workspace deliverables, use the workspace artifacts/ directory unless the user specifies another location. Link files using Markdown paths relative to the session working directory. Embed screenshots with Markdown image syntax. Do not use sandbox: URLs, which Zotigo clients cannot resolve.`)
+	}
 	if identity := wiring.SessionIdentity(cfg.SessionID, cfg.WorkspaceID); identity != "" {
 		instructions += "\n\n<zotigo_context>\n" + identity + "\n</zotigo_context>"
 	}

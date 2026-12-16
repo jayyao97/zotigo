@@ -171,7 +171,7 @@ func ListThreadActivity(ctx context.Context, rpc codexapp.RPC, candidates []zoti
 
 type codexDisplayIndex struct {
 	itemIDs              map[string]bool
-	toolResults          map[string]bool // false for provisional subagent results, true for final results
+	toolResults          map[string]bool // false for provisional results, true for final results
 	startedTurns         map[string]bool
 	finishedTurns        map[string]codexTerminalState
 	localUserKeysByTurn  map[string]map[string]bool
@@ -296,6 +296,9 @@ func SyncCompletedTurns(ctx context.Context, items sessionlog.ItemSource, sessio
 					continue
 				}
 			}
+			if displayActivity(item.Type) {
+				item = snapshotActivity(item, turn.Status)
+			}
 			if err := syncCompletedCodexItem(ctx, buffer, sessionID, turn.ID, createdAt, item, &seen); err != nil {
 				buffer.cleanup()
 				return err
@@ -407,7 +410,7 @@ func indexCodexDisplayItems(items []zotigosession.DisplayItem) codexDisplayIndex
 		}
 		for _, part := range item.Content {
 			if result := part.ToolResult; result != nil && !index.toolResults[result.ToolCallID] {
-				index.toolResults[result.ToolCallID] = !provisionalSubagentResult(result)
+				index.toolResults[result.ToolCallID] = !provisionalToolResult(result)
 			}
 		}
 	}
@@ -587,7 +590,7 @@ func syncCompletedCodexTool(ctx context.Context, items sessionlog.ItemSource, se
 		if err := appendIndexedCodexItem(ctx, items, sessionID, zotigosession.DisplayItem{
 			ID: item.ID, Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
 			Content: []zotigosession.DisplayContentPart{{Type: "tool_call", ToolCall: &zotigosession.DisplayToolCall{
-				ID: item.ID, Name: name, Arguments: arguments,
+				ID: item.ID, Name: name, Arguments: arguments, CodexActivity: displayActivity(item.Type),
 			}}}, Turn: &zotigosession.DisplayTurn{ID: turnID}, CreatedAt: createdAt,
 		}, seen); err != nil {
 			return err
@@ -603,6 +606,14 @@ func syncCompletedCodexTool(ctx context.Context, items sessionlog.ItemSource, se
 	if !ok {
 		return nil
 	}
+	resultID := "codex-tool-result-" + item.ID
+	provisional := provisionalToolResult(result)
+	if provisional {
+		if _, recorded := seen.toolResults[item.ID]; recorded {
+			return nil
+		}
+		resultID = "codex-tool-pending-" + item.ID
+	}
 	cleanup := func() {}
 	if store := codexSessionStoreFromItems(items); store != nil {
 		cleanup, err = persistCodexToolResultMedia(ctx, store, codexSessionStoreRoot(store), sessionID, result)
@@ -611,7 +622,7 @@ func syncCompletedCodexTool(ctx context.Context, items sessionlog.ItemSource, se
 		}
 	}
 	if err := appendSyncedCodexItem(ctx, items, sessionID, zotigosession.DisplayItem{
-		ID: "codex-tool-result-" + item.ID, Type: zotigosession.DisplayItemAssistantMessage,
+		ID: resultID, Type: zotigosession.DisplayItemAssistantMessage,
 		Role: string(protocol.RoleAssistant), Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: result}},
 		Turn: &zotigosession.DisplayTurn{ID: turnID}, CreatedAt: createdAt,
 	}); err != nil {
@@ -621,7 +632,7 @@ func syncCompletedCodexTool(ctx context.Context, items sessionlog.ItemSource, se
 	if buffer, ok := items.(*codexSyncBuffer); ok {
 		buffer.cleanups = append(buffer.cleanups, cleanup)
 	}
-	seen.toolResults[item.ID] = true
+	seen.toolResults[item.ID] = !provisional
 	return nil
 }
 

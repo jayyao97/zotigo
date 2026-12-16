@@ -51,9 +51,10 @@ type itemContentResponse struct {
 }
 
 type itemToolCallResponse struct {
-	ID        string `json:"id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	CodexActivity bool   `json:"codex_activity,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Arguments     string `json:"arguments,omitempty"`
 }
 
 type itemToolResultResponse struct {
@@ -339,9 +340,10 @@ func publicDisplayToolCall(call *zotigosession.DisplayToolCall) *itemToolCallRes
 		return nil
 	}
 	return &itemToolCallResponse{
-		ID:        call.ID,
-		Name:      call.Name,
-		Arguments: publicToolCallArguments(call.Name, call.Arguments),
+		CodexActivity: call.CodexActivity,
+		ID:            call.ID,
+		Name:          call.Name,
+		Arguments:     publicToolCallArguments(call.Name, call.Arguments),
 	}
 }
 

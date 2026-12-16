@@ -170,3 +170,17 @@ func TestToolSubjectRedactsCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelOmitsDisplayOnlyCodexResults(t *testing.T) {
+	for _, status := range []string{"completed", "exit_status_unknown"} {
+		result := &zotigosession.DisplayToolResult{ToolCallID: "tool", ToolName: "codex.lookup", Metadata: map[string]any{"codex_activity": true}, JSON: map[string]any{"status": status}}
+		item := zotigosession.DisplayItem{Type: zotigosession.DisplayItemAssistantMessage, Content: []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: result}}}
+		if events := projectChannelItem(item, "turn", channelProgressView{}); len(events) != 0 {
+			t.Fatal("display-only result was reported as a tool")
+		}
+		result.Metadata = nil
+		if events := projectChannelItem(item, "turn", channelProgressView{}); len(events) != 1 {
+			t.Fatal("MCP result was hidden")
+		}
+	}
+}
