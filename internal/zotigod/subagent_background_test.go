@@ -388,3 +388,47 @@ func TestBackgroundReportReservationLimit(t *testing.T) {
 	child := f.status("spawn_subagent", "foreground", input)
 	f.status("wait_subagent", "wait", map[string]string{"subagent_id": child.ID})
 }
+
+func TestExpiredReportReleasesReservationBeforeRetry(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	h, id := f.h, f.parent.SessionID
+	for i := 0; i < maxChildren-1; i++ {
+		if err := h.catalog.QueueInput(t.Context(), id, fmt.Sprintf("trigger:tr_child_%d", i), []byte(`{"message":{"text":"report"}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep the group alive after the old child's retention period ends.
+	keep := f.status("spawn_subagent", "keep", spawnInput{Name: "keep", Message: "check", Profile: "review"})
+	f.status("wait_subagent", "wait", map[string]string{"subagent_id": keep.ID})
+	input := spawnInput{Name: "test", Message: "check", Profile: "review", Background: true}
+	old := f.status("spawn_subagent", "old", input)
+	g := h.subagents.group(id, false)
+	g.mu.Lock()
+	child := g.children[old.ID]
+	done := child.done
+	notify := child.delivery.notify
+	settled := make(chan struct{})
+	child.delivery.notify = func(ctx context.Context, s childStatus) { defer close(settled); notify(ctx, s) }
+	g.mu.Unlock()
+	<-done
+	unlock := h.queueOps.lock(id)
+	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
+	g.mu.Lock()
+	child.idleSince = time.Now().Add(-2 * time.Hour)
+	g.mu.Unlock()
+	expired := g.expire(time.Now())
+	f.nextTurn("next-input", "next", nil)
+	_, err := f.call("spawn_subagent", "new", input)
+	unlock()
+	if expired || err != nil {
+		t.Fatalf("could not reuse expired slot: group expired=%v, err=%v", expired, err)
+	}
+	select {
+	case <-settled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("delivery stalled")
+	}
+	if rows, err := h.catalog.QueuedInputs(t.Context(), id); err != nil || len(rows) != maxChildren-1 {
+		t.Fatalf("expired report queued after slot reuse: %d %v", len(rows), err)
+	}
+}

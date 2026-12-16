@@ -66,6 +66,11 @@ func (g *childGroup) expire(now time.Time) bool {
 			continue
 		}
 		if !child.idleSince.IsZero() && now.Sub(child.idleSince) >= time.Hour {
+			// Revoke any delivery waiting on the queue lock before another
+			// launch can reserve this slot. The final insert also holds g.mu.
+			if child.delivery != nil {
+				child.delivery.notify = nil
+			}
 			child.cancel()
 			delete(g.children, id)
 		}
