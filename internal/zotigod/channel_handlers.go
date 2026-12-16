@@ -206,7 +206,7 @@ func (h *handler) checkChannelWorkspace(ctx context.Context, id, workspaceID str
 		return errors.New("workspace catalog is unavailable")
 	}
 	org, err := h.catalog.GetSessionOrganization(ctx, id)
-	if err != nil || org.WorkspaceID == nil || *org.WorkspaceID != workspaceID || org.EffectiveArchived() {
+	if err != nil || workspaceID == "" || org.WorkspaceID == nil || *org.WorkspaceID != workspaceID || org.EffectiveArchived() {
 		return channels.NewChatError(nil, "bound session must belong to the selected workspace")
 	}
 	return nil
@@ -362,10 +362,14 @@ func (h *handler) validateChannelSessionBinding(ctx context.Context, sessionID s
 		return commit(prompt, canonicalRuntime)
 	}
 	stored.Capabilities.ChannelManaged = true
-	if err := h.store.Put(ctx, stored); err != nil {
-		return fmt.Errorf("prepare bound Channel session: %w", err)
+	// Put can fail after writing the authoritative JSON but before indexing
+	// it. Restore the marker on either a partial write or a failed binding.
+	if err = h.store.Put(ctx, stored); err != nil {
+		err = fmt.Errorf("prepare bound Channel session: %w", err)
+	} else {
+		err = commit(prompt, canonicalRuntime)
 	}
-	if err := commit(prompt, canonicalRuntime); err != nil {
+	if err != nil {
 		stored.Capabilities.ChannelManaged = false
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

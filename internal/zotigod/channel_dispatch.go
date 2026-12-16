@@ -266,8 +266,10 @@ func (h *handler) StopChannelTask(parent context.Context, task channels.Task, pr
 	defer completeAdmission()
 	ctx, cancel := context.WithTimeout(parent, h.inputStopTimeout)
 	defer cancel()
-	if task.WorkspaceID == "" {
-		return channels.TaskResult{}, errors.New("missing channel workspace")
+	// Admission can start a worker and interrupt an in-flight Codex input
+	// before the durable pause command rechecks ownership under sessionOps.
+	if err := h.checkChannelWorkspace(ctx, task.SessionID, task.WorkspaceID); err != nil {
+		return channels.TaskResult{}, err
 	}
 	session, ok := h.registry.Get(task.SessionID)
 	if !ok || session.State != SessionStateRunning {

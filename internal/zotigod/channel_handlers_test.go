@@ -1513,3 +1513,45 @@ func TestChannelBindingRestoresCapabilitiesOnSaveError(t *testing.T) {
 		t.Errorf("save error changed session: %v", err)
 	}
 }
+
+func TestChannelStopRejectsWrongWorkspaceBeforeInterrupt(t *testing.T) {
+	h, store, catalog, ws := newChannelProvisionFixture(t)
+	const id = "codex-interrupt"
+	if err := store.Put(t.Context(), &zotigosession.Session{Metadata: zotigosession.Metadata{ID: id, Agent: "codex", ConversationID: "thread", CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.AssignSession(t.Context(), id, ws.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.items = &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{id: {{Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "turn"}}}}}
+	h.registry.Add(Session{ID: id, State: SessionStateRunning, Agent: "codex"})
+	h.inputStopTimeout = 100 * time.Millisecond
+	h.workers = newWorkerRegistry()
+	worker := newWorkerConnection(id, "generation", nil, h.workers)
+	worker.inputRequests = map[string]*workerInputSubmission{"pending": {}}
+	h.workers.workers[id] = worker
+	_, err := h.StopChannelTask(t.Context(), channels.Task{WorkspaceID: "other", SessionID: id}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "selected workspace") || len(worker.sendCh) > 0 {
+		t.Fatalf("wrong workspace stop err=%v, sent %d messages", err, len(worker.sendCh))
+	}
+}
+
+func TestChannelBindingRestoresCapabilitiesOnPartialWrite(t *testing.T) {
+	h, store, _, ws := newChannelProvisionFixture(t)
+	s := newSession(ws.RootPath, "channel-default")
+	if err := h.persistSession(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	h.items = &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{s.ID: {}}}
+	// FileStore writes the authoritative JSON before SQLite checks cancellation.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := h.validateChannelSessionBinding(ctx, s.ID, channels.SessionRuntimeConfig{Agent: "zotigo"}, acceptBinding)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancelled index write: %v", err)
+	}
+	saved, err := store.Get(t.Context(), s.ID)
+	if err != nil || saved.Capabilities.ChannelManaged {
+		t.Fatalf("partial write left restrictions: %v", err)
+	}
+}
