@@ -1,0 +1,142 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"time"
+
+	"github.com/jayyao97/zotigo/core/protocol"
+)
+
+// TriggerReview lives in the trigger receipt. Firing either queues a normal
+// input or makes the receipt itself ready for review, in the same transaction.
+type TriggerReview struct {
+	SourceTurn string          `json:"source_turn,omitempty"`
+	Version    int             `json:"version,omitempty"`
+	Verdict    string          `json:"verdict,omitempty"`
+	ChildUsage *protocol.Usage `json:"child_usage,omitempty"`
+	// Every copy of a shared summary must retain all contributing sessions,
+	// even when trigger history has paged some siblings out. nil means unknown.
+	Sources             []string                   `json:"sources"`
+	ExecutionFinishedAt time.Time                  `json:"execution_finished_at,omitzero"`
+	Generations         []protocol.GenerationUsage `json:"generations,omitempty"`
+	ExecutionModel      string                     `json:"execution_model,omitempty"`
+	TargetTurn          string                     `json:"target_turn,omitempty"`
+	Outcome             string                     `json:"outcome,omitempty"`
+	Execution           *protocol.Usage            `json:"execution,omitempty"`
+	ExecutionMS         int64                      `json:"execution_ms,omitempty"`
+	Delegated           bool                       `json:"delegated,omitempty"`
+	TaskID              string                     `json:"task_id"`
+	State               string                     `json:"state"`
+	CreatedAt           time.Time                  `json:"created_at"`
+	FiredAt             time.Time                  `json:"fired_at,omitzero"`
+	SessionID           string                     `json:"session_id,omitempty"`
+	StartedAt           time.Time                  `json:"started_at,omitzero"`
+	FinishedAt          time.Time                  `json:"finished_at,omitzero"`
+	Model               string                     `json:"model,omitempty"`
+	Calls               int                        `json:"calls"`
+	Retries             int                        `json:"retries"`
+	Usage               *protocol.Usage            `json:"usage,omitempty"`
+	Summary             string                     `json:"summary,omitempty"`
+	Error               string                     `json:"error,omitempty"`
+}
+
+// ReviewHistory filters UTC receipt timestamps before decoding. Whole-second
+// bounds avoid rounding a fractional timestamp up to the next midnight.
+func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, until time.Time, usage bool) ([]Trigger, error) {
+	within := func(field string) string {
+		return "(substr(" + field + ",1,19) >= ?2 AND substr(" + field + ",1,19) < ?3)"
+	}
+	condition := within("json_extract(payload,'$.review.created_at')")
+	if !usage {
+		// Include the entire chain for tasks registered or revised during the window.
+		condition = "(" + condition + ` OR json_extract(payload,'$.review.task_id') IN (
+ SELECT id FROM main_tasks WHERE session_id=?1 AND version>1 AND ` + within("json_extract(payload,'$.created_at')") + `
+ UNION SELECT json_extract(payload,'$.review.task_id') FROM triggers
+ WHERE session_id=?1 AND kind<>'schedule' AND json_extract(payload,'$.review.version') IS NOT NULL AND ` + condition + "))"
+	}
+	if usage {
+		condition = within("json_extract(payload,'$.review.finished_at')") + " OR " +
+			within("coalesce(json_extract(payload,'$.review.execution_finished_at'), json_extract(payload,'$.review.fired_at'))")
+	}
+	const seconds = "2006-01-02T15:04:05"
+	rows, err := s.db.QueryContext(ctx, "SELECT payload,state FROM triggers WHERE session_id=?1 AND kind<>'schedule' AND ("+condition+")",
+		sessionID, since.UTC().Format(seconds), until.UTC().Format(seconds))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanTriggers(rows)
+}
+
+func (t Trigger) reviewKey() string {
+	if t.Review == nil {
+		return ""
+	}
+	return t.Review.TaskID + "@" + strconv.Itoa(t.Review.Version)
+}
+
+// NextReviewBatch chooses the oldest task first. Limit the input even when
+// several rounds of callbacks have accumulated while the daemon was offline.
+func (s *Store) NextReviewBatch(ctx context.Context, sessionID string) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM triggers
+        WHERE session_id=? AND state='fired' AND json_extract(payload,'$.review.state') IN ('queued','running')
+        ORDER BY json_extract(payload,'$.review.state') DESC, json_extract(payload,'$.review.fired_at'), id LIMIT 16`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var batch []Trigger
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		var t Trigger
+		if err := json.Unmarshal([]byte(payload), &t); err != nil {
+			return nil, err
+		}
+		if len(batch) > 0 {
+			first := batch[0]
+			if t.reviewKey() != first.reviewKey() || t.Policy != first.Policy || t.WorkspaceID != first.WorkspaceID || t.Review.SessionID != first.Review.SessionID {
+				continue
+			}
+		}
+		batch = append(batch, t)
+	}
+	return batch, rows.Err()
+}
+
+// SaveReviewBatch transitions all receipts together. A stale claim cannot
+// overwrite another attempt or re-run an already completed model call.
+func (s *Store) SaveReviewBatch(ctx context.Context, batch []Trigger, from string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, t := range batch {
+		payload, err := json.Marshal(t)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE triggers SET payload=? WHERE id=? AND session_id=? AND state='fired'
+            AND json_extract(payload,'$.review.state')=? AND coalesce(json_extract(payload,'$.review.session_id'),'')=?`,
+			string(payload), t.ID, t.SessionID, from, reviewOwner(t, from))
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			return ErrConflict
+		}
+	}
+	return tx.Commit()
+}
+
+func reviewOwner(t Trigger, from string) string {
+	if from == "queued" {
+		return ""
+	}
+	return t.Review.SessionID
+}

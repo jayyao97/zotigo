@@ -18,20 +18,22 @@ var ErrTriggerUnavailable = errors.New("trigger expired, cancelled, or unavailab
 var ErrTriggerContentConflict = errors.New("trigger already accepted different callback text")
 
 type Trigger struct {
-	ID             string    `json:"id"`
-	Kind           string    `json:"kind"`
-	SessionID      string    `json:"session_id"`
-	WorkspaceID    string    `json:"workspace_id"`
-	Title          string    `json:"title"`
-	OnFire         string    `json:"on_fire"`
-	Policy         string    `json:"policy"`
-	TTL            int       `json:"ttl"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	State          string    `json:"state"`
-	CallbackText   string    `json:"callback_text,omitempty"`
-	DeliveryMode   string    `json:"delivery_mode,omitempty"`
-	WatchSessionID string    `json:"watch_session_id,omitempty"`
-	WatchCommandID string    `json:"watch_command_id,omitempty"`
+	NewTask        *MainTask      `json:"-"`
+	Review         *TriggerReview `json:"review,omitempty"`
+	ID             string         `json:"id"`
+	Kind           string         `json:"kind"`
+	SessionID      string         `json:"session_id"`
+	WorkspaceID    string         `json:"workspace_id"`
+	Title          string         `json:"title"`
+	OnFire         string         `json:"on_fire"`
+	Policy         string         `json:"policy"`
+	TTL            int            `json:"ttl"`
+	ExpiresAt      time.Time      `json:"expires_at"`
+	State          string         `json:"state"`
+	CallbackText   string         `json:"callback_text,omitempty"`
+	DeliveryMode   string         `json:"delivery_mode,omitempty"`
+	WatchSessionID string         `json:"watch_session_id,omitempty"`
+	WatchCommandID string         `json:"watch_command_id,omitempty"`
 	// BoundCommandID pins the latest input at registration when no command was supplied.
 	BoundCommandID string `json:"bound_command_id,omitempty"`
 	// ScheduleID names the schedule whose run this receipt delivers.
@@ -94,7 +96,7 @@ func (s *Store) CreateTrigger(ctx context.Context, value Trigger) (Trigger, stri
 	defer s.operationMu.Unlock()
 	existing, err := s.Trigger(ctx, value.ID)
 	if err == nil {
-		if existing.SessionID != value.SessionID || existing.WorkspaceID != value.WorkspaceID || existing.Title != value.Title || existing.OnFire != value.OnFire || existing.Policy != value.Policy || existing.TTL != value.TTL || existing.DeliveryMode != value.DeliveryMode || existing.WatchSessionID != value.WatchSessionID || existing.WatchCommandID != value.WatchCommandID {
+		if existing.SessionID != value.SessionID || existing.WorkspaceID != value.WorkspaceID || existing.Title != value.Title || existing.OnFire != value.OnFire || existing.Policy != value.Policy || existing.TTL != value.TTL || existing.DeliveryMode != value.DeliveryMode || existing.WatchSessionID != value.WatchSessionID || existing.WatchCommandID != value.WatchCommandID || existing.reviewKey() != value.reviewKey() {
 			return value, "", fmt.Errorf("trigger call ID conflict")
 		}
 		token, err := s.callbackCredential(ctx, value)
@@ -105,7 +107,7 @@ func (s *Store) CreateTrigger(ctx context.Context, value Trigger) (Trigger, stri
 	}
 	// Fired receipts remain the authority for paused queues and durable replay,
 	// including after worker acknowledgement. Expiry only limits first delivery.
-	if _, err = s.db.ExecContext(ctx, `DELETE FROM triggers WHERE state<>'fired' AND expires_at<?`, time.Now().Add(-7*24*time.Hour).Unix()); err != nil {
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM triggers WHERE state<>'fired' AND expires_at<? AND json_extract(payload,'$.review.version') IS NULL`, time.Now().Add(-7*24*time.Hour).Unix()); err != nil {
 		return value, "", err
 	}
 	var count int
@@ -124,8 +126,19 @@ func (s *Store) CreateTrigger(ctx context.Context, value Trigger) (Trigger, stri
 	if err != nil {
 		return value, "", err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES(?,?,?,?,?,'pending')`, value.ID, value.SessionID, value.Kind, string(payload), value.ExpiresAt.Unix())
-	return value, token, err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return value, "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = bindTask(ctx, tx, value); err != nil {
+		return value, "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES(?,?,?,?,?,'pending')`, value.ID, value.SessionID, value.Kind, string(payload), value.ExpiresAt.Unix())
+	if err != nil {
+		return value, "", err
+	}
+	return value, token, tx.Commit()
 }
 
 func (s *Store) callbackCredential(ctx context.Context, value Trigger) (string, error) {
@@ -203,7 +216,10 @@ func (s *Store) FireTrigger(ctx context.Context, id, callbackText string, payloa
 	if state != "pending" || expiry <= time.Now().Unix() {
 		return false, ErrTriggerUnavailable
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO session_input_queue(session_id,id,payload,state) VALUES(?,?,?,'trigger_queued')`, sessionID, "trigger:"+id, string(payload)); err != nil {
+	if value.Review != nil {
+		value.Review.FiredAt = time.Now().UTC()
+		value.Review.State = "queued"
+	} else if _, err = tx.ExecContext(ctx, `INSERT INTO session_input_queue(session_id,id,payload,state) VALUES(?,?,?,'trigger_queued')`, sessionID, "trigger:"+id, string(payload)); err != nil {
 		return false, err
 	}
 	value.CallbackText, value.State = callbackText, "fired"
@@ -256,6 +272,10 @@ func (s *Store) listTriggers(ctx context.Context, sessionID string, history bool
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	return scanTriggers(rows)
+}
+
+func scanTriggers(rows *sql.Rows) ([]Trigger, error) {
 	values := []Trigger{}
 	for rows.Next() {
 		var raw, state string
