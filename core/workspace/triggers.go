@@ -274,3 +274,41 @@ func (s *Store) listTriggers(ctx context.Context, sessionID string, history bool
 	}
 	return values, rows.Err()
 }
+
+// DeliverChildReport records an internal result without allocating a pending
+// callback or issuing a credential. A round has a stable ID across retries.
+func (s *Store) DeliverChildReport(ctx context.Context, value Trigger, payload []byte) error {
+	value.Kind, value.State = "callback", "fired"
+	existing, err := s.Trigger(ctx, value.ID)
+	if err == nil {
+		if existing.State == "fired" && existing.Kind == value.Kind && existing.SessionID == value.SessionID && existing.Policy == value.Policy && existing.CallbackText == value.CallbackText {
+			return nil
+		}
+		return ErrTriggerContentConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return s.deliverFiredTrigger(ctx, value, payload)
+}
+
+func (s *Store) deliverFiredTrigger(ctx context.Context, value Trigger, payload []byte) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Like other fired triggers, receipts are kept: they authorize the queued
+	// input and its durable replay for as long as either may still happen.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES(?,?,?,?,?,'fired')`, value.ID, value.SessionID, value.Kind, string(encoded), value.ExpiresAt.Unix()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO session_input_queue(session_id,id,payload,state) VALUES(?,?,?,'trigger_queued')`, value.SessionID, "trigger:"+value.ID, string(payload)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

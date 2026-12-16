@@ -47,3 +47,24 @@ func TestReplayAuthorizesHostCreatedInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestWaitAcknowledgesMatchingResponse(t *testing.T) {
+	writer := &Writer{sendCh: make(chan wire.Message, 1), done: make(chan struct{})}
+	results := make(chan wire.RuntimeToolResult, 2)
+	client := &RuntimeToolClient{Writer: writer, Results: results}
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.request(t.Context(), wire.RuntimeToolRequest{Name: "wait_subagent", TurnID: "turn"})
+		done <- err
+	}()
+	req := (<-writer.sendCh).RuntimeToolRequest
+	results <- wire.RuntimeToolResult{RequestID: "stale"}
+	results <- wire.RuntimeToolResult{RequestID: req.RequestID, Text: "report"}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	ack := <-writer.sendCh
+	if ack.Type != wire.MessageRuntimeToolAck || ack.RuntimeToolRequest.RequestID != req.RequestID || ack.RuntimeToolRequest.TurnID != "turn" {
+		t.Fatal(ack)
+	}
+}

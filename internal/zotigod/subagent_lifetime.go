@@ -105,6 +105,11 @@ func (m *childManager) retire(id, generation, turn string, completed bool) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	for key := range g.waits {
+		if (generation == "" || key.generation == generation) && (turn == "" || key.turn == turn) {
+			g.releaseWait(key, false)
+		}
+	}
 	for childID, child := range g.children {
 		if (generation != "" && child.owner.generation != generation) || (turn != "" && child.owner.turn != turn) {
 			continue

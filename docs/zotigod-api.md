@@ -1476,7 +1476,9 @@ with a stable `subagent_id`, a one-based `round` and the parent
 `tool_call_id` for older events without this field. Tool calls and results inside
 these events belong to the child. Their IDs can overlap with parent tool IDs.
 The optional `subagent.usage` is cumulative within one round. The parent
-counts the last reported snapshot per round, including on interruption.
+counts the last reported snapshot per foreground round, including on interruption.
+Background rounds record their final usage independently by child ID and round,
+even if the parent is still running.
 Replaying a start or follow-up with
 the same call ID and arguments returns its original receipt within that parent turn. A recorded call cannot restart a lost child.
 
@@ -1485,8 +1487,11 @@ Foreground work ends with the parent turn. A local workspace user may pass
 On normal turn completion, eligible work continues without further interactive
 approvals. Interrupted turns and explicit close cancel outstanding attached work.
 An unconsumed background result is delivered via the policy-checked callback
-queue, keyed by child ID and round, once both parent and child finish. Returning
-the result via wait takes precedence over automatic delivery. A timed-out poll
+queue, keyed by child ID and round, once both parent and child finish. The worker
+acknowledges a wait result with `runtime_tool_ack` before it suppresses pending
+delivery. A disconnected worker releases unacknowledged waits. A full queue
+retries while the child is retained, for up to one hour. Reports consume no
+pending callback slots. A timed-out poll
 does not consume unfinished results. Re-reading a report is supported.
 
 Use `subagent_ids` to wait for up to six children together. The timeout defaults

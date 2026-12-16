@@ -119,6 +119,11 @@ func (r *Runtime) executeCodexRuntimeTool(ctx context.Context, message codexapp.
 	}); err != nil {
 		return &codexRequestFatalError{err: fmt.Errorf("answer Codex runtime tool call: %w", err)}
 	}
+	if success && params.Tool == "wait_subagent" {
+		if err := r.writer.AcknowledgeWait(ctx, params.TurnID, params.CallID); err != nil {
+			return &codexRequestFatalError{err: err}
+		}
+	}
 	return nil
 }
 

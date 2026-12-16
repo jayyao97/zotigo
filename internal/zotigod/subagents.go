@@ -55,6 +55,7 @@ type childGroup struct {
 	active       map[*childAgent]bool // Includes cancelled rounds until their runtime has exited.
 	receipts     map[string]childReceipt
 	receiptTurn  string
+	waits        map[childWaitKey]*childWait
 }
 
 type childReceipt struct {
@@ -201,7 +202,7 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 		if err = decodeSessionToolArguments(req.Arguments, &input); err != nil {
 			return "", err
 		}
-		result, err = group.wait(ctx, input, scope)
+		result, err = group.wait(ctx, input, scope, childWaitKey{key, req.RequestID})
 	case "close_subagent":
 		var input struct {
 			ID string `json:"subagent_id"`
@@ -222,7 +223,7 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 
 var errUnknownChild = errors.New("unknown subagent_id for this session and caller. Use list_subagents to find an active reviewer")
 
-func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any, error) {
+func (g *childGroup) wait(ctx context.Context, in waitInput, scope string, key childWaitKey) (any, error) {
 	if g == nil {
 		return nil, errUnknownChild
 	}
@@ -258,6 +259,24 @@ func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any,
 			deliveries = append(deliveries, child.delivery)
 		}
 	}
+	pending := &childWait{cancelled: make(chan struct{}), deliveries: deliveries}
+	if key.request != "" && len(deliveries) > 0 {
+		if g.waits == nil {
+			g.waits = make(map[childWaitKey]*childWait)
+		}
+		if g.waits[key] != nil {
+			g.mu.Unlock()
+			return nil, errors.New("duplicate wait request")
+		}
+		g.waits[key] = pending
+		pending.expiry = time.AfterFunc(30*time.Second, func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if g.waits[key] == pending {
+				g.releaseWait(key, false)
+			}
+		})
+	}
 	for _, delivery := range deliveries {
 		delivery.waiters++
 	}
@@ -265,9 +284,10 @@ func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any,
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		for _, delivery := range deliveries {
-			delivery.waiters--
-			delivery.tryNotify(g.ctx)
+		if key.request == "" {
+			g.releaseDeliveries(pending, true)
+		} else if len(pending.returned) == 0 && g.waits[key] == pending {
+			g.releaseWait(key, false)
 		}
 	}()
 	timer := time.NewTimer(time.Duration(timeout) * time.Millisecond)
@@ -278,6 +298,8 @@ wait:
 		case <-done:
 		case <-timer.C:
 			break wait
+		case <-pending.cancelled:
+			return nil, context.Canceled
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-g.ctx.Done():
@@ -286,6 +308,14 @@ wait:
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	select {
+	case <-pending.cancelled:
+		return nil, context.Canceled
+	default:
+	}
 	var results []childStatus
 	for index, id := range in.IDs {
 		child := g.children[id]
@@ -307,7 +337,7 @@ wait:
 	// offsets and cancellation leave all pending notifications untouched.
 	for _, id := range in.IDs {
 		if delivery := g.children[id].delivery; delivery != nil && delivery.result != nil {
-			delivery.notify = nil
+			pending.returned = append(pending.returned, delivery)
 		}
 	}
 	if in.ID != "" {
@@ -498,7 +528,8 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	}
 	child.delivery = nil
 	if input.Background {
-		child.delivery = &childDelivery{notify: h.backgroundNotifier(caller, key, status)}
+		child.delivery = &childDelivery{}
+		child.delivery.notify = h.backgroundNotifier(caller, key, status, g, child.delivery)
 	}
 	child.owner = key
 	child.idleSince = time.Time{}

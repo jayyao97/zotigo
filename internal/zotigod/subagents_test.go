@@ -261,7 +261,7 @@ func TestManagedChildReportPages(t *testing.T) {
 	group := childGroup{ctx: context.Background(), children: map[string]*childAgent{"id": {done: done, status: childStatus{Report: text}}}}
 	var joined string
 	for {
-		page, err := group.wait(t.Context(), waitInput{ID: "id", Offset: len(joined)}, "")
+		page, err := group.wait(t.Context(), waitInput{ID: "id", Offset: len(joined)}, "", childWaitKey{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +277,7 @@ func TestManagedChildReportPages(t *testing.T) {
 	if text != joined {
 		t.Fatal("lost report content")
 	}
-	if _, err := group.wait(t.Context(), waitInput{ID: "id", Offset: 1}, ""); err == nil {
+	if _, err := group.wait(t.Context(), waitInput{ID: "id", Offset: 1}, "", childWaitKey{}); err == nil {
 		t.Fatal("accepted mid-rune offset")
 	}
 }

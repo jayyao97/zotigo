@@ -52,6 +52,11 @@ func (c *RuntimeToolClient) request(ctx context.Context, request wire.RuntimeToo
 			if result.Error != "" {
 				return "", errors.New(result.Error)
 			}
+			if request.Name == "wait_subagent" {
+				if err := c.Writer.AcknowledgeWait(ctx, request.TurnID, requestID); err != nil {
+					return "", err
+				}
+			}
 			return result.Text, nil
 		}
 	}

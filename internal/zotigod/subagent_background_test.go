@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 )
@@ -145,7 +146,7 @@ func TestBackgroundNotificationClaim(t *testing.T) {
 	delivery.waiters--
 	delivery.tryNotify(t.Context())
 	delivery.tryNotify(t.Context())
-	if delivery.notify != nil {
+	if !delivery.inFlight || delivery.notify == nil {
 		t.Fatal("claim was not atomic")
 	}
 	select {
@@ -228,5 +229,101 @@ func TestBackgroundReportReachesParentWorker(t *testing.T) {
 			t.Fatal("notification not acknowledged")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestBackgroundReportRetriesFullQueue(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	h, id := f.h, f.parent.SessionID
+	for i := 0; i < 16; i++ {
+		_, _, err := h.catalog.CreateTrigger(t.Context(), workspace.Trigger{ID: fmt.Sprintf("pending%d", i), WorkspaceID: f.parent.WorkspaceID, SessionID: id, ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		if err := h.catalog.QueueInput(t.Context(), id, fmt.Sprint(i), []byte(`{"message":{"text":"queued"}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	g := h.subagents.group(id, false)
+	g.mu.Lock()
+	done := g.children[child.ID].done
+	g.mu.Unlock()
+	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
+	<-done
+	time.Sleep(100 * time.Millisecond)
+	if err := h.catalog.UpdateQueuedInput(t.Context(), id, "0", 1, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
+		rows, err := h.catalog.QueuedInputs(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 100 && strings.Contains(string(rows[99].Payload), child.ID) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("missing report after queue space became available")
+}
+
+func TestInterruptedWaitPreservesBackgroundReport(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	h, id := f.h, f.parent.SessionID
+	child := f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	args, _ := json.Marshal(map[string]string{"subagent_id": child.ID})
+	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "wait_subagent", RequestID: "unacknowledged", CallID: "wait", TurnID: f.parent.TurnID, Arguments: args}
+	if _, err := h.executeRuntimeTool(t.Context(), id, f.parent.Generation, req); err != nil {
+		t.Fatal(err)
+	}
+	h.subagents.retire(id, f.parent.Generation, f.parent.TurnID, true)
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+		rows, err := h.catalog.QueuedInputs(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("unacknowledged wait consumed the report")
+}
+
+func TestAcknowledgedWaitWinsDuringQueueAdmission(t *testing.T) {
+	f := newChildFixture(t, func(w http.ResponseWriter, r *http.Request) { writeChildReport(w, "done") })
+	h, id := f.h, f.parent.SessionID
+	child := f.status("spawn_subagent", "launch", spawnInput{Name: "test", Message: "check", Profile: "review", Background: true})
+	g := h.subagents.group(id, false)
+	g.mu.Lock()
+	delivery := g.children[child.ID].delivery
+	done := g.children[child.ID].done
+	notify := delivery.notify
+	settled := make(chan struct{})
+	delivery.notify = func(ctx context.Context, s childStatus) { defer close(settled); notify(ctx, s) }
+	g.mu.Unlock()
+	<-done
+	unlock := h.queueOps.lock(id)
+	parent := f.parent
+	f.nextTurn("new", "next", nil)
+	h.subagents.retire(id, parent.Generation, parent.TurnID, true)
+	args, _ := json.Marshal(map[string]string{"subagent_id": child.ID})
+	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "wait_subagent", RequestID: "read", CallID: "wait", TurnID: f.parent.TurnID, Arguments: args}
+	_, err := h.executeRuntimeTool(t.Context(), id, parent.Generation, req)
+	h.subagents.finishWait(childWaitKey{childOwner{id, parent.Generation, req.TurnID}, req.RequestID}, true)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-settled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queue admission stalled")
+	}
+	if rows, err := h.catalog.QueuedInputs(t.Context(), id); err != nil || len(rows) != 0 {
+		t.Fatalf("duplicate notification: %v %v", rows, err)
 	}
 }
