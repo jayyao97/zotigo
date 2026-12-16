@@ -1579,6 +1579,9 @@ Only enabled hosts advertise `main_agent` and serve the following routes.
 
 * `POST /main-agent` takes no input and returns `{ "session_id": "sess_main_agent" }`.
   It provisions one project, workspace and native conversation lazily.
+  The daemon reserves the project and workspace IDs before catalog writes.
+  Reopening after interruption or replaying the same `create_workspace`
+  tool call resumes the original reservation.
   A missing default profile or archived home may cause HTTP 409. Use the
   existing session endpoints for messages, steering, approval and history.
 * `GET /main-agent` returns `session_id`, `events` and `turns`. It creates no

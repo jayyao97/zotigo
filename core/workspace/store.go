@@ -20,13 +20,17 @@ var (
 )
 
 func (s *Store) CreateProject(ctx context.Context, name string) (Project, error) {
+	return s.createProject(ctx, "project_"+uuid.NewString(), name)
+}
+
+func (s *Store) createProject(ctx context.Context, id, name string) (Project, error) {
 	name, err := normalizeProjectName(name)
 	if err != nil {
 		return Project{}, err
 	}
 	now := time.Now().UTC()
 	project := Project{
-		ID:        "project_" + uuid.NewString(),
+		ID:        id,
 		Name:      name,
 		Status:    ProjectStatusActive,
 		CreatedAt: now,
@@ -276,6 +280,43 @@ func (s *Store) CreateWorkspace(ctx context.Context, projectID string, title str
 	return s.CreateWorkspacePlan(ctx, projectID, title, nil)
 }
 
+// ReservedWorkspaceIDs lets the daemon protect a reserved home even if the
+// process stopped between a catalog insert and its final checkpoint.
+func ReservedWorkspaceIDs(reservation uuid.UUID, projectID string) (string, string) {
+	if projectID == "" {
+		projectID = "project_" + reservation.String()
+	}
+	return projectID, "workspace_" + reservation.String()
+}
+
+// CreateReservedWorkspace resumes an empty workspace plan after interruption.
+// The caller serializes retries and persists a fresh reservation before the
+// first attempt. A supplied project ID always refers to an existing project.
+func (s *Store) CreateReservedWorkspace(ctx context.Context, reservation uuid.UUID, projectID, projectName, title string) (Workspace, error) {
+	if reservation == uuid.Nil {
+		return Workspace{}, ErrInvalid
+	}
+	newProject := projectID == ""
+	projectID, id := ReservedWorkspaceIDs(reservation, projectID)
+	if newProject {
+		_, err := s.GetProject(ctx, projectID)
+		if errors.Is(err, ErrNotFound) {
+			_, err = s.createProject(ctx, projectID, projectName)
+		}
+		if err != nil {
+			return Workspace{}, err
+		}
+	}
+	ws, err := s.GetWorkspace(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return s.createWorkspacePlan(ctx, id, projectID, title, nil)
+	}
+	if err == nil && ws.ProjectID != projectID {
+		return Workspace{}, ErrConflict
+	}
+	return ws, err
+}
+
 func (s *Store) RenameWorkspace(ctx context.Context, id string, title string) (Workspace, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || len(title) > 200 {
@@ -305,6 +346,10 @@ func (s *Store) RenameWorkspace(ctx context.Context, id string, title string) (W
 }
 
 func (s *Store) CreateWorkspacePlan(ctx context.Context, projectID string, title string, selections []WorkspaceSourceInput) (Workspace, error) {
+	return s.createWorkspacePlan(ctx, "workspace_"+uuid.NewString(), projectID, title, selections)
+}
+
+func (s *Store) createWorkspacePlan(ctx context.Context, id, projectID, title string, selections []WorkspaceSourceInput) (Workspace, error) {
 	releaseCache := s.holdDefaultCacheRefs(ctx)
 	defer releaseCache()
 	title = strings.TrimSpace(title)
@@ -331,7 +376,6 @@ func (s *Store) CreateWorkspacePlan(ctx context.Context, projectID string, title
 	if err := s.requireActiveProject(ctx, projectID); err != nil {
 		return Workspace{}, err
 	}
-	id := "workspace_" + uuid.NewString()
 	storageName := workspaceStorageName(title, id)
 	rootPath := filepath.Join(s.rootDir, "projects", project.storageName, "workspaces", storageName)
 	now := time.Now().UTC()

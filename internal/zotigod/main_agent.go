@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/jayyao97/zotigo/core/config"
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/workspace"
@@ -20,9 +22,10 @@ import (
 )
 
 type mainHome struct {
-	ProjectID   string `json:"project_id"`
-	WorkspaceID string `json:"workspace_id"`
-	RequestKey  string `json:"request_key,omitempty"`
+	Reservation uuid.UUID `json:"reservation,omitzero"`
+	ProjectID   string    `json:"project_id"`
+	WorkspaceID string    `json:"workspace_id"`
+	RequestKey  string    `json:"request_key,omitempty"`
 }
 
 func (h *handler) mainProjects(ctx context.Context) ([]map[string]any, error) {
@@ -97,6 +100,9 @@ func (h *handler) protectMainHome(w http.ResponseWriter, projectID, workspaceID 
 		writeAPIError(w, http.StatusInternalServerError, "could not verify Main Agent home")
 		return true
 	}
+	if home.Reservation != uuid.Nil {
+		home.ProjectID, home.WorkspaceID = workspace.ReservedWorkspaceIDs(home.Reservation, home.ProjectID)
+	}
 	if (projectID != "" && projectID == home.ProjectID) || (workspaceID != "" && workspaceID == home.WorkspaceID) {
 		writeAPIError(w, http.StatusConflict, "the Main Agent home cannot be deleted")
 		return true
@@ -104,8 +110,8 @@ func (h *handler) protectMainHome(w http.ResponseWriter, projectID, workspaceID 
 	return false
 }
 
-// Checkpoint each provisioned resource. Reopening the assistant never selects
-// an unrelated project by name or silently restores an archived workspace.
+// Reopening the assistant never selects an unrelated project by name or
+// silently restores an archived workspace.
 func (h *handler) openMainAgent(ctx context.Context) error {
 	const id = workerbase.MainSessionID
 	unlock := h.sessionOps.lock(id)
@@ -166,23 +172,21 @@ func (h *handler) openMainAgent(ctx context.Context) error {
 }
 
 func (h *handler) provisionMainWorkspace(ctx context.Context, path string, home mainHome, projectName, title string) (workspace.Workspace, error) {
-	dir := filepath.Dir(path)
-	if home.ProjectID == "" {
-		project, err := h.catalog.CreateProject(ctx, projectName)
-		if err != nil {
-			return workspace.Workspace{}, err
-		}
-		home.ProjectID = project.ID
-		if err = saveSessionToolOperation(dir, path, home); err != nil {
-			return workspace.Workspace{}, err
-		}
-	}
 	if home.WorkspaceID == "" {
-		ws, err := h.catalog.CreateWorkspace(ctx, home.ProjectID, title)
+		// Reserve both IDs before the first catalog write. A retry can then
+		// recover either insert even if saving the final checkpoint failed.
+		dir := filepath.Dir(path)
+		if home.Reservation == uuid.Nil {
+			home.Reservation = uuid.New()
+			if err := saveSessionToolOperation(dir, path, home); err != nil {
+				return workspace.Workspace{}, err
+			}
+		}
+		ws, err := h.catalog.CreateReservedWorkspace(ctx, home.Reservation, home.ProjectID, projectName, title)
 		if err != nil {
 			return workspace.Workspace{}, err
 		}
-		home.WorkspaceID = ws.ID
+		home.ProjectID, home.WorkspaceID, home.Reservation = ws.ProjectID, ws.ID, uuid.Nil
 		if err = saveSessionToolOperation(dir, path, home); err != nil {
 			return workspace.Workspace{}, err
 		}
