@@ -55,9 +55,10 @@ type DisplaySubagent struct {
 }
 
 type DisplayToolCall struct {
-	ID        string `json:"id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
+	CodexActivity bool   `json:"codex_activity,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	Arguments     string `json:"arguments,omitempty"`
 }
 
 type DisplayToolResult struct {

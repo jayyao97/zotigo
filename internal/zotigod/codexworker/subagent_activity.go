@@ -5,7 +5,6 @@ import (
 
 	"github.com/jayyao97/zotigo/core/protocol"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
-	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 )
 
 // Codex gives each activity its own ID. Keep the initiating call ID and
@@ -97,48 +96,11 @@ func (r *Runtime) recordPendingSubagent(ctx context.Context, id, name string) er
 // History refresh may have already recorded the result, even before we see
 // turn/completed. Only a final result can supersede a provisional one.
 func (r *Runtime) appendSubagentResult(ctx context.Context, turnID string, result *zotigosession.DisplayToolResult) error {
-	_, err := r.appendSubagentItem(ctx, zotigosession.DisplayItem{
+	_, err := r.appendUniqueToolItem(ctx, zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemAssistantMessage, Role: string(protocol.RoleAssistant),
 		Content:       []zotigosession.DisplayContentPart{{Type: "tool_result", ToolResult: result}},
 		Turn:          &zotigosession.DisplayTurn{ID: turnID},
 		BeforeInputID: r.displayItems[result.ToolCallID].beforeInputID,
 	})
 	return err
-}
-
-func (r *Runtime) appendSubagentItem(ctx context.Context, item zotigosession.DisplayItem) (bool, error) {
-	result := item.Content[0].ToolResult
-	source := sessionlog.StoredItemSource{Store: r.store}
-	stored, appended, err := source.AppendItemAtomically(ctx, r.cfg.SessionID, func(items []zotigosession.DisplayItem) (zotigosession.DisplayItem, bool, error) {
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].Subagent != nil {
-				continue
-			}
-			if result == nil {
-				if items[i].ID == item.ID {
-					return zotigosession.DisplayItem{}, false, nil
-				}
-				continue
-			}
-			for _, part := range items[i].Content {
-				prev := part.ToolResult
-				if prev != nil && prev.ToolCallID == result.ToolCallID && (!provisionalSubagentResult(prev) || provisionalSubagentResult(result)) {
-					return zotigosession.DisplayItem{}, false, nil
-				}
-			}
-		}
-		return item, true, nil
-	})
-	if err != nil {
-		return false, err
-	}
-	if appended && r.writer != nil {
-		r.writer.SendDisplayItem(stored)
-	}
-	return appended, nil
-}
-
-func provisionalSubagentResult(result *zotigosession.DisplayToolResult) bool {
-	fields, _ := result.JSON.(map[string]any)
-	return (result.ToolName == "spawn_agent" || result.ToolName == "send_message") && fields["status"] == "exit_status_unknown"
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -638,7 +637,7 @@ func projectChannelItem(item zotigosession.DisplayItem, turnID string, view chan
 				}
 				continue
 			}
-			if part.ToolResult == nil || part.ToolResult.ToolCallID == "" {
+			if part.ToolResult == nil || part.ToolResult.ToolCallID == "" || part.ToolResult.Metadata["codex_activity"] == true {
 				continue
 			}
 			status := "completed"
@@ -706,7 +705,7 @@ func (v channelProgressView) recordToolCalls(item zotigosession.DisplayItem, tur
 		return
 	}
 	for _, part := range item.Content {
-		if part.ToolCall != nil && part.ToolCall.ID != "" {
+		if part.ToolCall != nil && !part.ToolCall.CodexActivity && part.ToolCall.ID != "" {
 			v.toolArgs[part.ToolCall.ID] = part.ToolCall.Arguments
 		}
 	}
@@ -780,15 +779,6 @@ func publicText(text string) string {
 	return text
 }
 
-// secretPattern matches credentials that commands and URLs commonly carry:
-// an Authorization header or bearer token, and key=value or key: value pairs
-// whose key names a secret. The value is replaced, the key kept.
-var secretPattern = regexp.MustCompile(`(?i)(authorization:\s*(?:bearer\s+|basic\s+)?|bearer\s+|\b[\w-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key)[\w-]*["']?\s*[=:]\s*["']?)[^\s"'&]+`)
-
-func redactSecrets(text string) string {
-	return secretPattern.ReplaceAllString(text, "${1}***")
-}
-
 // subjectKeys are argument fields that name what a tool acts on, in order of preference.
 var subjectKeys = []string{"command", "cmd", "file_path", "path", "pattern", "query", "url", "description"}
 
@@ -810,7 +800,7 @@ func toolSubject(arguments string) string {
 				subject, _ = value[len(value)-1].(string)
 			}
 		}
-		if subject = redactSecrets(strings.Join(strings.Fields(subject), " ")); subject != "" {
+		if subject = sessionlog.RedactSecrets(strings.Join(strings.Fields(subject), " ")); subject != "" {
 			if runes := []rune(subject); len(runes) > maxChannelSubjectRunes {
 				subject = string(runes[:maxChannelSubjectRunes]) + "…"
 			}

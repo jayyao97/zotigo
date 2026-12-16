@@ -123,6 +123,12 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 		return "", errors.New("missing Codex child turn ID")
 	}
 	var report string
+	activities := make(activityTracker)
+	defer func() {
+		for _, part := range activities.pending() {
+			emit(part)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -160,6 +166,12 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 				continue
 			}
 			if event.ID == id {
+				if (msg.Method == "item/started" || msg.Method == "item/completed") && displayActivity(event.Item.Type) {
+					for _, part := range activities.observe(event.Item, msg.Method == "item/completed") {
+						emit(part)
+					}
+					continue
+				}
 				switch msg.Method {
 				case "thread/tokenUsage/updated":
 					c.usage = event.TokenUsage.Total.protocolUsage()
@@ -179,6 +191,9 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 			}
 			if msg.Method != "turn/completed" || event.Turn.ID != id {
 				continue
+			}
+			for _, part := range activities.snapshot(event.Turn) {
+				emit(part)
 			}
 			if event.Turn.Status != "completed" {
 				return "", fmt.Errorf("subagent turn ended with Codex status %s", event.Turn.Status)

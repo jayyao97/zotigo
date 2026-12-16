@@ -42,6 +42,9 @@ Desktop, Web and iOS clients live in
 - Model providers: OpenAI, Anthropic, Google Gemini and DeepSeek, switchable per
   session. Sessions can also run on the Codex app-server with your Codex login.
   Tool history shows native Codex subagent calls and their completion or interruption.
+  Web searches, page visits and other Codex activities appear in the same timeline.
+  New activity types get a generic card with limited details. These cards do not
+  run tools or trigger tool hooks.
 - Durable sessions: turns run in the daemon, survive client exits and can be
   resumed, forked, steered while running, or queued.
 - Tools: file read, write and edit, shell, grep and glob, LSP, image viewing,
