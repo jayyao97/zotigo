@@ -33,7 +33,7 @@ func TestCodexThreadIdentityOnStartAndResume(t *testing.T) {
 			WorkspaceID: "workspace_current", DeveloperInstructions: "Existing instructions.",
 		}, dynamic)
 		text, _ := params["developerInstructions"].(string)
-		for _, want := range []string{"Existing instructions.", "session_id: sess_child", "workspace_id: workspace_current"} {
+		for _, want := range []string{"Existing instructions.", "artifacts/", "sandbox:", "session_id: sess_child", "workspace_id: workspace_current"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("instructions missing %q: %s", want, text)
 			}
