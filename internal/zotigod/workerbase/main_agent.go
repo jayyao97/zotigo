@@ -29,6 +29,11 @@ func MainSessionTools() []RuntimeToolSpec {
 		switch specs[i].Name {
 		case "send_session_message":
 			specs[i].Description = strings.Replace(specs[i].Description, "in this workspace", "in a ready workspace on this daemon for local user turns", 1)
+			// SessionToolSpecs shares a string schema across several parameters.
+			// Restrict this guidance to the Main Agent's destination field.
+			props := specs[i].Schema.(map[string]any)["properties"].(map[string]any)
+			props["session_id"] = map[string]any{"type": "string", "minLength": 1,
+				"description": "The original session for one work item selected in the current request. Resolve its ID from the session index or history. Similar items and other lookup results are not authorized recipients. Send to multiple sessions only when the user selected multiple targets. If the mapping is unclear, ask before sending."}
 		case "list_triggers":
 			specs[i].Schema.(map[string]any)["properties"].(map[string]any)["task_id"] = taskFields()["task_id"]
 			specs[i].Description += " Pass task_id alone for that task's current goal, criteria, version and untrusted results (including external callbacks)."

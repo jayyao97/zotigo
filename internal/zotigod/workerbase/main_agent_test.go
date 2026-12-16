@@ -7,6 +7,12 @@ func TestMainTaskFieldsAreScoped(t *testing.T) {
 		switch spec.Name {
 		case "send_session_message", "create_session", "watch_session", "create_callback", "update_task":
 			props := spec.Schema.(map[string]any)["properties"].(map[string]any)
+			if spec.Name == "send_session_message" || spec.Name == "watch_session" {
+				sessionID := props["session_id"].(map[string]any)
+				if _, guided := sessionID["description"]; guided != (spec.Name == "send_session_message") {
+					t.Errorf("destination guidance incorrectly scoped for %s", spec.Name)
+				}
+			}
 			for _, field := range []string{"task_id", "task_version", "task_goal", "acceptance", "notify"} {
 				value, ok := props[field].(map[string]any)
 				if !ok || value["description"] == nil {
@@ -20,6 +26,10 @@ func TestMainTaskFieldsAreScoped(t *testing.T) {
 	}
 	for _, spec := range SessionToolSpecs() {
 		if spec.Name == "send_session_message" {
+			props := spec.Schema.(map[string]any)["properties"].(map[string]any)
+			if _, guided := props["session_id"].(map[string]any)["description"]; guided {
+				t.Fatal("Main Agent guidance leaked into ordinary worker")
+			}
 			if _, ok := spec.Schema.(map[string]any)["properties"].(map[string]any)["task_id"]; ok {
 				t.Fatal("task fields leaked into ordinary worker")
 			}
