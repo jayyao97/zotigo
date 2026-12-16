@@ -105,17 +105,22 @@ type DisplayMediaPart struct {
 }
 
 type DisplayTurn struct {
-	ID                   string          `json:"id,omitempty"`
-	Reason               string          `json:"reason,omitempty"`
-	Status               string          `json:"status,omitempty"`
-	ProviderFinishReason string          `json:"provider_finish_reason,omitempty"`
-	LastAgentMessage     string          `json:"last_agent_message,omitempty"`
-	DurationMS           int64           `json:"duration_ms,omitempty"`
-	Usage                *protocol.Usage `json:"usage,omitempty"`
-	Runtime              *DisplayRuntime `json:"runtime,omitempty"`
+	ChildUsage           *protocol.Usage            `json:"child_usage,omitempty"`
+	Generations          []protocol.GenerationUsage `json:"generations,omitempty"`
+	FirstTextMS          *int64                     `json:"first_text_ms,omitempty"`
+	ID                   string                     `json:"id,omitempty"`
+	Reason               string                     `json:"reason,omitempty"`
+	Status               string                     `json:"status,omitempty"`
+	ProviderFinishReason string                     `json:"provider_finish_reason,omitempty"`
+	LastAgentMessage     string                     `json:"last_agent_message,omitempty"`
+	DurationMS           int64                      `json:"duration_ms,omitempty"`
+	Usage                *protocol.Usage            `json:"usage,omitempty"`
+	Runtime              *DisplayRuntime            `json:"runtime,omitempty"`
 }
 
 type DisplayRuntime struct {
+	ContextBytes    int    `json:"context_bytes,omitempty"`
+	MeasureCalls    bool   `json:"-"`
 	Agent           string `json:"agent,omitempty"`
 	ProfileName     string `json:"profile_name,omitempty"`
 	Model           string `json:"model,omitempty"`

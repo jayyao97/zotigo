@@ -175,6 +175,10 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		if lastUsage != nil {
 			finishEvt.Usage = openAIUsage(lastUsage.PromptTokens, lastUsage.PromptTokensDetails.CachedTokens,
 				lastUsage.CompletionTokens, lastUsage.TotalTokens, lastUsage.PromptTokensDetails.RawJSON())
+			if details := lastUsage.CompletionTokensDetails; details.JSON.ReasoningTokens.Valid() {
+				count := int(details.ReasoningTokens)
+				finishEvt.Usage.ReasoningTokens = &count
+			}
 		}
 		debug.Logf(
 			"openai stream end model=%s duration=%s finish=%s usage_in=%d usage_out=%d usage_total=%d",

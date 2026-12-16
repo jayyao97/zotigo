@@ -200,8 +200,15 @@ func geminiUsage(m *genai.GenerateContentResponseUsageMetadata) *protocol.Usage 
 	// the uncached input — see protocol.Usage for the convention.
 	cached := int(m.CachedContentTokenCount)
 	input := max(int(m.PromptTokenCount)-cached, 0)
+	var reasoning *int
+	// The SDK uses a scalar and cannot distinguish an omitted count from zero.
+	if m.ThoughtsTokenCount > 0 {
+		count := int(m.ThoughtsTokenCount)
+		reasoning = &count
+	}
 	return &protocol.Usage{
-		InputTokens: input,
+		ReasoningTokens: reasoning,
+		InputTokens:     input,
 		// Thinking tokens are generated output even when not surfaced as text.
 		OutputTokens:         int(m.CandidatesTokenCount + m.ThoughtsTokenCount),
 		TotalTokens:          int(m.TotalTokenCount),

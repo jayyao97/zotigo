@@ -160,11 +160,25 @@ func (c *RequestContext) ChannelHistoryGuidance() string {
 // "prompt_tokens" / "prompt_token_count" before assigning InputTokens
 // so the same arithmetic holds for every provider.
 type Usage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	TotalTokens              int `json:"total_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	// ReasoningTokens is a reported subset of OutputTokens. Nil means unknown.
+	ReasoningTokens          *int `json:"reasoning_tokens,omitempty"`
+	InputTokens              int  `json:"input_tokens"`
+	OutputTokens             int  `json:"output_tokens"`
+	TotalTokens              int  `json:"total_tokens"`
+	CacheCreationInputTokens int  `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int  `json:"cache_read_input_tokens,omitempty"`
+}
+
+// GenerationUsage aggregates observed model generations by stage and model.
+// Missing counts generations without reported token usage.
+type GenerationUsage struct {
+	Stage      string `json:"stage"`
+	Model      string `json:"model"`
+	Calls      int    `json:"calls"`
+	Missing    int    `json:"missing"`
+	Failures   int    `json:"failures"`
+	DurationMS int64  `json:"duration_ms"`
+	Usage      Usage  `json:"usage"`
 }
 
 // TotalInput returns the full prompt size (uncached + cache-create + cache-read).
@@ -174,7 +188,19 @@ func (u Usage) TotalInput() int {
 
 // Add returns u + o component-wise. Useful for session-level rollups.
 func (u Usage) Add(o Usage) Usage {
+	if u == (Usage{}) {
+		return o
+	}
+	if o == (Usage{}) {
+		return u
+	}
+	var reasoning *int
+	if u.ReasoningTokens != nil && o.ReasoningTokens != nil {
+		total := *u.ReasoningTokens + *o.ReasoningTokens
+		reasoning = &total
+	}
 	return Usage{
+		ReasoningTokens:          reasoning,
 		InputTokens:              u.InputTokens + o.InputTokens,
 		OutputTokens:             u.OutputTokens + o.OutputTokens,
 		TotalTokens:              u.TotalTokens + o.TotalTokens,
