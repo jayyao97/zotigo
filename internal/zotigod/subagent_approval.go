@@ -161,7 +161,7 @@ func (h *handler) stopChildParent(ctx context.Context, req sessionlog.ApprovalRe
 	if !ok {
 		return sessionlog.ErrNoActiveTurn
 	}
-	_, err := h.pauseExceptApproval(ctx, req.SessionID, live, req.TurnID, req.ID)
+	_, err := h.pauseExceptApproval(ctx, req.SessionID, live, req.TurnID, req.ID, "")
 	if !errors.Is(err, errApprovalPending) {
 		return err
 	}

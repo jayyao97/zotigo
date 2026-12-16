@@ -76,10 +76,10 @@ var errPauseInputStopTimeout = errors.New("timed out waiting for in-flight input
 // channel controls. Callers must resolve the live session first so the same
 // agent kind and turn are fenced throughout command creation.
 func (h *handler) pauseActiveSession(ctx context.Context, id string, session Session, requestedTurnID string) (wire.Command, error) {
-	return h.pauseExceptApproval(ctx, id, session, requestedTurnID, "")
+	return h.pauseExceptApproval(ctx, id, session, requestedTurnID, "", "")
 }
 
-func (h *handler) pauseExceptApproval(ctx context.Context, id string, session Session, requestedTurnID, except string) (wire.Command, error) {
+func (h *handler) pauseExceptApproval(ctx context.Context, id string, session Session, requestedTurnID, except, channelWorkspace string) (wire.Command, error) {
 	items, _, err := h.items.LoadItems(ctx, id)
 	if err != nil {
 		return wire.Command{}, fmt.Errorf("load display items: %w", err)
@@ -131,6 +131,11 @@ func (h *handler) pauseExceptApproval(ctx context.Context, id string, session Se
 	item, err := func() (zotigosession.DisplayItem, error) {
 		unlock := h.sessionOps.lock(id)
 		defer unlock()
+		if channelWorkspace != "" {
+			if err := h.checkChannelWorkspace(ctx, id, channelWorkspace); err != nil {
+				return zotigosession.DisplayItem{}, err
+			}
+		}
 		current, ok := h.registry.Get(id)
 		if !ok {
 			return zotigosession.DisplayItem{}, workerbase.ErrSessionNotFound

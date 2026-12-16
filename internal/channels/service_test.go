@@ -1686,10 +1686,10 @@ func TestConversationBindingValidationRunsInsideConfigWriteBarrier(t *testing.T)
 	releaseValidation := make(chan struct{})
 	putDone := make(chan error, 1)
 	go func() {
-		_, err := service.PutConversationValidated(ctx, conversation.ID, ConversationInput{WorkspaceID: "workspace-1", Enabled: true, AllowedSenderIDs: []string{"user-1"}}, func(_ context.Context, _ Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error) {
+		_, err := service.PutConversationValidated(ctx, conversation.ID, ConversationInput{WorkspaceID: "workspace-1", Enabled: true, AllowedSenderIDs: []string{"user-1"}}, func(_ context.Context, _ Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig, commit BindingCommit) error {
 			close(validationStarted)
 			<-releaseValidation
-			return prompt, runtime, nil
+			return commit(prompt, runtime)
 		})
 		putDone <- err
 	}()

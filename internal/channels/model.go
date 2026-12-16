@@ -318,6 +318,7 @@ type SessionRuntimeConfig struct {
 }
 
 type Task struct {
+	WorkspaceID          string
 	Attachment           *protocol.ChannelAttachment
 	Quote                *protocol.ChannelQuote
 	QuoteImages          []InboundImage

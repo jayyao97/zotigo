@@ -96,11 +96,16 @@ type ChannelBindTarget struct {
 	Runtime     SessionRuntimeConfig
 }
 
+// BindingCommit saves the canonical snapshots while the validator still
+// holds the target session lock. A validator calls it once on success.
+type BindingCommit func(SessionPromptConfig, SessionRuntimeConfig) error
+type bindingValidator func(context.Context, Conversation, SessionPromptConfig, SessionRuntimeConfig, BindingCommit) error
+
 // ChannelBinder lets owners bind a group from the chat. The daemon resolves
 // targets and applies the same validation as a binding saved from the client.
 type ChannelBinder interface {
 	ResolveChannelBindTarget(ctx context.Context, id string) (ChannelBindTarget, error)
-	ValidateChannelBinding(ctx context.Context, conversation Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig) (SessionPromptConfig, SessionRuntimeConfig, error)
+	ValidateChannelBinding(ctx context.Context, conversation Conversation, prompt SessionPromptConfig, runtime SessionRuntimeConfig, commit BindingCommit) error
 }
 
 // CommandReplier sends a plain reply to a chat command outside the task flow.

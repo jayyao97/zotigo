@@ -266,6 +266,9 @@ func (h *handler) StopChannelTask(parent context.Context, task channels.Task, pr
 	defer completeAdmission()
 	ctx, cancel := context.WithTimeout(parent, h.inputStopTimeout)
 	defer cancel()
+	if task.WorkspaceID == "" {
+		return channels.TaskResult{}, errors.New("missing channel workspace")
+	}
 	session, ok := h.registry.Get(task.SessionID)
 	if !ok || session.State != SessionStateRunning {
 		completeAdmission()
@@ -274,7 +277,7 @@ func (h *handler) StopChannelTask(parent context.Context, task channels.Task, pr
 		}
 		return channels.TaskResult{Text: "There is no active task to stop."}, nil
 	}
-	if _, err := h.pauseActiveSession(ctx, task.SessionID, session, ""); err != nil {
+	if _, err := h.pauseExceptApproval(ctx, task.SessionID, session, "", "", task.WorkspaceID); err != nil {
 		completeAdmission()
 		switch {
 		case errors.Is(err, sessionlog.ErrNoActiveTurn), errors.Is(err, errSessionBusy), errors.Is(err, errInvalidSessionTransition):
@@ -323,6 +326,9 @@ func (h *handler) DispatchChannelTask(parent context.Context, task channels.Task
 	err = func() error {
 		unlock := h.sessionOps.lock(task.SessionID)
 		defer unlock()
+		if err := h.checkChannelWorkspace(ctx, task.SessionID, task.WorkspaceID); err != nil {
+			return err
+		}
 		var loadErr error
 		stored, loadErr = h.store.Get(ctx, task.SessionID)
 		if loadErr != nil {
