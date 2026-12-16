@@ -1478,8 +1478,16 @@ these events belong to the child. Their IDs can overlap with parent tool IDs.
 The optional `subagent.usage` is cumulative within one round. The parent
 counts the last reported snapshot per round, including on interruption.
 Replaying a start or follow-up with
-the same call ID and arguments returns its original receipt while the group
-exists. A recorded call cannot restart a lost child.
+the same call ID and arguments returns its original receipt within that parent turn. A recorded call cannot restart a lost child.
+
+Foreground work ends with the parent turn. A local workspace user may pass
+`run_in_background: true` to `spawn_subagent` for the initial round only.
+On normal turn completion, eligible work continues without further interactive
+approvals. Interrupted turns and explicit close cancel outstanding attached work.
+An unconsumed background result is delivered via the policy-checked callback
+queue, keyed by child ID and round, once both parent and child finish. Returning
+the result via wait takes precedence over automatic delivery. A timed-out poll
+does not consume unfinished results. Re-reading a report is supported.
 
 Use `subagent_ids` to wait for up to six children together. The timeout defaults
 to 10 seconds and accepts 0–20000 ms. A timeout returns current states and

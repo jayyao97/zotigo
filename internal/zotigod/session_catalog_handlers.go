@@ -360,6 +360,9 @@ func (h *handler) handleSessionOrganizationArchive(w http.ResponseWriter, r *htt
 		h.writeChannelError(w, errors.Join(err, restoreErr))
 		return
 	}
+	if archived {
+		h.subagents.stop(id, "", "")
+	}
 	if releaseIdleWorker {
 		if _, err := h.registry.ReleaseIdleWorker(id); err != nil {
 			writeAPIError(w, http.StatusInternalServerError, "stop idle session failed")

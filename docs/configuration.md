@@ -256,6 +256,16 @@ callbacks cannot start children. Codex also has its own native agents.
   Requests for a wider working directory or actions requiring approval appear
   in the parent session with the child's name, subject to the parent's
   approval policy. A read-only Codex child cannot escalate its sandbox.
+- Launch returns immediately. Use `wait_subagent` to collect the result.
+  Unfinished foreground work stops when the parent turn ends. In a local workspace user turn, set `run_in_background: true`
+  on `spawn_subagent` to keep the initial round running after a normal reply.
+  A report returned by `wait_subagent` suppresses automatic notification.
+  Otherwise the daemon queues a follow-up in the parent session. Poll timeouts
+  leave notification enabled. The background round cannot request approval
+  once the parent finishes. Follow-up rounds run in the foreground.
+  Channel, standalone and delegated inputs cannot register this follow-up.
+  Existing Codex threads keep their original schema. Start a new thread if
+  the option is missing.
 - On launch, `timeout_ms` sets the limit per round, including approval time.
   The default is 30 minutes and the maximum is 60 minutes. The separate timeout on `wait_subagent`
   controls polling and leaves the child running.

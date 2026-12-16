@@ -18,7 +18,7 @@ func childScope(caller sessionToolCaller) string {
 func (m *childManager) group(id string, create bool) *childGroup {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if group := m.groups[id]; group != nil || !create {
+	if group := m.groups[id]; (group != nil && group.ctx.Err() == nil) || !create {
 		return group
 	}
 	if m.groups == nil {
@@ -73,9 +73,13 @@ func (g *childGroup) expire(now time.Time) bool {
 	return true
 }
 
+func (m *childManager) stop(id, generation, turn string) {
+	m.retire(id, generation, turn, false)
+}
+
 // A terminal event only owns work dispatched by its worker and turn.
 // Reusing a child moves approval routing and display events to the new turn.
-func (m *childManager) stop(id, generation, turn string) {
+func (m *childManager) retire(id, generation, turn string, completed bool) {
 	if generation == "" && turn == "" {
 		m.mu.Lock()
 		if group := m.groups[id]; group != nil {
@@ -94,6 +98,19 @@ func (m *childManager) stop(id, generation, turn string) {
 	for childID, child := range g.children {
 		if (generation != "" && child.owner.generation != generation) || (turn != "" && child.owner.turn != turn) {
 			continue
+		}
+		if delivery := child.delivery; delivery != nil {
+			if delivery.detached {
+				continue
+			}
+			// An outstanding approval belongs to the original turn only.
+			if completed && child.status.Status != "waiting_approval" {
+				delivery.detached = true
+				delivery.tryNotify(g.ctx)
+				continue
+			}
+			delivery.notify = nil
+			child.delivery = nil
 		}
 		if child.status.Status != "completed" {
 			child.cancel()

@@ -276,7 +276,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		case wire.MessageDisplayWake:
 			if msg.PreviewRetirement != nil {
 				if msg.PreviewRetirement.Terminal {
-					handler.subagents.stop(sessionID, generation, "")
+					handler.subagents.retire(sessionID, generation, msg.PreviewRetirement.TurnID, msg.PreviewRetirement.Completed)
 				}
 				handler.events.Retire(sessionID, *msg.PreviewRetirement)
 				handler.registry.FinishTools(sessionID, msg.PreviewRetirement.ToolCallIDs)
@@ -344,7 +344,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 				// Keep Working state changes in worker event order, even while
 				// queue preparation runs asynchronously.
 				handler.events.Retire(sessionID, wire.PreviewRetirement{Terminal: true})
-				handler.subagents.stop(sessionID, generation, "")
+				handler.subagents.retire(sessionID, generation, "", true)
 				handler.registry.MarkIdle(sessionID)
 				if handler.catalog != nil {
 					go handler.reconcileSessionWatches(context.Background(), sessionID)

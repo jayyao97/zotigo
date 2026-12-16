@@ -17,6 +17,8 @@ type DisplayDelta struct {
 }
 
 type PreviewRetirement struct {
+	TurnID      string   `json:"turn_id,omitempty"`
+	Completed   bool     `json:"completed,omitempty"`
 	ItemID      string   `json:"item_id"`
 	ToolCallIDs []string `json:"tool_call_ids,omitempty"`
 	Terminal    bool     `json:"terminal,omitempty"`

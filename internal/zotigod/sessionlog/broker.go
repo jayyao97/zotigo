@@ -29,6 +29,10 @@ type displayPreview struct {
 func PreviewRetirement(item zotigosession.DisplayItem) wire.PreviewRetirement {
 	retirement := wire.PreviewRetirement{ItemID: item.ID}
 	retirement.Terminal = item.Subagent == nil && (item.Type == zotigosession.DisplayItemTurnCompleted || item.Type == zotigosession.DisplayItemTurnFailed || item.Type == zotigosession.DisplayItemTurnInterrupted)
+	if retirement.Terminal && item.Turn != nil {
+		retirement.TurnID = item.Turn.ID
+		retirement.Completed = item.Type == zotigosession.DisplayItemTurnCompleted
+	}
 	for _, part := range item.Content {
 		if part.ToolResult != nil {
 			retirement.ToolCallIDs = append(retirement.ToolCallIDs, part.ToolResult.ToolCallID)

@@ -62,6 +62,7 @@ type childReceipt struct {
 }
 
 type childStatus struct {
+	Background  bool   `json:"run_in_background,omitempty"`
 	ID          string `json:"subagent_id"`
 	Name        string `json:"name"`
 	Agent       string `json:"agent"`
@@ -81,6 +82,7 @@ type childStatus struct {
 }
 
 type childAgent struct {
+	delivery  *childDelivery
 	scope     string
 	owner     childOwner
 	idleSince time.Time
@@ -106,15 +108,16 @@ type childRound struct {
 }
 
 type spawnInput struct {
-	WorkDir   string `json:"workdir"`
-	TimeoutMS *int   `json:"timeout_ms"`
-	Name      string `json:"name"`
-	Message   string `json:"message"`
-	Agent     string `json:"agent"`
-	Profile   string `json:"profile"`
-	Model     string `json:"model"`
-	Effort    string `json:"reasoning_effort"`
-	Mode      string `json:"mode"`
+	Background bool   `json:"run_in_background,omitempty"`
+	WorkDir    string `json:"workdir"`
+	TimeoutMS  *int   `json:"timeout_ms"`
+	Name       string `json:"name"`
+	Message    string `json:"message"`
+	Agent      string `json:"agent"`
+	Profile    string `json:"profile"`
+	Model      string `json:"model"`
+	Effort     string `json:"reasoning_effort"`
+	Mode       string `json:"mode"`
 }
 
 type waitInput struct {
@@ -242,6 +245,7 @@ func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any,
 	// manager lock. A timeout returns a snapshot without interrupting any child.
 	g.mu.Lock()
 	var rounds []<-chan struct{}
+	var deliveries []*childDelivery
 	for _, id := range in.IDs {
 		child := g.children[id]
 		if child == nil || child.scope != scope {
@@ -249,8 +253,22 @@ func (g *childGroup) wait(ctx context.Context, in waitInput, scope string) (any,
 			return nil, errUnknownChild
 		}
 		rounds = append(rounds, child.done)
+		if child.delivery != nil {
+			deliveries = append(deliveries, child.delivery)
+		}
+	}
+	for _, delivery := range deliveries {
+		delivery.waiters++
 	}
 	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		for _, delivery := range deliveries {
+			delivery.waiters--
+			delivery.tryNotify(g.ctx)
+		}
+	}()
 	timer := time.NewTimer(time.Duration(timeout) * time.Millisecond)
 	defer timer.Stop()
 wait:
@@ -284,6 +302,13 @@ wait:
 		status.Report = page
 		results = append(results, status)
 	}
+	// A timeout only consumes results that were actually returned. Invalid
+	// offsets and cancellation leave all pending notifications untouched.
+	for _, id := range in.IDs {
+		if delivery := g.children[id].delivery; delivery != nil && delivery.result != nil {
+			delivery.notify = nil
+		}
+	}
 	if in.ID != "" {
 		return results[0], nil
 	}
@@ -300,6 +325,10 @@ func (g *childGroup) closeChild(ctx context.Context, id, scope string) (childSta
 		g.mu.Unlock()
 		return childStatus{}, errUnknownChild
 	}
+	if child.delivery != nil {
+		child.delivery.notify = nil
+	}
+	child.delivery = nil
 	child.cancel()
 	child.idleSince = time.Now()
 	child.status.Status = "closed"
@@ -325,6 +354,9 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	if spawn {
 		if err := decodeSessionToolArguments(req.Arguments, &input); err != nil {
 			return zero, err
+		}
+		if input.Background && (caller.WorkspaceID == "" || caller.DelegationID != "" || requireLocalUserTurn(caller) != nil) {
+			return zero, errors.New("background subagents require a local user turn in a workspace")
 		}
 		input.Name = strings.TrimSpace(input.Name)
 		if input.Mode == "" {
@@ -413,6 +445,8 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 		return zero, errUnknownChild
 	} else if child.workspace != caller.WorkspaceID || child.policy != caller.Stored.ApprovalPolicy || child.prompt != caller.Stored.PromptConfig {
 		return zero, errors.New("parent constraints changed; start a fresh child")
+	} else if child.delivery != nil && child.delivery.notify != nil {
+		return zero, errors.New("wait for the background report before starting another round")
 	} else if child.status.Status != "completed" {
 		return zero, fmt.Errorf("cannot message a %s subagent", child.status.Status)
 	}
@@ -436,6 +470,7 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 	round := childRound{owner: key, approveDirectory: child.expanded && child.owner.turn != key.turn, callID: req.CallID, message: input.Message, origin: caller.Origin.Clone()}
 	status := child.status
 	status.Status = "running"
+	status.Background = input.Background
 	status.Report, status.ReportPath, status.ReportError = "", "", ""
 	status.Round++
 	if err := h.childDisplay(ctx, key, status, round, true); err != nil {
@@ -447,6 +482,10 @@ func (h *handler) startChildRound(ctx context.Context, key childOwner, caller se
 		child.root = root
 		g.children[id] = child
 		go h.runChild(childCtx, g, child, runtime)
+	}
+	child.delivery = nil
+	if input.Background {
+		child.delivery = &childDelivery{notify: h.backgroundNotifier(caller, key, status)}
 	}
 	child.owner = key
 	child.idleSince = time.Time{}
@@ -566,7 +605,7 @@ func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent
 					return
 				}
 				round.usage = usage
-				if displayErr := h.childDisplay(runCtx, key, status, round, false, parts...); displayErr != nil && runCtx.Err() == nil && h.logger != nil {
+				if displayErr := h.childDisplay(runCtx, key, status, round, false, parts...); displayErr != nil && runCtx.Err() == nil && !errors.Is(displayErr, sessionlog.ErrNoActiveTurn) && h.logger != nil {
 					h.logger.Printf("subagent activity display failed session=%s agent=%s error=%v", key.session, status.ID, displayErr)
 				}
 			})
@@ -595,9 +634,13 @@ func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent
 		}
 		child.status = status
 		child.idleSince = time.Now()
-		if g.ctx.Err() == nil {
+		if child.delivery != nil && status.Status != "closed" {
+			child.delivery.result = &status
+			child.delivery.tryNotify(g.ctx)
+		}
+		if g.ctx.Err() == nil && (child.delivery == nil || !child.delivery.detached) {
 			recordCtx, finish := context.WithTimeout(g.ctx, 5*time.Second)
-			if recordErr := h.childDisplay(recordCtx, key, status, round, false); recordErr != nil && h.logger != nil {
+			if recordErr := h.childDisplay(recordCtx, key, status, round, false); recordErr != nil && !errors.Is(recordErr, sessionlog.ErrNoActiveTurn) && h.logger != nil {
 				h.logger.Printf("subagent result display failed session=%s agent=%s error=%v", key.session, status.ID, recordErr)
 			}
 			finish()

@@ -46,6 +46,10 @@ func (h *handler) childApprover(key childOwner, g *childGroup, child *childAgent
 			g.mu.Unlock()
 			return nil, ctx.Err()
 		}
+		if child.delivery != nil && child.delivery.detached {
+			g.mu.Unlock()
+			return nil, errors.New("background action requires approval in an active parent turn")
+		}
 		child.status.Status = "waiting_approval"
 		status := child.status
 		g.mu.Unlock()
