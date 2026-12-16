@@ -509,8 +509,11 @@ func referencedMessageFromAPI(item *larkim.Message, expectedChatID string) (chan
 		return channels.ReferencedMessage{}, errors.New("get referenced message: content is incomplete")
 	}
 	raw := *item.Body.Content
+	var attachment *protocol.ChannelAttachment
+	var images []channels.InboundImage
 	text := ""
-	switch strings.TrimSpace(*item.MsgType) {
+	kind := strings.TrimSpace(*item.MsgType)
+	switch kind {
 	case "text":
 		var content struct {
 			Text string `json:"text"`
@@ -519,19 +522,28 @@ func referencedMessageFromAPI(item *larkim.Message, expectedChatID string) (chan
 			return channels.ReferencedMessage{}, fmt.Errorf("get referenced message: parse text: %w", err)
 		}
 		text = strings.TrimSpace(content.Text)
-	case "post":
-		content, err := parseInboundContent("post", raw, channeltypes.BotIdentity{})
+	case "file", "audio", "media", "video":
+		var err error
+		attachment, err = parseAttachment(kind, raw)
+		if err != nil {
+			return channels.ReferencedMessage{}, err
+		}
+	case "post", "image":
+		content, err := parseInboundContent(kind, raw, channeltypes.BotIdentity{})
 		if err != nil {
 			return channels.ReferencedMessage{}, fmt.Errorf("get referenced message: parse post: %w", err)
 		}
 		text = strings.TrimSpace(content.text)
+		for _, key := range content.imageKeys {
+			images = append(images, channels.InboundImage{ProviderKey: *item.MessageId + "\x00" + key})
+		}
 	default:
 		return channels.ReferencedMessage{}, fmt.Errorf("get referenced message: unsupported message type %q", strings.TrimSpace(*item.MsgType))
 	}
-	if text == "" {
+	if text == "" && attachment == nil && len(images) == 0 {
 		return channels.ReferencedMessage{}, errors.New("get referenced message: text is empty")
 	}
-	message := channels.ReferencedMessage{ProviderID: strings.TrimSpace(*item.MessageId), Text: text}
+	message := channels.ReferencedMessage{ProviderID: strings.TrimSpace(*item.MessageId), Text: text, Images: images, Attachment: attachment}
 	if item.ParentId != nil {
 		message.ParentProviderID = strings.TrimSpace(*item.ParentId)
 	}
@@ -617,22 +629,32 @@ func (a *Adapter) receive(ctx context.Context, event *larkim.P2MessageReceiveV1)
 	if normalized.UserID == bot.OpenID || (bot.UserID != "" && normalized.UserID == bot.UserID) {
 		return nil
 	}
-	if normalized.RawContentType != "text" && normalized.RawContentType != "post" && normalized.RawContentType != "image" {
-		return nil
-	}
 	mentioned := false
 	text := normalized.Content
 	var imageKeys []string
-	if normalized.RawContentType == "post" || normalized.RawContentType == "image" {
-		rawContent := ""
-		if event.Event != nil && event.Event.Message != nil && event.Event.Message.Content != nil {
-			rawContent = *event.Event.Message.Content
-		}
+	var attachment *protocol.ChannelAttachment
+	rawContent := ""
+	if event.Event.Message.Content != nil {
+		rawContent = *event.Event.Message.Content
+	}
+	switch normalized.RawContentType {
+	case "text":
+	case "post", "image":
 		parsed, err := parseInboundContent(normalized.RawContentType, rawContent, bot)
 		if err != nil {
 			return fmt.Errorf("parse Feishu %s message: %w", normalized.RawContentType, err)
 		}
 		text, imageKeys, mentioned = parsed.text, parsed.imageKeys, parsed.mentionedBot
+	case "file", "audio", "media", "video":
+		var err error
+		attachment, err = parseAttachment(normalized.RawContentType, rawContent)
+		if err != nil {
+			return err
+		}
+		// Keep user-controlled file names out of command parsing.
+		text = "[Attachment]"
+	default:
+		return nil
 	}
 	for _, mention := range normalized.Mentions {
 		if mention.OpenID == bot.OpenID || mention.UserID == bot.OpenID || (bot.UserID != "" && mention.UserID == bot.UserID) {
@@ -688,7 +710,7 @@ func (a *Adapter) receive(ctx context.Context, event *larkim.P2MessageReceiveV1)
 		chat, _ = a.resolveChatDetails(ctx, normalized.ChatID)
 	}
 	startsConversation := normalized.ChatType == "group" && rootID == normalized.MessageID
-	in := channels.InboundMessage{EventID: normalized.EventID, MessageID: normalized.MessageID, ParentMessageID: rawParentID, ChatID: normalized.ChatID, ChatType: normalized.ChatType, ChatName: chat.name, ChatMode: chat.mode, RootID: rootID, ThreadID: threadID, Sender: channels.Sender{ID: normalized.UserID, DisplayName: details.senderName}, Text: strings.TrimSpace(text), Images: images, MentionedBot: mentioned, ConversationKey: normalized.ChatID + "\x00" + rootID, StartsConversation: startsConversation, TriggerAllowed: !startsConversation || mentioned, CreatedAt: created}
+	in := channels.InboundMessage{Attachment: attachment, EventID: normalized.EventID, MessageID: normalized.MessageID, ParentMessageID: rawParentID, ChatID: normalized.ChatID, ChatType: normalized.ChatType, ChatName: chat.name, ChatMode: chat.mode, RootID: rootID, ThreadID: threadID, Sender: channels.Sender{ID: normalized.UserID, DisplayName: details.senderName}, Text: strings.TrimSpace(text), Images: images, MentionedBot: mentioned, ConversationKey: normalized.ChatID + "\x00" + rootID, StartsConversation: startsConversation, TriggerAllowed: !startsConversation || mentioned, CreatedAt: created}
 	if in.RootID != "" {
 		in.ConversationName = topicDisplayName(in.Text)
 	}

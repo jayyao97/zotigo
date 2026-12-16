@@ -200,10 +200,15 @@ func (r *Runtime) callTurnSteer(ctx context.Context, command wire.Command, turnI
 	var response struct {
 		TurnID string `json:"turnId"`
 	}
+	// turn/steer has no additionalContext field.
+	text := command.Steering.Text
+	if origin := command.Steering.RequestContext; origin != nil && origin.ConnectionID != "" {
+		text = origin.PromptText() + "\n" + text
+	}
 	if err := r.app.Call(ctx, "turn/steer", map[string]any{
 		"threadId": r.threadID, "expectedTurnId": turnID,
 		"clientUserMessageId": command.ID,
-		"input":               codexInputs(command.Steering.Text, command.Steering.Images),
+		"input":               codexInputs(text, command.Steering.Images),
 	}, &response); err != nil {
 		return err
 	}

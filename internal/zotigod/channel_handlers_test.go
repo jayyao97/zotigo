@@ -1354,8 +1354,22 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			}
 			done := make(chan outcome, 1)
 			var progressEvents []channels.PublicExecutionEvent
+			data, err := base64.StdEncoding.DecodeString(tinyPNGBase64())
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := channels.Task{SessionID: id, ConnectionID: "connection", MessageID: "message", Text: "additional evidence", ApprovalPolicy: "auto",
+				Origin:      channels.TaskOrigin{Provider: "feishu", ActorRole: "owner", ConversationID: "chat", ExternalParentMessageID: "parent"},
+				Images:      []channels.InboundImage{{Data: data}},
+				Quote:       &protocol.ChannelQuote{MessageID: "parent", Text: "quoted", ImagesUnavailable: true},
+				QuoteImages: []channels.InboundImage{{Data: data}},
+				Attachment:  &protocol.ChannelAttachment{Type: "file", ResourceKey: "file"}, HistoryHint: "lark-cli",
+			}
+			if steering {
+				task.QuoteImages[0].Data = []byte("corrupted")
+			}
 			go func() {
-				result, err := h.DispatchChannelTask(ctx, channels.Task{SessionID: id, ConnectionID: "connection", MessageID: "message", Text: "additional evidence", ApprovalPolicy: "auto", Origin: channels.TaskOrigin{Provider: "feishu", ActorRole: "owner"}}, func(p channels.Progress) { progressEvents = append(progressEvents, p.Events...) }, nil)
+				result, err := h.DispatchChannelTask(ctx, task, func(p channels.Progress) { progressEvents = append(progressEvents, p.Events...) }, nil)
 				done <- outcome{result, err}
 			}()
 			if err := worker.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
@@ -1372,8 +1386,16 @@ func TestChannelDispatchAdmitsSteeringOrNewTurn(t *testing.T) {
 			if !request.RequirePromptRevision || request.RequiredPromptRevision != 1 || request.RequiredApprovalPolicy != agent.ApprovalPolicyAuto {
 				t.Fatalf("lost policy fence: %+v", request)
 			}
-			if request.Command.Message.RequestContext.Source != "feishu" {
-				t.Fatal("lost trusted origin")
+			origin := request.Command.Message.RequestContext
+			if origin.Source != "feishu" || origin.Attachment == nil || origin.Attachment.ResourceKey != "file" || origin.HistoryHint != "lark-cli" || origin.QuotedMessage == nil || origin.QuotedMessage.Text != "quoted" {
+				t.Fatalf("lost Channel context %+v", origin)
+			}
+			expected := 2
+			if steering {
+				expected = 1
+			}
+			if len(request.Command.Message.Images) != expected || origin.QuotedMessage.Images != expected-1 || origin.QuotedMessage.ImagesUnavailable != steering {
+				t.Fatalf("wrong quoted image fallback %+v", origin.QuotedMessage)
 			}
 			command := request.Command
 			if steering {

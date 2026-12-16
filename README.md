@@ -59,6 +59,9 @@ Desktop, Web and iOS clients live in
   with sessions bound to them.
 - Channels: connect a Feishu/Lark bot so a group chat or topic drives a session.
   You can bind an idle existing session, including a fork or an older Codex thread.
+  Messages include available direct quotes, images and file or media metadata.
+  For additional history or attachment downloads, configure `lark-cli` for
+  the matching bot on the daemon host. Basic chat works without it.
 - Hooks for session, turn and tool events.
 - In-app updates for installed daemons and clients, on a stable or development
   channel.

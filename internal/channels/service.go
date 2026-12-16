@@ -1722,6 +1722,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		externalRoot, externalThread = in.RootID, in.ThreadID
 	}
 	task := Task{
+		Attachment:   in.Attachment,
 		ConnectionID: connectionID, ConversationID: conversation.ID, SessionID: conversation.SessionID, MessageID: in.MessageID,
 		ApprovalPolicy: prompt.ApprovalPolicy, Text: in.Text, Images: append([]InboundImage(nil), in.Images...), AgentInstructions: agentText, ApprovalInstructions: approvalText, ReviewAllTools: review,
 		ProgressDetail: resolveProgressDetail(connection, group),
@@ -1781,6 +1782,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 			if isStop {
 				result, dispatchErr = controller.StopChannelTask(run.ctx, task, deliverProgress, signalAdmissionComplete)
 			} else {
+				task.addChannelContext(run.ctx, run.adapter)
 				result, dispatchErr = dispatcher.DispatchChannelTask(run.ctx, task, deliverProgress, signalAdmissionComplete)
 			}
 		}

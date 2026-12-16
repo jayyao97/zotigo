@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/jayyao97/zotigo/core/protocol"
+
 	channeltypes "github.com/larksuite/oapi-sdk-go/v3/channel/types"
 )
 
@@ -164,4 +166,24 @@ func parseMarkdownContent(text string, bot channeltypes.BotIdentity) inboundCont
 	}
 	parsed.text = strings.Join(parts, "```")
 	return parsed
+}
+
+func parseAttachment(kind, raw string) (*protocol.ChannelAttachment, error) {
+	var content struct {
+		Key  string      `json:"file_key"`
+		Name string      `json:"file_name"`
+		Size json.Number `json:"file_size"`
+	}
+	if err := json.Unmarshal([]byte(raw), &content); err != nil {
+		return nil, fmt.Errorf("parse attachment: %w", err)
+	}
+	if strings.TrimSpace(content.Key) == "" {
+		return nil, errors.New("missing attachment file_key")
+	}
+	size, _ := content.Size.Int64()
+	return &protocol.ChannelAttachment{Type: kind, ResourceKey: content.Key, Name: content.Name, Size: max(0, size)}, nil
+}
+
+func (*Adapter) HistoryGuidance() string {
+	return "For missing Feishu history or attachment content, consult the lark-im skill or lark-cli help. Use authenticated lark-cli with the matching bot identity (--as bot), only within this chat and external_thread_id or external_root_message_id. Use the corresponding message ID and resource key for attachments. Never silently use personal credentials. If the CLI, matching bot, or permissions are unavailable, explain what is missing."
 }

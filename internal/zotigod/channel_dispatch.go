@@ -360,8 +360,17 @@ func (h *handler) DispatchChannelTask(parent context.Context, task channels.Task
 	if err != nil {
 		return channels.TaskResult{}, err
 	}
+	if task.Quote != nil && len(task.QuoteImages) > 0 {
+		// Validate the combined budget and keep the original input on failure.
+		if combined, err := channelMessageImages(append(task.Images, task.QuoteImages...)); err == nil {
+			images = combined
+			task.Quote.Images = len(task.QuoteImages)
+			task.Quote.ImagesUnavailable = false
+		}
+	}
 	commandID := "channel:" + task.ConnectionID + ":" + task.MessageID
 	requestContext := &protocol.RequestContext{
+		Attachment: task.Attachment, QuotedMessage: task.Quote, HistoryHint: task.HistoryHint,
 		Source: task.Origin.Provider, ConnectionID: task.ConnectionID, ConnectionName: task.Origin.ConnectionName,
 		Channel:        &protocol.RequestIdentity{ID: task.Origin.ChannelID, DisplayName: task.Origin.ChannelName},
 		ConversationID: task.Origin.ConversationID, ConversationName: task.Origin.ConversationName,

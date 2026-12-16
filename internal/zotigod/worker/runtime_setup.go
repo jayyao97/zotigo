@@ -23,7 +23,6 @@ import (
 	"github.com/jayyao97/zotigo/core/skills"
 	"github.com/jayyao97/zotigo/core/tools/builtin"
 	zotigotransport "github.com/jayyao97/zotigo/core/transport"
-	"github.com/jayyao97/zotigo/internal/channels"
 	"github.com/jayyao97/zotigo/internal/hooks"
 	"github.com/jayyao97/zotigo/internal/sessionadapter"
 	"github.com/jayyao97/zotigo/internal/wiring"
@@ -75,7 +74,6 @@ type Runtime struct {
 	notifyIdle       func(context.Context, wire.Idle) error
 	notifyWorking    func(context.Context) error
 	hooks            workerbase.HookDispatcher
-	channelTools     *workerbase.ChannelRuntimeToolState
 	runtimeTools     *workerbase.RuntimeToolClient
 
 	mu                  sync.Mutex
@@ -272,15 +270,10 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		_ = localExec.Close()
 		return nil, fmt.Errorf("register tools: %w", err)
 	}
-	var channelTools *workerbase.ChannelRuntimeToolState
 	if cfg.RuntimeTools != nil {
 		for _, spec := range workerbase.VisibleSessionTools(workspaceTools) {
 			ag.RegisterTool(&workerbase.SessionRuntimeTool{Spec: spec, Client: cfg.RuntimeTools, TurnID: display.CurrentTurnID})
 		}
-	}
-	if sess.Capabilities.ChannelToolsVersion >= channels.RuntimeToolsVersion && cfg.RuntimeTools != nil {
-		channelTools = &workerbase.ChannelRuntimeToolState{Client: cfg.RuntimeTools}
-		ag.RegisterTool(&workerbase.ChannelReadMessagesTool{State: channelTools})
 	}
 	workerbase.LogRuntimeStep(cfg.SessionID, "tools", stepStarted)
 
@@ -307,7 +300,6 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 		notifyIdle:    cfg.NotifyIdle,
 		notifyWorking: cfg.NotifyWorking,
 		hooks:         hookDispatcher,
-		channelTools:  channelTools,
 		runtimeTools:  cfg.RuntimeTools,
 		hookModel:     profile.Model,
 		promptConfig:  sess.PromptConfig,
