@@ -15,6 +15,28 @@ import (
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 )
 
+func TestBoardUsesLatestActivityInWindow(t *testing.T) {
+	start := time.Date(2026, 5, 4, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	history := map[string][]workspace.MainTask{"a": {
+		{Version: 3, State: "cancelled", CreatedAt: end, Instruction: "private"},
+		{Version: 2, CreatedAt: start},
+		{Version: 1, CreatedAt: start.Add(-time.Hour)},
+	}}
+	receipts := []workspace.Trigger{{Review: &workspace.TriggerReview{TaskID: "a", CreatedAt: end}}}
+	check := func(want time.Time) {
+		t.Helper()
+		rows := boardTasks(history, receipts, start, end)["a"]
+		if len(rows) != 1 || rows[0].Version != 3 || rows[0].State != "cancelled" ||
+			rows[0].Instruction != "" || !rows[0].BoardAt.Equal(want) {
+			t.Fatalf("wrong board row: %+v", rows)
+		}
+	}
+	check(start)
+	receipts[0].Review.CreatedAt = start.Add(time.Hour)
+	check(start.Add(time.Hour))
+}
+
 func TestMainTaskRevisions(t *testing.T) {
 	h, m, o := mainFixture(t, "http://127.0.0.1:1")
 	ctx := t.Context()

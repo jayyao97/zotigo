@@ -260,7 +260,7 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 500, "could not load task versions")
 			return
 		}
-		if view != "task" {
+		if view != "task" && view != "board" {
 			for k, history := range versions {
 				history[0].Instruction = ""
 				versions[k] = history[:1]
@@ -363,7 +363,9 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := map[string]any{"session_id": id, "events": events, "turns": turns, "view": view}
-	if versions != nil {
+	if view == "board" {
+		data["tasks"] = boardTasks(versions, triggers, *window.Since, *window.Until)
+	} else if versions != nil {
 		data["tasks"] = versions
 	}
 	if view == "usage" {
@@ -375,6 +377,37 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		data["context_runs"] = costs
 	}
 	writeAPIJSON(w, 200, data)
+}
+
+type boardTask struct {
+	workspace.MainTask
+	BoardAt time.Time `json:"board_at,omitzero"`
+}
+
+// Keep the latest state while grouping by activity inside the selected days.
+// A revision may have no receipts, and a registration need not add a version.
+func boardTasks(versions map[string][]workspace.MainTask, triggers []workspace.Trigger, since, until time.Time) map[string][]boardTask {
+	at := make(map[string]time.Time)
+	include := func(id string, t time.Time) {
+		if !t.Before(since) && t.Before(until) && t.After(at[id]) {
+			at[id] = t
+		}
+	}
+	for _, tr := range triggers {
+		if r := tr.Review; r != nil {
+			include(r.TaskID, r.CreatedAt)
+		}
+	}
+	out := make(map[string][]boardTask, len(versions))
+	for id, history := range versions {
+		for _, revision := range history {
+			include(id, revision.CreatedAt)
+		}
+		latest := history[0]
+		latest.Instruction = ""
+		out[id] = []boardTask{{MainTask: latest, BoardAt: at[id]}}
+	}
+	return out
 }
 
 // Read bounded status records once per busy session. A watch can be queued

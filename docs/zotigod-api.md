@@ -1593,7 +1593,10 @@ Only enabled hosts advertise `main_agent` and serve the following routes.
   (inclusive) and `until` (exclusive) at whole-second boundaries. The response
   echoes `view`. These queries use the selected interval instead of the recent
   history limits. The board selects tasks with registrations or revisions
-  in the interval (up to 31 days), includes related receipts from other days and omits foreground turns and token breakdowns. Usage selects
+  in the interval (up to 31 days), includes related receipts from other days
+  and omits foreground turns and token breakdowns. The latest task version
+  includes `board_at`, the last registration or revision within the selected
+  window. Use this time for date grouping and ordering. Usage selects
   foreground terminal events and receipts with a matching execution or review
   time (up to 26 hours for one local day). For each returned receipt, count
   execution only if `execution_finished_at` (fallback `fired_at`) is in range
