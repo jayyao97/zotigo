@@ -2,6 +2,7 @@ package zotigod
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -66,6 +67,14 @@ func TestMainTaskRevisions(t *testing.T) {
 	batch, err := h.catalog.NextReviewBatch(ctx, m.SessionID)
 	if err != nil || len(batch) != 1 || batch[0].ID != a.ID {
 		t.Fatal("mixed versions", err)
+	}
+	// Simulate an evaluator that read v1 before a concurrent edit committed.
+	// A claim must still revalidate against the latest task in its transaction.
+	claim, review := batch[0], *batch[0].Review
+	review.State, review.SessionID = "running", "stale-review"
+	claim.Review = &review
+	if err := h.catalog.SaveReviewBatch(ctx, []workspace.Trigger{claim}, "queued"); !errors.Is(err, workspace.ErrConflict) {
+		t.Fatalf("expected stale claim to conflict, got %v", err)
 	}
 	if err = h.processMainBatch(ctx, batch); err != nil || batch[0].Review.State != "recorded" || batch[0].Review.Calls != 0 {
 		t.Fatal("obsolete inference", err)

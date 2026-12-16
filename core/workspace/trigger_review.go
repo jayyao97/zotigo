@@ -117,6 +117,18 @@ func (s *Store) SaveReviewBatch(ctx context.Context, batch []Trigger, from strin
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, t := range batch {
+		// Building evidence can race with a correction or cancellation.
+		// Validate the revision inside the claim transaction. Already claimed
+		// calls must still settle against their original version.
+		if from == "queued" && t.Review.State == "running" && t.Review.Version > 0 {
+			task, err := latestTask(ctx, tx, t.SessionID, t.Review.TaskID)
+			if err != nil {
+				return err
+			}
+			if !task.Current(t.Review) {
+				return ErrConflict
+			}
+		}
 		payload, err := json.Marshal(t)
 		if err != nil {
 			return err
