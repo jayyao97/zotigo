@@ -1562,6 +1562,17 @@ to continue an existing session in the caller's workspace.
 
 ## Main Agent preview
 
+See [Main Agent design and release checks](main-agent.md) for scope and invariants.
+
+The Main Agent selects destinations from the request and conversation.
+The daemon checks caller identity, workspace access and target policy.
+Message text, including a typed `@ID`, does not constitute a trusted
+destination constraint. Replaying a call with the same ID and arguments
+in the same turn reuses the recorded operation. Distinct calls can send
+to the same session or create sessions in the same workspace.
+On local Main Agent sends, the optional `send_session_message.title`
+labels the board task and leaves the receiving session name unchanged.
+
 A managed daemon advertises `main_agent_settings` even when the preview is off.
 `GET /main-agent/settings` returns writable fields `enabled`, `review_enabled`,
 `context_enabled`, `initial_profile`, `review_profile`, `context_profile` and

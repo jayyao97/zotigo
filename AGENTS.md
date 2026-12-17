@@ -101,6 +101,15 @@ r := runner.New(ag, tr, runner.WithListeners(runner.Listeners{
 
 Rule of thumb: **change what a tool does → Middleware. Record that something happened → Listener.**
 
+## Agent design
+
+Design for better models. Before adding a heuristic, ask whether it would
+still be necessary with a much stronger model.
+
+- Let the model interpret intent, resolve references, choose recipients, decide when to clarify, and assess evidence. Improve its context, tool contracts and feedback when it struggles. Keep natural-language patterns and benchmark answers out of runtime authorization.
+- Enforce verifiable constraints in code. Check authenticated origin, explicit structured selections from trusted clients, permissions, approvals, resource limits and durable operation identity. Model-generated arguments cannot grant authority. Distinct assignments may share a recipient.
+- Measure decisions and effects separately. A rejected wrong call is still a decision error. Test legitimate variants alongside failures, and keep live evaluations opt-in.
+
 ## Safety and Approval
 - Default approval policy is **Auto**. Each tool's `Classify(call)` returns a `SafetyDecision` with a level (`Safe / Low / Medium / High / Blocked`); calls at or above `safety.classifier.review_threshold` (default `medium`) get routed to the LLM safety classifier.
 - The classifier runs on a separate (typically smaller) profile (`safety.classifier.profile`). Per‑attempt timeout 20s with one retry — see `core/agent/provider_classifier.go`.

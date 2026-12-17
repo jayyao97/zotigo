@@ -41,7 +41,11 @@ type sessionToolCaller struct {
 // Resolve authority from durable host input, never from model arguments or the
 // worker's echoed RequestContext. A generation identifies a worker incarnation.
 func (h *handler) resolveSessionToolCaller(ctx context.Context, id, generation, turnID string) (sessionToolCaller, error) {
-	return h.resolveRuntimeToolCaller(ctx, id, generation, turnID, true, "", "")
+	caller, err := h.resolveRuntimeToolCaller(ctx, id, generation, turnID, true, "", "")
+	if err == nil && id == workerbase.MainSessionID && requireLocalUserTurn(caller) != nil {
+		return caller, errors.New("main agent dispatch requires a local user turn")
+	}
+	return caller, err
 }
 
 func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, turnID string, sessionScope bool, toolName, watchReadID string) (sessionToolCaller, error) {
@@ -741,8 +745,10 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 			return nil, errors.New("create requires initial_message and an authorized destination workspace")
 		}
 		text = input.InitialMessage
-	} else if input.Agent != "" || input.Model != "" || input.ReasoningEffort != "" || input.Profile != "" || input.SessionID == "" || input.WorkspaceID != "" || input.InitialMessage != "" || input.Title != "" || input.ForkFrom != nil {
+	} else if input.Agent != "" || input.Model != "" || input.ReasoningEffort != "" || input.Profile != "" || input.SessionID == "" || input.WorkspaceID != "" || input.InitialMessage != "" || input.ForkFrom != nil {
 		return nil, errors.New("send requires session_id and text only")
+	} else if input.Title != "" && caller.SessionID != workerbase.MainSessionID {
+		return nil, errors.New("send title is only available for main agent tasks")
 	}
 	if strings.TrimSpace(text) == "" || len(text) > 8192 || len(input.Title) > 200 {
 		return nil, errors.New("message must be 1..8192 bytes; title at most 200 bytes")
@@ -877,7 +883,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		return nil, errors.New("cannot send delegated work to a Channel-bound session")
 	}
 	if operation.QueueOnRetry {
-		return h.queueDelegatedMessage(ctx, operation, commandID)
+		return h.queueDelegatedMessage(ctx, caller, operation, commandID)
 	}
 	if _, err = h.ensureSessionRunningInWorkspace(ctx, operation.TargetID); err != nil {
 		return nil, err
@@ -901,7 +907,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 			if err := saveSessionToolOperation(dir, path, operation); err != nil {
 				return nil, err
 			}
-			return h.queueDelegatedMessage(ctx, operation, commandID)
+			return h.queueDelegatedMessage(ctx, caller, operation, commandID)
 
 		}
 		if errors.Is(err, sessionlog.ErrActiveTurn) || errors.Is(err, sessionlog.ErrInputPolicyMismatch) || errors.Is(err, errWorkerInputStopping) {
@@ -912,7 +918,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	return acceptedSessionToolResult(operation, accepted.ID), nil
 }
 
-func (h *handler) queueDelegatedMessage(ctx context.Context, operation sessionToolOperation, commandID string) (any, error) {
+func (h *handler) queueDelegatedMessage(ctx context.Context, caller sessionToolCaller, operation sessionToolOperation, commandID string) (any, error) {
 	text := operation.Input.Text
 	rows, err := h.catalog.QueuedInputs(ctx, operation.TargetID)
 	if err != nil {
@@ -925,6 +931,11 @@ func (h *handler) queueDelegatedMessage(ctx context.Context, operation sessionTo
 	data, err := json.Marshal(command)
 	if err != nil {
 		return nil, err
+	}
+	if caller.SessionID == workerbase.MainSessionID {
+		if _, err := h.resolveSessionToolCaller(ctx, caller.SessionID, caller.Generation, caller.TurnID); err != nil {
+			return nil, err
+		}
 	}
 	if err = h.catalog.QueueInput(ctx, operation.TargetID, commandID, data); err != nil {
 		return nil, err

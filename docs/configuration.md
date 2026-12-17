@@ -31,6 +31,12 @@ unchanged. New lists start empty. Add favorites manually in Settings.
 
 ## Main Agent preview
 
+Describe the work conversationally. The assistant uses the conversation and
+session history to choose recipients and can ask about ambiguous references.
+You can give a name or an ID for clarity. Text in a message does not lock
+the destination. Check the task board to see where work went. A correction
+does not recall work that has already been accepted or queued.
+
 Use **Settings → Main Agent** on the selected host. All three switches default to
 off. Select a global Zotigo profile for first use or accept the global default.
 Switch profiles later in the conversation. Opening Main Agent in Desktop or Web

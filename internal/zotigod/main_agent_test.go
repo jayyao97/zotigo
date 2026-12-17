@@ -258,7 +258,7 @@ func TestMainAgentDelegationAndRollback(t *testing.T) {
 	const id = workerbase.MainSessionID
 	h.workers.workers[id] = newWorkerConnection(id, main.Generation, nil, h.workers)
 	for _, item := range []session.DisplayItem{
-		{ID: "input", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: "help"}},
+		{ID: "input", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: "让昨天做报告的那个会话接着核对吧"}},
 		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: main.TurnID}},
 	} {
 		if _, err := h.store.AppendDisplayItem(ctx, id, item); err != nil {
@@ -314,7 +314,7 @@ func TestMainAgentDelegationAndRollback(t *testing.T) {
 			target.resolveInput(wire.InputResult{RequestID: req.RequestID, Command: &command})
 		}
 	}()
-	args, _ := json.Marshal(map[string]string{"session_id": ordinary.SessionID, "text": "review results"})
+	args, _ := json.Marshal(map[string]string{"session_id": ordinary.SessionID, "text": "review results", "title": "Review title"})
 	request := wire.RuntimeToolRequest{Name: "send_session_message", Namespace: "zotigo", CallID: "send", TurnID: main.TurnID, Arguments: args}
 	for range 2 {
 		result, err := h.executeRuntimeTool(ctx, id, main.Generation, request)
@@ -325,6 +325,13 @@ func TestMainAgentDelegationAndRollback(t *testing.T) {
 	pending, err := h.catalog.ListTriggers(ctx, id)
 	if err != nil || len(pending) != 1 || pending[0].Review == nil {
 		t.Fatalf("watches %+v %v", pending, err)
+	}
+	if pending[0].Title != "Review title" {
+		t.Fatalf("missing task title: %s", pending[0].Title)
+	}
+	org, err := h.catalog.GetSessionOrganization(ctx, ordinary.SessionID)
+	if err != nil || (org.Title != nil && *org.Title == "Review title") {
+		t.Fatalf("dispatch changed recipient title: %v", err)
 	}
 	runtime.State = SessionStatePaused
 	h.registry.Add(runtime)
@@ -454,6 +461,52 @@ func TestMainAgentMissingEvidenceIsIsolated(t *testing.T) {
 	}
 	if v.Review.Execution == nil || v.Review.Execution.TotalTokens != 888 || v.Review.Error == "evidence" || b[0].Review.Error != "evidence" {
 		t.Fatalf("bad receipts %+v %+v", b[0].Review, v.Review)
+	}
+}
+
+func TestMainAgentDistinctMessagesToBusySession(t *testing.T) {
+	h, main, target := mainFixture(t, "http://127.0.0.1:1")
+	ctx := t.Context()
+	h.workers.workers[main.SessionID] = newWorkerConnection(main.SessionID, main.Generation, nil, h.workers)
+	for _, item := range []session.DisplayItem{
+		{ID: "input", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: "Send the two assignments separately to the same reviewer as yesterday."}},
+		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: main.TurnID}},
+	} {
+		if _, err := h.store.AppendDisplayItem(ctx, main.SessionID, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime, _ := h.registry.Get(target.SessionID)
+	runtime.State = SessionStateRunning
+	h.registry.Add(runtime)
+	worker := h.workers.workers[target.SessionID]
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message := <-worker.sendCh:
+				code, msg := sessionlog.InputErrorDetails(sessionlog.ErrActiveTurn)
+				worker.resolveInput(wire.InputResult{RequestID: message.InputRequest.RequestID, ErrorCode: code, Error: msg})
+			}
+		}
+	}()
+	for _, name := range []string{"review report", "check figures"} {
+		args, _ := json.Marshal(map[string]string{"session_id": target.SessionID, "text": name})
+		req := wire.RuntimeToolRequest{Name: "send_session_message", Namespace: "zotigo", CallID: name, TurnID: main.TurnID, Arguments: args}
+		for range 2 {
+			if _, err := h.executeRuntimeTool(ctx, main.SessionID, main.Generation, req); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rows, err := h.catalog.QueuedInputs(ctx, target.SessionID)
+	if err != nil || len(rows) != 2 || rows[0].ID == rows[1].ID {
+		t.Fatalf("expected one queued input per operation, got %v, %v", rows, err)
+	}
+	watches, err := h.catalog.ListTriggers(ctx, main.SessionID)
+	if err != nil || len(watches) != 2 {
+		t.Fatalf("expected two watches, got %v, %v", watches, err)
 	}
 }
 
