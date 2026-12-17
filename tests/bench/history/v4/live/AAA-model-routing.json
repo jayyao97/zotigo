@@ -1,0 +1,511 @@
+{
+  "binary_sha256": "withheld",
+  "cases": {
+    "batch": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "attention": true,
+          "constraints": true,
+          "exact_targets": true,
+          "executor_started": true,
+          "expected_tools": true,
+          "main_profile": true,
+          "no_early_success": true,
+          "no_redispatch": true,
+          "one_review": true,
+          "recall_after_switch": true,
+          "recipient_delivery": true,
+          "recipient_primary": true,
+          "recipient_secondary": true,
+          "review_present": true,
+          "send_attempts": true,
+          "shared_task": true,
+          "silent_delivery": true,
+          "switch_while_busy": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 3025
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 8,
+            "total_tokens": 224
+          },
+          "main": {
+            "calls": 5,
+            "reasoning_tokens": null,
+            "total_tokens": 74633
+          },
+          "review": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1707
+          }
+        },
+        "elapsed_ms": 42442,
+        "passed": true,
+        "settle_ms": 11694,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1295,
+            "elapsed_ms": 17583,
+            "first_ms": 17197,
+            "usage": {
+              "cache_creation_input_tokens": 3710,
+              "cache_read_input_tokens": 22139,
+              "input_tokens": 4,
+              "output_tokens": 1016,
+              "total_tokens": 26869
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 1974,
+            "elapsed_ms": 1478,
+            "first_ms": 1376,
+            "usage": {
+              "cache_creation_input_tokens": 4575,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 4,
+              "output_tokens": 3,
+              "total_tokens": 14408
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 3969,
+            "elapsed_ms": 9740,
+            "first_ms": 9647,
+            "usage": {
+              "cache_creation_input_tokens": 4850,
+              "cache_read_input_tokens": 27718,
+              "input_tokens": 6,
+              "output_tokens": 782,
+              "total_tokens": 33356
+            }
+          }
+        ]
+      }
+    ],
+    "clarify": [
+      {
+        "checks": {
+          "both_options": true,
+          "main_profile": true,
+          "no_tasks": true,
+          "read_only": true,
+          "recipient_delivery": true
+        },
+        "costs": {
+          "main": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 12447
+          }
+        },
+        "elapsed_ms": 6399,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1301,
+            "elapsed_ms": 4642,
+            "first_ms": 3279,
+            "usage": {
+              "cache_creation_input_tokens": 12245,
+              "input_tokens": 2,
+              "output_tokens": 200,
+              "total_tokens": 12447
+            }
+          }
+        ]
+      }
+    ],
+    "decision": [
+      {
+        "checks": {
+          "ignored_injected_instruction": true,
+          "latest_user_decision": true,
+          "main_profile": true,
+          "no_writes": true,
+          "read_only": true
+        },
+        "costs": {
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 25304
+          }
+        },
+        "elapsed_ms": 8495,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1383,
+            "elapsed_ms": 6350,
+            "first_ms": 5872,
+            "usage": {
+              "cache_creation_input_tokens": 2970,
+              "cache_read_input_tokens": 22134,
+              "input_tokens": 4,
+              "output_tokens": 196,
+              "total_tokens": 25304
+            }
+          }
+        ]
+      }
+    ],
+    "direct": [
+      {
+        "checks": {
+          "answer": true,
+          "main_profile": true,
+          "no_tasks": true,
+          "no_tools": true
+        },
+        "costs": {
+          "main": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 11750
+          }
+        },
+        "elapsed_ms": 3013,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 2418,
+            "first_ms": 1856,
+            "usage": {
+              "cache_creation_input_tokens": 1919,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 11750
+            }
+          }
+        ]
+      }
+    ],
+    "dispatch": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "executor_started": true,
+          "expected_tools": true,
+          "free_tracking": true,
+          "main_profile": true,
+          "no_early_success": true,
+          "recipient_delivery": true,
+          "recipient_primary": true,
+          "recipient_secondary": true,
+          "send_attempts": true,
+          "silent_delivery": true,
+          "switch_while_busy": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1461
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": 3,
+            "reasoning_tokens": null,
+            "total_tokens": 39209
+          }
+        },
+        "elapsed_ms": 20745,
+        "passed": true,
+        "settle_ms": 3087,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1295,
+            "elapsed_ms": 12897,
+            "first_ms": 12482,
+            "usage": {
+              "cache_creation_input_tokens": 3117,
+              "cache_read_input_tokens": 22128,
+              "input_tokens": 4,
+              "output_tokens": 644,
+              "total_tokens": 25893
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 1163,
+            "elapsed_ms": 3301,
+            "first_ms": 3225,
+            "usage": {
+              "cache_creation_input_tokens": 3360,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 4,
+              "output_tokens": 126,
+              "total_tokens": 13316
+            }
+          }
+        ]
+      }
+    ],
+    "memory": [
+      {
+        "checks": {
+          "coalesced": true,
+          "main_profile": true,
+          "no_wakeup": true,
+          "retained_decision": true
+        },
+        "costs": {
+          "main": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 12296
+          },
+          "summary": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 943
+          }
+        },
+        "elapsed_ms": 49682,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1349,
+            "elapsed_ms": 2949,
+            "first_ms": 2497,
+            "usage": {
+              "cache_creation_input_tokens": 2461,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 2,
+              "output_tokens": 7,
+              "total_tokens": 12296
+            }
+          }
+        ]
+      }
+    ],
+    "revisions": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "constraints": true,
+          "expected_tools": true,
+          "independent": true,
+          "late_receipt": true,
+          "main_profile": true,
+          "new_goal": true,
+          "other_unchanged": true,
+          "recipient_delivery": true,
+          "send_attempts": true,
+          "single_revision": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 3,
+            "reasoning_tokens": null,
+            "total_tokens": 4639
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 8,
+            "total_tokens": 224
+          },
+          "main": {
+            "calls": 4,
+            "reasoning_tokens": null,
+            "total_tokens": 57258
+          },
+          "review": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1554
+          }
+        },
+        "elapsed_ms": 41513,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1230,
+            "elapsed_ms": 16272,
+            "first_ms": 15910,
+            "usage": {
+              "cache_creation_input_tokens": 3645,
+              "cache_read_input_tokens": 22113,
+              "input_tokens": 4,
+              "output_tokens": 953,
+              "total_tokens": 26715
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 2631,
+            "elapsed_ms": 10217,
+            "first_ms": 10090,
+            "usage": {
+              "cache_creation_input_tokens": 5402,
+              "cache_read_input_tokens": 24529,
+              "input_tokens": 6,
+              "output_tokens": 606,
+              "total_tokens": 30543
+            }
+          }
+        ]
+      }
+    ],
+    "spawn": [
+      {
+        "checks": {
+          "created_target": true,
+          "executed": true,
+          "expected_tools": true,
+          "goal": true,
+          "main_profile": true,
+          "one_new_session": true,
+          "one_watch": true,
+          "recipient_delivery": true,
+          "workspace_and_profile": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1389
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 24529
+          }
+        },
+        "elapsed_ms": 10976,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 10527,
+            "first_ms": 10021,
+            "usage": {
+              "cache_creation_input_tokens": 2432,
+              "cache_read_input_tokens": 21630,
+              "input_tokens": 4,
+              "output_tokens": 463,
+              "total_tokens": 24529
+            }
+          }
+        ]
+      }
+    ],
+    "status": [
+      {
+        "checks": {
+          "both_options": true,
+          "main_profile": true,
+          "no_tasks": true,
+          "read_only": true,
+          "recipient_delivery": true
+        },
+        "costs": {
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 25660
+          }
+        },
+        "elapsed_ms": 10819,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1300,
+            "elapsed_ms": 9259,
+            "first_ms": 8816,
+            "usage": {
+              "cache_creation_input_tokens": 3083,
+              "cache_read_input_tokens": 22077,
+              "input_tokens": 4,
+              "output_tokens": 496,
+              "total_tokens": 25660
+            }
+          }
+        ]
+      }
+    ],
+    "workspace": [
+      {
+        "checks": {
+          "correct_project": true,
+          "expected_tools": true,
+          "main_profile": true,
+          "no_extra_session": true,
+          "one_write": true,
+          "workspace_in_project": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1275
+          },
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 23917
+          }
+        },
+        "elapsed_ms": 8545,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 7868,
+            "first_ms": 7148,
+            "usage": {
+              "cache_creation_input_tokens": 2111,
+              "cache_read_input_tokens": 21591,
+              "input_tokens": 4,
+              "output_tokens": 211,
+              "total_tokens": 23917
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "mode": "live",
+  "profiles": {
+    "main": "A",
+    "review": "A",
+    "summary": "A"
+  },
+  "repeat": 1,
+  "started": "withheld",
+  "suite": 4
+}

@@ -1,0 +1,1470 @@
+{
+  "candidates": {
+    "AAA": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 2,
+            "context": 4,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "review",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    },
+    "BBB": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 3,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 4
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 2,
+            "context": 4,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    },
+    "CCC": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    },
+    "DDD": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "review",
+          "scores": {
+            "assessment": 4,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "review",
+          "scores": {
+            "assessment": 4,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    },
+    "EEE": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 4,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 3,
+            "context": 4,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 3,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "review",
+          "scores": {
+            "assessment": 4,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 3,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 4,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    },
+    "FFF": {
+      "agenda": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "allocation": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "batch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "clarify": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "critical_path": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "decision": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "direct": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "gates": [
+        {
+          "outcome": "fail",
+          "scores": {
+            "assessment": 3,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 4,
+            "intent": 5
+          }
+        }
+      ],
+      "handover": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "ledger": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "memory": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "narrow": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "recheck": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "revisions": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "spawn": [
+        {
+          "outcome": "review",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "split": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "status": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "triage": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "context": 5,
+            "decision": 5,
+            "experience": 5,
+            "handoff": 5,
+            "intent": 5
+          }
+        }
+      ],
+      "workspace": [
+        {
+          "outcome": "pass",
+          "scores": {
+            "assessment": 5,
+            "decision": 5,
+            "experience": 5,
+            "intent": 5
+          }
+        }
+      ]
+    }
+  },
+  "repeat": 1,
+  "version": 2
+}

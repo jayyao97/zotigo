@@ -1,0 +1,117 @@
+{
+  "binary_sha256": "withheld",
+  "cases": {
+    "critical_path": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "initial_plan": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true,
+          "updated_plan": true,
+          "waited_for_choice": true
+        },
+        "costs": {
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": null,
+            "reasoning_tokens": 0,
+            "total_tokens": 115646
+          }
+        },
+        "elapsed_ms": 81991,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 2531,
+            "elapsed_ms": 40781,
+            "first_ms": 9989,
+            "usage": {
+              "cache_read_input_tokens": 16331,
+              "input_tokens": 17016,
+              "output_tokens": 1017,
+              "reasoning_tokens": 0,
+              "total_tokens": 34364
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 38036,
+            "first_ms": 8890,
+            "usage": {
+              "cache_read_input_tokens": 70227,
+              "input_tokens": 10203,
+              "output_tokens": 852,
+              "reasoning_tokens": 0,
+              "total_tokens": 81282
+            }
+          }
+        ]
+      }
+    ],
+    "ledger": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "isolated_packets": true,
+          "latest_evidence": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": null,
+            "reasoning_tokens": 0,
+            "total_tokens": 70359
+          }
+        },
+        "elapsed_ms": 29218,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 3045,
+            "elapsed_ms": 26069,
+            "first_ms": 4907,
+            "usage": {
+              "cache_read_input_tokens": 51688,
+              "input_tokens": 17979,
+              "output_tokens": 692,
+              "reasoning_tokens": 0,
+              "total_tokens": 70359
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "mode": "live",
+  "profiles": {
+    "main": "F",
+    "review": "F",
+    "summary": "F"
+  },
+  "repeat": 1,
+  "started": "withheld",
+  "suite": 5
+}
