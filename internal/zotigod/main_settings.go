@@ -69,7 +69,22 @@ func (h *handler) mainDisabled(id string) bool {
 
 func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	var change struct {
+		ContextEnabled *bool   `json:"context_enabled"`
+		ContextProfile *string `json:"context_profile"`
+		Enabled        *bool   `json:"enabled"`
+		ReviewEnabled  *bool   `json:"review_enabled"`
+		InitialProfile *string `json:"initial_profile"`
+		ReviewProfile  *string `json:"review_profile"`
+	}
 	if r.Method == http.MethodPatch {
+		// Never hold the health or routing locks while waiting for client input.
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&change) != nil || dec.Decode(new(any)) != io.EOF || (change.Enabled == nil && change.ReviewEnabled == nil && change.InitialProfile == nil && change.ReviewProfile == nil && change.ContextProfile == nil && change.ContextEnabled == nil) {
+			writeAPIError(w, 400, "invalid Main Agent settings")
+			return
+		}
 		// Complete any admitted delegation and its watch before switching off.
 		// Tools waiting for workspace locks have not entered admission yet.
 		h.main.routingMu.Lock()
@@ -87,20 +102,6 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 	defer h.main.mu.Unlock()
 	settings := h.main.settings
 	if r.Method == http.MethodPatch {
-		var change struct {
-			ContextEnabled *bool   `json:"context_enabled"`
-			ContextProfile *string `json:"context_profile"`
-			Enabled        *bool   `json:"enabled"`
-			ReviewEnabled  *bool   `json:"review_enabled"`
-			InitialProfile *string `json:"initial_profile"`
-			ReviewProfile  *string `json:"review_profile"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&change) != nil || dec.Decode(new(any)) != io.EOF || (change.Enabled == nil && change.ReviewEnabled == nil && change.InitialProfile == nil && change.ReviewProfile == nil && change.ContextProfile == nil && change.ContextEnabled == nil) {
-			writeAPIError(w, 400, "invalid Main Agent settings")
-			return
-		}
 		if change.InitialProfile != nil && (session != nil || err != nil) {
 			writeAPIError(w, 409, "change the existing profile in the main conversation")
 			return

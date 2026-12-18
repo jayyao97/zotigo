@@ -3,6 +3,7 @@ package zotigod
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -54,6 +55,39 @@ func mainFixture(t *testing.T, url string) (*handler, sessionToolCaller, session
 	}
 	caller := sessionToolCaller{SessionID: id, TurnID: "main-turn", Stored: main, WorkspaceID: *org.WorkspaceID, Generation: "main-worker"}
 	return h, caller, ordinary
+}
+
+func TestMainSettingsSlowBodyDoesNotBlockHealthOrRouting(t *testing.T) {
+	h, _ := newSessionToolFixture(t)
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	req := httptest.NewRequest(http.MethodPatch, "/main-agent/settings", reader)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { _ = reader.Close() }()
+		h.handleMainSettings(w, req)
+	}()
+	// The first byte was consumed but the request is still incomplete.
+	if _, err := io.WriteString(writer, "{"); err != nil {
+		t.Fatal(err)
+	}
+	if h.main.mu.TryLock() {
+		h.main.mu.Unlock()
+	} else {
+		t.Error("incomplete PATCH blocks the settings lookup in /health")
+	}
+	if h.main.routingMu.TryRLock() {
+		h.main.routingMu.RUnlock()
+	} else {
+		t.Error("incomplete PATCH blocks routing")
+	}
+	_ = writer.Close()
+	<-done
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("incomplete PATCH returned %d", w.Code)
+	}
 }
 
 func TestMainAgentSettings(t *testing.T) {
