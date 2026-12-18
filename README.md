@@ -168,6 +168,13 @@ Manual, Auto and Full access.
 
 ## The daemon
 
+**Main Agent preview** is off by default. Open Settings → Main Agent
+in a compatible Desktop or Web client to enable one
+persistent assistant for this daemon. It uses its own system prompt, can read
+optional memory files in its workspace and appends context changes to its
+history. It can consult recent dialogue across workspaces and dispatch work.
+Automatic summaries and reviews are separate opt-ins. See [memory, setup and rollback](docs/configuration.md#main-agent-preview).
+
 Clients can use Settings → Archive management to restore projects, workspaces and sessions archived in the past 30 days on this daemon. The list window does not delete older data.
 
 `zotigod` listens on `127.0.0.1:8766`. The installer generates a bearer token in
@@ -193,6 +200,9 @@ Codex sessions need a `codex` executable visible to the daemon. It checks
 ## Build from source
 
 Requires Go 1.25 or newer (see `go.mod`).
+
+Run the [Main Agent behavioral bench](tests/bench/README.md) manually to
+compare routing, recall, latency and token usage. It is separate from CI.
 
 ```sh
 make build                      # ./build/zotigo

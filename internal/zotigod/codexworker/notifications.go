@@ -351,11 +351,12 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 }
 
 type codexTokenUsage struct {
-	TotalTokens           int `json:"totalTokens"`
-	InputTokens           int `json:"inputTokens"`
-	CachedInputTokens     int `json:"cachedInputTokens"`
-	CacheWriteInputTokens int `json:"cacheWriteInputTokens"`
-	OutputTokens          int `json:"outputTokens"`
+	ReasoningOutputTokens *int `json:"reasoningOutputTokens"`
+	TotalTokens           int  `json:"totalTokens"`
+	InputTokens           int  `json:"inputTokens"`
+	CachedInputTokens     int  `json:"cachedInputTokens"`
+	CacheWriteInputTokens int  `json:"cacheWriteInputTokens"`
+	OutputTokens          int  `json:"outputTokens"`
 }
 
 func (u codexTokenUsage) protocolUsage() protocol.Usage {
@@ -364,6 +365,7 @@ func (u codexTokenUsage) protocolUsage() protocol.Usage {
 		inputTokens = 0
 	}
 	return protocol.Usage{
+		ReasoningTokens:          u.ReasoningOutputTokens,
 		InputTokens:              inputTokens,
 		OutputTokens:             u.OutputTokens,
 		TotalTokens:              u.TotalTokens,

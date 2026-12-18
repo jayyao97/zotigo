@@ -205,6 +205,9 @@ func (h *handler) handleProjectDeletePreview(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusNotFound, "project route not found")
 		return
 	}
+	if h.protectMainHome(w, projectID, "") {
+		return
+	}
 	impact, err := h.catalog.PreviewProjectDelete(r.Context(), projectID)
 	if err != nil {
 		h.writeCatalogError(w, err)
@@ -219,6 +222,9 @@ func (h *handler) handleProjectDelete(w http.ResponseWriter, r *http.Request, pr
 	}
 	if r.Method != http.MethodPost {
 		writeAPIError(w, http.StatusNotFound, "project route not found")
+		return
+	}
+	if h.protectMainHome(w, projectID, "") {
 		return
 	}
 	release, blocked, err := h.lockProjectLifecycle(r.Context(), projectID)
@@ -483,6 +489,9 @@ func (h *handler) handleWorkspaceDeletePreview(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, http.StatusNotFound, "workspace route not found")
 		return
 	}
+	if h.protectMainHome(w, "", workspaceID) {
+		return
+	}
 	impact, err := h.catalog.PreviewDelete(r.Context(), workspaceID)
 	if err != nil {
 		h.writeCatalogError(w, err)
@@ -497,6 +506,9 @@ func (h *handler) handleWorkspaceDelete(w http.ResponseWriter, r *http.Request, 
 	}
 	if r.Method != http.MethodPost {
 		writeAPIError(w, http.StatusNotFound, "workspace route not found")
+		return
+	}
+	if h.protectMainHome(w, "", workspaceID) {
 		return
 	}
 	unlockWorkspace := h.workspaceOps.lock(workspaceID)

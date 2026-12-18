@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jayyao97/zotigo/core/config"
@@ -46,7 +47,11 @@ func TestStreamedUsageReadsRelayCacheWrites(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, tc.body)
+				field := "completion_tokens_details"
+				if tc.mode == "response" {
+					field = "output_tokens_details"
+				}
+				fmt.Fprint(w, strings.Replace(tc.body, `"total_tokens":8635`, `"total_tokens":8635,"`+field+`":{"reasoning_tokens":3}`, 1))
 			}))
 			defer srv.Close()
 			p, err := New(config.ProfileConfig{Provider: "openai", Model: "example", APIKey: "test", BaseURL: srv.URL, Params: map[string]any{"mode": tc.mode}})
@@ -64,7 +69,11 @@ func TestStreamedUsageReadsRelayCacheWrites(t *testing.T) {
 				}
 			}
 			want := protocol.Usage{InputTokens: 3, OutputTokens: 5, TotalTokens: 8635, CacheCreationInputTokens: 8627}
-			if usage == nil || *usage != want {
+			if usage == nil || usage.ReasoningTokens == nil || *usage.ReasoningTokens != 3 {
+				t.Fatalf("missing reasoning usage: %+v", usage)
+			}
+			want.ReasoningTokens = usage.ReasoningTokens
+			if *usage != want {
 				t.Fatalf("usage = %+v, want %+v", usage, want)
 			}
 		})

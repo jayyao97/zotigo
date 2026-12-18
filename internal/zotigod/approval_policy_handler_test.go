@@ -221,22 +221,31 @@ func TestSessionApprovalPolicyChangeAppliesToOfflineCodexSession(t *testing.T) {
 }
 
 func TestSessionApprovalPolicyChangeQueuesRunningCodexWorkerCommands(t *testing.T) {
+	const id = "sess-running-codex-policy"
 	source := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{}}
 	registry := newSessionRegistry()
 	registry.Add(Session{
-		ID: "sess-running-codex-policy", State: SessionStateRunning, Live: true,
+		ID: id, State: SessionStateRunning, Live: true,
 		Agent: string(zotigoruntime.AgentCodex), ApprovalPolicy: agent.ApprovalPolicyAuto,
 	})
-	handler := newHandler(registry, source)
+	workers := newWorkerRegistry()
+	handler := newHandler(registry, source, handlerOptions{workers: workers})
 	server := httptest.NewServer(handler)
 	defer server.Close()
-	worker, _ := connectWorkerForActivation(t, server, "sess-running-codex-policy", "0")
+	worker, generation := connectWorkerForActivation(t, server, id, "0")
 	defer worker.Close()
+
+	// The WebSocket handshake can finish before the daemon registers this worker.
+	ctx, cancel := context.WithTimeout(t.Context(), workerRegistrationWait)
+	defer cancel()
+	if !workers.WaitForMatch(ctx.Done(), id, generation) {
+		t.Fatal("Codex worker did not register before the approval policy change")
+	}
 
 	for _, policy := range []agent.ApprovalPolicy{agent.ApprovalPolicyBypass, agent.ApprovalPolicyAuto} {
 		rec := httptest.NewRecorder()
 		body := fmt.Sprintf(`{"approval_policy":%q}`, policy)
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sessions/sess-running-codex-policy/approval-policy", strings.NewReader(body)))
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sessions/"+id+"/approval-policy", strings.NewReader(body)))
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("change to %q status = %d: %s", policy, rec.Code, rec.Body.String())
 		}

@@ -110,6 +110,10 @@ func (i *sessionIndex) delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_images WHERE session_id = ?`, id); err != nil {
 		return fmt.Errorf("delete session image index: %w", err)
 	}
+	// Retain the metering receipt but erase any derived conversation text.
+	if _, err := tx.ExecContext(ctx, "UPDATE main_context_runs SET summary='' WHERE session_id=? AND summary<>''", id); err != nil {
+		return fmt.Errorf("remove session summary: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete session index: %w", err)
 	}

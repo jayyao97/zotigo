@@ -1,0 +1,191 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// Task versions are immutable. The input that created a revision can differ
+// from the turn that sent a particular part of it to an executor.
+type MainTask struct {
+	ID          string    `json:"id"`
+	Version     int       `json:"version"`
+	SourceTurn  string    `json:"source_turn"`
+	Instruction string    `json:"instruction,omitempty"`
+	Goal        string    `json:"goal"`
+	Acceptance  string    `json:"acceptance,omitempty"`
+	Notify      bool      `json:"notify,omitempty"`
+	State       string    `json:"state"`
+	CreatedAt   time.Time `json:"created_at"`
+	Operation   string    `json:"operation"`
+}
+
+func (t MainTask) Current(r *TriggerReview) bool {
+	return r != nil && (r.Version == 0 || (t.ID == r.TaskID && t.Version == r.Version && t.State == "active"))
+}
+
+func (s *Store) TaskVersions(ctx context.Context, sessionID string, triggers []Trigger) (map[string][]MainTask, error) {
+	result := make(map[string][]MainTask)
+	var ids []string
+	for _, tr := range triggers {
+		if r := tr.Review; r != nil && r.Version > 0 {
+			ids = append(ids, r.TaskID)
+		}
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM main_tasks WHERE session_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY version DESC`, sessionID, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var data string
+		var task MainTask
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(data), &task); err != nil {
+			return nil, err
+		}
+		result[task.ID] = append(result[task.ID], task)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) MainTask(ctx context.Context, sessionID, id string) (MainTask, error) {
+	return latestTask(ctx, s.db, sessionID, id)
+}
+
+func latestTask(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, sessionID, id string) (MainTask, error) {
+	var data string
+	var task MainTask
+	err := db.QueryRowContext(ctx, "SELECT payload FROM main_tasks WHERE session_id=? AND id=? ORDER BY version DESC LIMIT 1", sessionID, id).Scan(&data)
+	if err != nil {
+		return task, err
+	}
+	err = json.Unmarshal([]byte(data), &task)
+	return task, err
+}
+
+func insertTask(ctx context.Context, tx *sql.Tx, sessionID string, task MainTask) error {
+	data, err := json.Marshal(task)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO main_tasks(session_id,id,version,payload) VALUES(?,?,?,?)", sessionID, task.ID, task.Version, string(data))
+	return err
+}
+
+// Attach a watch to the expected revision or create its first revision in
+// the same transaction. The caller holds operationMu during registration.
+func bindTask(ctx context.Context, tx *sql.Tx, t Trigger) error {
+	r := t.Review
+	if r == nil || r.Version == 0 {
+		return nil
+	}
+	current, err := latestTask(ctx, tx, t.SessionID, r.TaskID)
+	if errors.Is(err, sql.ErrNoRows) && t.NewTask != nil && r.Version == 1 && t.NewTask.ID == r.TaskID {
+		return insertTask(ctx, tx, t.SessionID, *t.NewTask)
+	}
+	if err != nil {
+		return err
+	}
+	if !current.Current(r) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// AttentionReceipts selects open tasks with a
+// pending worker, a problem, a revision awaiting work or a notification request. Dynamic
+// pause/offline state is only available from the daemon registry.
+func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `
+ SELECT tr.payload,tr.state FROM triggers tr
+ JOIN main_tasks t ON t.session_id=tr.session_id AND t.id=json_extract(tr.payload,'$.review.task_id')
+ AND t.version=json_extract(tr.payload,'$.review.version')
+ WHERE tr.session_id=? AND tr.kind<>'schedule' AND tr.state IN ('pending','fired')
+ AND json_extract(t.payload,'$.state')='active'
+ AND NOT EXISTS (SELECT 1 FROM main_tasks n WHERE n.session_id=t.session_id AND n.id=t.id AND n.version>t.version)
+ AND (tr.state='pending' OR json_extract(t.payload,'$.notify')=1
+ OR json_extract(tr.payload,'$.review.state') IN ('failed','interrupted')
+ OR json_extract(tr.payload,'$.review.verdict') IN ('blocked','needs_user','uncertain')
+ OR json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted'))
+ UNION ALL
+ SELECT tr.payload,tr.state FROM main_tasks t JOIN triggers tr ON tr.id=(
+   SELECT x.id FROM triggers x WHERE x.session_id=t.session_id AND x.kind<>'schedule'
+   AND json_extract(x.payload,'$.review.task_id')=t.id LIMIT 1)
+ WHERE t.session_id=?1 AND t.version>1 AND json_extract(t.payload,'$.state')='active'
+ AND NOT EXISTS (SELECT 1 FROM main_tasks n WHERE n.session_id=t.session_id AND n.id=t.id AND n.version>t.version)
+ AND NOT EXISTS (SELECT 1 FROM triggers x WHERE x.session_id=t.session_id AND x.kind<>'schedule'
+   AND json_extract(x.payload,'$.review.task_id')=t.id AND json_extract(x.payload,'$.review.version')=t.version)`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanTriggers(rows)
+}
+
+// TaskReceipts retrieves all generations, including superseded executions
+// whose cost must remain attributable to their original task.
+func (s *Store) TaskReceipts(ctx context.Context, sessionID, id string) ([]Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT payload,state FROM triggers WHERE session_id=? AND kind<>'schedule' AND json_extract(payload,'$.review.task_id')=?`, sessionID, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	return scanTriggers(rows)
+}
+
+// ReviseMainTask uses optimistic concurrency. Replaying the same tool call
+// returns its revision without reviving old watches or resubmitting work.
+func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainTask) (MainTask, error) {
+	s.operationMu.Lock()
+	defer s.operationMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return MainTask{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var data string
+	err = tx.QueryRowContext(ctx, "SELECT payload FROM main_tasks WHERE session_id=? AND id=? AND version=?", sessionID, next.ID, next.Version).Scan(&data)
+	if err == nil {
+		var old MainTask
+		if err = json.Unmarshal([]byte(data), &old); err != nil {
+			return MainTask{}, err
+		}
+		if old.Operation == next.Operation {
+			return old, nil
+		}
+		return MainTask{}, ErrConflict
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return MainTask{}, err
+	}
+	current, err := latestTask(ctx, tx, sessionID, next.ID)
+	if err != nil {
+		return MainTask{}, err
+	}
+	if current.Version+1 != next.Version || current.State != "active" {
+		return MainTask{}, ErrConflict
+	}
+	if next.State != "active" {
+		next.Goal = current.Goal
+		next.Acceptance = current.Acceptance
+	}
+	if err = insertTask(ctx, tx, sessionID, next); err != nil {
+		return MainTask{}, err
+	}
+	return next, tx.Commit()
+}

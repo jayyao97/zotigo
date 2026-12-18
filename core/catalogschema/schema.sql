@@ -312,3 +312,23 @@ CREATE INDEX idx_sessions_activity_page ON sessions(updated_at DESC, id ASC);
 CREATE INDEX idx_session_organization_workspace_page ON session_organization(workspace_id, workspace_position, session_id);
 CREATE INDEX idx_session_read_state_unread ON session_read_state(session_id) WHERE version > read_version;
 CREATE INDEX idx_session_organization_workspace_seek ON session_organization(workspace_id, session_id);
+
+CREATE TABLE main_context_runs (
+  session_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  summary TEXT NOT NULL DEFAULT '',
+  receipt TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(session_id, sequence)
+);
+CREATE INDEX idx_main_context_finished ON main_context_runs(finished_at);
+
+CREATE TABLE main_tasks (
+  session_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY(session_id, id, version)
+);
+CREATE INDEX idx_trigger_task ON triggers(session_id,json_extract(payload,'$.review.task_id')) WHERE kind<>'schedule';

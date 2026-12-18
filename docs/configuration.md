@@ -29,6 +29,100 @@ stores the list in its state directory (`~/.zotigo/model-favorites.json` by
 default). Adding or removing a favorite leaves `config.yaml` and active sessions
 unchanged. New lists start empty. Add favorites manually in Settings.
 
+## Main Agent preview
+
+Describe the work conversationally. The assistant uses the conversation and
+session history to choose recipients and can ask about ambiguous references.
+You can give a name or an ID for clarity. Text in a message does not lock
+the destination. Check the task board to see where work went. A correction
+does not recall work that has already been accepted or queued.
+
+Use **Settings → Main Agent** on the selected host. All three switches default to
+off. Select a global Zotigo profile for first use or accept the global default.
+Switch profiles later in the conversation. Opening Main Agent in Desktop or Web
+creates a dedicated project, workspace and native session on first use.
+Ordinary sessions remain available. A local user can request an empty workspace
+in an existing or new project, start work, continue a compatible session in
+another workspace, or track an existing input.
+
+The native Main Agent has its own system prompt. In its dedicated workspace
+you can optionally supply `memory/USER.md` for preferences, `memory/MEMORY.md`
+for an index of relevant notes and `working/CURRENT.md` for current goals,
+decisions and open questions. Keep each UTF-8 file within 2,048 bytes. Longer
+notes are truncated and marked. Symlinks are skipped. These notes are sent
+to the main model, so keep secrets out of them.
+
+Local turns append changed notes, task states and session cursors to the
+model history. Removing a note marks it inactive on the next local turn.
+Earlier copies can remain in history. Compaction rebuilds the latest state
+alongside the summary and retained dialogue. These updates use no extra
+model call. Ordinary sessions retain their coding prompt.
+
+When you send a new local message, Main Agent can see recent excerpts from
+other active workspaces on this daemon, including sessions you started
+yourself. The daemon uses the latest completed, failed or interrupted turn.
+Channel sessions, archived sessions and internal reviews are excluded.
+This lookup starts no new turn and creates no task. Excerpts can contain
+private text and count toward the main model's input. The worker includes
+excerpts on first sight, changes or a matching query. It keeps these
+automatic excerpts and review text transient. Explicit tool results and
+assistant replies can still quote them in the conversation.
+
+**Update session summaries automatically** is optional. After 30 seconds of
+inactivity, the summary profile receives the previous summary and a bounded
+selection of new dialogue. It defaults to the main profile. No historical
+batch is started on opt-in. Stopping summaries preserves existing summaries.
+Daily usage shows summary calls separately and estimates injected context
+at four bytes per token once per turn. Repeated requests can include it again.
+After a crash, unfinished summaries appear on their start day as interrupted
+with unknown charges. The daemon does not retry them automatically.
+
+The dedicated project and workspace are protected from deletion, even while
+Main Agent is off. Already queued or admitted delegations continue after
+permission checks. Unreadable tasks fail individually. If a source session
+is archived or deleted, the shared review is excluded from automatic context.
+When generation details are available, managed subagent tokens appear
+separately. Otherwise the parent turn total already includes them.
+
+### Tracking a goal
+
+Each dispatch or queue-mode watch starts a separate task by default. For a
+joint review, ask the assistant to track several deliveries under one goal.
+State what counts as evidence. For example, ask it to check two reports
+together and alert you if either is missing integration logs.
+
+Correct a goal by naming it in the main conversation. A revision keeps the
+earlier instructions, receipts and usage in history. Old results cannot
+satisfy the revised goal. Ask separately for a new dispatch if needed.
+Cancelling or closing tracking does not stop accepted work. A review already
+in flight can still incur charges. Legacy receipts remain individually visible.
+
+The task board shows the latest goal, criteria and related sessions. Expand
+**History and usage** for instruction excerpts, execution identifiers,
+external callback data and linked usage. The daemon stores bounded user
+text in the task history. Review sends the goal and criteria to the review
+profile along with the handoff. Avoid including secrets. A badge on the task
+board entry signals outstanding decisions and requested completion alerts.
+You can ask the assistant to close a task when you have verified its outcome.
+
+Successful dispatches register a seven-day watch when capacity allows.
+Ordinary session completion never subscribes the assistant. By default,
+queue-mode results update the board without a model call or a review session.
+Enable automatic review separately for newly registered tasks. One consumer
+handles batches in fresh archived sessions. The selected review profile
+(defaulting to the main conversation's global profile) receives
+the handoff, event and up to four recent dialogue excerpts from each watched
+session. These may include private text. Review sessions have no tools.
+Results appear in the task panel and are available via trigger history.
+Reviewing a response does not verify the underlying work.
+
+Switch off Main Agent in Settings to hide the shortcut and disable routing
+as well as summaries and reviews. Saved settings apply immediately and survive restarts. Before
+the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Turning off
+review cancels in-flight evaluation where possible. Requests already sent may
+still incur charges. Re-enabling skips previously registered tasks. Existing
+sessions, dispatched work and ordinary schedules remain.
+
 ## Model profiles
 
 ```yaml

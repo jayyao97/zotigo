@@ -150,6 +150,9 @@ func (b *SystemPromptBuilder) BuildMessages(ctx PromptContext) []string {
 // UserContextBuilder builds persistent, append-only user-context messages.
 type UserContextBuilder struct {
 	ContextSections []ContextSection
+	// DeferRemoval preserves a missing key's digest during a partial refresh.
+	// A full rebuild only includes sections actually available to the model.
+	DeferRemoval func(key string) bool
 }
 
 // UserContextOption configures a UserContextBuilder during construction.
@@ -239,6 +242,10 @@ func (w *UserContextBuilder) BuildUpdate(
 	var removed []string
 	for key := range previous.Sections {
 		if _, ok := state.Sections[key]; !ok {
+			if w.DeferRemoval != nil && w.DeferRemoval(key) {
+				state.Sections[key] = previous.Sections[key]
+				continue
+			}
 			removed = append(removed, key)
 		}
 	}

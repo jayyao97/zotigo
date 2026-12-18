@@ -343,6 +343,10 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 		if finalUsage != nil {
 			finishEvt.Usage = openAIUsage(finalUsage.InputTokens, finalUsage.InputTokensDetails.CachedTokens,
 				finalUsage.OutputTokens, finalUsage.TotalTokens, finalUsage.InputTokensDetails.RawJSON())
+			if details := finalUsage.OutputTokensDetails; details.JSON.ReasoningTokens.Valid() {
+				count := int(details.ReasoningTokens)
+				finishEvt.Usage.ReasoningTokens = &count
+			}
 		}
 		debug.Logf("openai-response stream end model=%s duration=%s finish=%s",
 			p.model, time.Since(start).Round(time.Millisecond), finishReason)

@@ -34,11 +34,34 @@ func (a *Agent) ForceCompress(ctx context.Context) (*compaction.CompressionResul
 	return &result, nil
 }
 
+type turnContextKey struct{}
+
+// WithTurnContext adds transient, untrusted reference text to this turn's
+// provider requests. It is never appended to the durable conversation.
+func WithTurnContext(ctx context.Context, text string) context.Context {
+	return context.WithValue(ctx, turnContextKey{}, text)
+}
+
+func withTurnReference(ctx context.Context, history []protocol.Message) []protocol.Message {
+	text, _ := ctx.Value(turnContextKey{}).(string)
+	if text == "" {
+		return history
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != protocol.RoleUser {
+			continue
+		}
+		out := append([]protocol.Message(nil), history...)
+		out[i].Content = append([]protocol.ContentPart{{Type: "text", Text: text + "\n\n"}}, history[i].Content...)
+		return out
+	}
+	return history
+}
+
 func (a *Agent) buildContext(ctx context.Context) ([]protocol.Message, protocol.ContextInput, *protocol.ContextCompaction, error) {
 	msgs := a.systemPromptMessages()
 	contextInput := a.contextPromptFor(msgs)
 	var compacted *protocol.ContextCompaction
-	history := a.projectPromptHistory(a.conversation.history)
 
 	// The compression path owns the single calibrated threshold check; an outer
 	// local-only gate would suppress valid API-driven compaction.
@@ -48,7 +71,6 @@ func (a *Agent) buildContext(ctx context.Context) ([]protocol.Message, protocol.
 			return nil, contextInput, nil, fmt.Errorf("compact context: %w", err)
 		}
 		if err == nil && result.Compressed {
-			history = a.projectPromptHistory(a.conversation.history)
 			compacted = &protocol.ContextCompaction{
 				OriginalTokens:   result.OriginalTokens,
 				CompressedTokens: result.CompressedTokens,
@@ -58,6 +80,7 @@ func (a *Agent) buildContext(ctx context.Context) ([]protocol.Message, protocol.
 		}
 	}
 
+	history := a.projectPromptHistory(withTurnReference(ctx, a.conversation.history))
 	msgs = append(msgs, history...)
 	contextInput.HistoryDigest = compaction.ContextDigest(history)
 	return msgs, contextInput, compacted, nil
@@ -106,7 +129,9 @@ func (a *Agent) compressHistoryWithPromptLocked(
 	system []protocol.Message,
 ) (compaction.CompressionResult, error) {
 	// Match the UI usage path: ContextTokens owns prompt projection.
-	tokens, _ := a.compressor.ContextTokens(a.conversation.history, prompt)
+	// Calibrate against the same input as the provider. Keep temporary
+	// references out of both the summary request and the durable history.
+	tokens, _ := a.compressor.ContextTokens(withTurnReference(ctx, a.conversation.history), prompt)
 	history := a.projectPromptHistory(a.conversation.history)
 	if !force && !a.compressor.NeedsCompressionTokens(tokens) {
 		return compaction.CompressionResult{
@@ -148,7 +173,7 @@ func (a *Agent) compressHistoryWithPromptLocked(
 		return compaction.CompressionResult{}, err
 	}
 	result.MessagesAfter = len(rebased)
-	result.CompressedTokens, _ = a.compressor.ContextTokens(rebased, prompt)
+	result.CompressedTokens, _ = a.compressor.ContextTokens(withTurnReference(ctx, rebased), prompt)
 	// Compare local-to-local to verify that rewriting actually reduced input;
 	// a provider-calibrated "before" and local "after" are not comparable.
 	if a.compressor.CountTokens(a.projectPromptHistory(rebased)) >= a.compressor.CountTokens(history) {

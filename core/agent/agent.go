@@ -341,6 +341,13 @@ func (a *Agent) CumulativeUsage() protocol.Usage {
 	return a.cumulativeUsage.Normalized()
 }
 
+// UserContextState returns the persisted section digests without copying history.
+func (a *Agent) UserContextState() *prompt.UserContextState {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.conversation.userContextState.Clone()
+}
+
 // Snapshot returns a deep copy of the agent's current state.
 func (a *Agent) Snapshot() Snapshot {
 	a.mu.RLock()

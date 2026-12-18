@@ -34,6 +34,8 @@ const defaultWorkerConnectTimeout = 3 * time.Second
 const apiProtocolVersion = "1"
 
 type handler struct {
+	main                 mainController
+	mainWake             chan struct{}
 	subagents            childManager
 	callbackBaseURL      string
 	updater              *update.Manager
@@ -370,11 +372,22 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		if handler.codexSync != nil {
 			handler.codexSync.onTurnsSynced = handler.requestAutoTitle
 		}
+		if handler.sessionStoreRoot() != "" {
+			handler.loadMainSettings()
+			handler.mainWake = make(chan struct{}, 1)
+			go handler.maintainMainAgent(options.serviceContext)
+		}
 		go handler.maintainSessionWatches(options.serviceContext)
 		go handler.maintainSchedules(options.serviceContext)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handler.handleHealth)
+	if handler.mainWake != nil {
+		mux.HandleFunc("GET /main-agent/settings", handler.handleMainSettings)
+		mux.HandleFunc("PATCH /main-agent/settings", handler.handleMainSettings)
+		mux.HandleFunc("GET /main-agent", handler.handleMainAgent)
+		mux.HandleFunc("POST /main-agent", handler.handleMainAgent)
+	}
 	mux.HandleFunc("/updates", handler.handleUpdates)
 	mux.HandleFunc("/updates/drain", handler.handleUpdateDrain)
 	mux.HandleFunc("/skills", handler.handleSkills)
@@ -545,6 +558,13 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	features := daemonFeatures
+	if h.mainWake != nil {
+		features = append(features, "main_agent_settings")
+		if h.mainEnabled() {
+			features = append(features, "main_agent")
+		}
+	}
 	version, commit := buildinfo.Current()
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"version":          version,
@@ -552,7 +572,7 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"process_id":       fmt.Sprint(os.Getpid()),
 		"status":           "ok",
 		"protocol_version": apiProtocolVersion,
-		"features":         daemonFeatures,
+		"features":         features,
 	})
 }
 

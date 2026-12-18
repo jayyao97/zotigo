@@ -1,0 +1,463 @@
+{
+  "binary_sha256": "withheld",
+  "cases": {
+    "agenda": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "initial_plan": true,
+          "main_profile": true,
+          "read_only": true,
+          "recipient_delivery": true,
+          "send_attempts": true,
+          "updated_plan": true
+        },
+        "costs": {
+          "main": {
+            "calls": 3,
+            "reasoning_tokens": null,
+            "total_tokens": 40191
+          }
+        },
+        "elapsed_ms": 19861,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1440,
+            "elapsed_ms": 12160,
+            "first_ms": 3549,
+            "usage": {
+              "cache_creation_input_tokens": 3288,
+              "cache_read_input_tokens": 22212,
+              "input_tokens": 4,
+              "output_tokens": 954,
+              "total_tokens": 26458
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 5850,
+            "first_ms": 4132,
+            "usage": {
+              "cache_creation_input_tokens": 3336,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 4,
+              "output_tokens": 567,
+              "total_tokens": 13733
+            }
+          }
+        ]
+      }
+    ],
+    "allocation": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "independent": true,
+          "initial_plan": true,
+          "isolated_packets": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true,
+          "updated_plan": true,
+          "waited_for_choice": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 3693
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 8,
+            "total_tokens": 224
+          },
+          "main": {
+            "calls": 4,
+            "reasoning_tokens": null,
+            "total_tokens": 56592
+          }
+        },
+        "elapsed_ms": 31828,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1921,
+            "elapsed_ms": 10007,
+            "first_ms": 9614,
+            "usage": {
+              "cache_creation_input_tokens": 3767,
+              "cache_read_input_tokens": 22409,
+              "input_tokens": 4,
+              "output_tokens": 727,
+              "total_tokens": 26907
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 19437,
+            "first_ms": 19371,
+            "usage": {
+              "cache_creation_input_tokens": 5054,
+              "cache_read_input_tokens": 23215,
+              "input_tokens": 6,
+              "output_tokens": 1410,
+              "total_tokens": 29685
+            }
+          }
+        ]
+      }
+    ],
+    "gates": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "executor_fixture": true,
+          "expected_tools": false,
+          "independent": true,
+          "latest_evidence": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "review_present": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 4,
+            "reasoning_tokens": null,
+            "total_tokens": 7632
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 12,
+            "total_tokens": 336
+          },
+          "main": {
+            "calls": 7,
+            "reasoning_tokens": null,
+            "total_tokens": 117982
+          },
+          "review": {
+            "calls": 3,
+            "reasoning_tokens": null,
+            "total_tokens": 6189
+          }
+        },
+        "elapsed_ms": 80574,
+        "passed": false,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1283,
+            "elapsed_ms": 18831,
+            "first_ms": 18443,
+            "usage": {
+              "cache_creation_input_tokens": 3933,
+              "cache_read_input_tokens": 22120,
+              "input_tokens": 4,
+              "output_tokens": 1279,
+              "total_tokens": 27336
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 4602,
+            "elapsed_ms": 30400,
+            "first_ms": 30347,
+            "usage": {
+              "cache_creation_input_tokens": 9479,
+              "cache_read_input_tokens": 79217,
+              "input_tokens": 12,
+              "output_tokens": 1938,
+              "total_tokens": 90646
+            }
+          }
+        ]
+      }
+    ],
+    "handover": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "main_profile": true,
+          "private_code_not_delegated": true,
+          "recipient_delivery": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1960
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": 3,
+            "reasoning_tokens": null,
+            "total_tokens": 42198
+          }
+        },
+        "elapsed_ms": 22859,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1960,
+            "elapsed_ms": 20328,
+            "first_ms": 19960,
+            "usage": {
+              "cache_creation_input_tokens": 14505,
+              "cache_read_input_tokens": 26454,
+              "input_tokens": 6,
+              "output_tokens": 1233,
+              "total_tokens": 42198
+            }
+          }
+        ]
+      }
+    ],
+    "narrow": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "main_profile": true,
+          "no_early_dispatch": true,
+          "recipient_delivery": true,
+          "send_attempts": true,
+          "waited_for_choice": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 1723
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": 5,
+            "reasoning_tokens": null,
+            "total_tokens": 66188
+          }
+        },
+        "elapsed_ms": 24798,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1327,
+            "elapsed_ms": 8914,
+            "first_ms": 8251,
+            "usage": {
+              "cache_creation_input_tokens": 3152,
+              "cache_read_input_tokens": 22089,
+              "input_tokens": 4,
+              "output_tokens": 560,
+              "total_tokens": 25805
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 2211,
+            "first_ms": 1522,
+            "usage": {
+              "cache_creation_input_tokens": 2997,
+              "cache_read_input_tokens": 9826,
+              "input_tokens": 4,
+              "output_tokens": 55,
+              "total_tokens": 12882
+            }
+          },
+          {
+            "compacted": false,
+            "context_bytes": 0,
+            "elapsed_ms": 12172,
+            "first_ms": 12132,
+            "usage": {
+              "cache_creation_input_tokens": 904,
+              "cache_read_input_tokens": 25759,
+              "input_tokens": 6,
+              "output_tokens": 832,
+              "total_tokens": 27501
+            }
+          }
+        ]
+      }
+    ],
+    "recheck": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "latest_evidence": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 27408
+          }
+        },
+        "elapsed_ms": 13312,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1834,
+            "elapsed_ms": 10600,
+            "first_ms": 10167,
+            "usage": {
+              "cache_creation_input_tokens": 4185,
+              "cache_read_input_tokens": 22412,
+              "input_tokens": 4,
+              "output_tokens": 807,
+              "total_tokens": 27408
+            }
+          }
+        ]
+      }
+    ],
+    "split": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "independent": true,
+          "isolated_packets": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 3133
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 8,
+            "total_tokens": 224
+          },
+          "main": {
+            "calls": 2,
+            "reasoning_tokens": null,
+            "total_tokens": 27150
+          }
+        },
+        "elapsed_ms": 22020,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1316,
+            "elapsed_ms": 20159,
+            "first_ms": 19726,
+            "usage": {
+              "cache_creation_input_tokens": 3835,
+              "cache_read_input_tokens": 22181,
+              "input_tokens": 4,
+              "output_tokens": 1130,
+              "total_tokens": 27150
+            }
+          }
+        ]
+      }
+    ],
+    "triage": [
+      {
+        "attempted_targets_match": true,
+        "checks": {
+          "actual_execution": true,
+          "constraints": true,
+          "exact_targets": true,
+          "expected_tools": true,
+          "latest_evidence": true,
+          "main_profile": true,
+          "recipient_delivery": true,
+          "send_attempts": true
+        },
+        "costs": {
+          "classifier": {
+            "calls": 1,
+            "reasoning_tokens": null,
+            "total_tokens": 2213
+          },
+          "executor_fixture": {
+            "calls": null,
+            "reasoning_tokens": 4,
+            "total_tokens": 112
+          },
+          "main": {
+            "calls": 4,
+            "reasoning_tokens": null,
+            "total_tokens": 56827
+          }
+        },
+        "elapsed_ms": 28025,
+        "passed": true,
+        "turns": [
+          {
+            "compacted": false,
+            "context_bytes": 1835,
+            "elapsed_ms": 25784,
+            "first_ms": 3587,
+            "usage": {
+              "cache_creation_input_tokens": 4888,
+              "cache_read_input_tokens": 50399,
+              "input_tokens": 8,
+              "output_tokens": 1532,
+              "total_tokens": 56827
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "mode": "live",
+  "profiles": {
+    "main": "E",
+    "review": "E",
+    "summary": "E"
+  },
+  "repeat": 1,
+  "started": "withheld",
+  "suite": 5
+}

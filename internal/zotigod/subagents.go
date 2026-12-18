@@ -212,6 +212,15 @@ func (h *handler) childTool(ctx context.Context, caller sessionToolCaller, req w
 		}
 		result, err = group.closeChild(ctx, input.ID, scope)
 	default:
+		// Only admission of a new child round needs to fence settings changes.
+		// Never hold this lock while waiting for a running child.
+		if caller.SessionID == workerbase.MainSessionID {
+			h.main.routingMu.RLock()
+			defer h.main.routingMu.RUnlock()
+			if !h.mainEnabled() {
+				return "", errors.New("main agent is disabled")
+			}
+		}
 		result, err = h.startChildRound(ctx, key, caller, group, req)
 	}
 	if err != nil {
