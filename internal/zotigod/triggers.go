@@ -19,11 +19,17 @@ import (
 )
 
 func triggerPolicy(stored *session.Session) string {
+	// Main Agent watches belong to the logical assistant. Keep the original
+	// digest so native watches survive a runtime handoff, never a policy change.
+	agentID := stored.Agent
+	if stored.ID == workerbase.MainSessionID {
+		agentID = "zotigo"
+	}
 	data, _ := json.Marshal(struct {
 		Agent    string
 		Approval string
 		Prompt   session.PromptConfig
-	}{stored.Agent, string(stored.ApprovalPolicy), stored.PromptConfig})
+	}{agentID, string(stored.ApprovalPolicy), stored.PromptConfig})
 	return toolDigest(string(data))
 }
 

@@ -7,12 +7,70 @@ which session ran each step.
 ## Scope and identity
 
 Each daemon owns a single protected project, workspace and long-lived
-native conversation. This also gives non-project work a home. Use the
+conversation. This also gives non-project work a home. Use the
 regular session protocol for history, steering, model selection and
 approvals. Keep ordinary projects and sessions usable with the assistant
 off. The client selects a host before resolving any session ID. A later
 multi-host design must carry a trusted host identity with every target.
-Cross-host delegation and live runtime migration are outside this preview.
+Cross-host delegation remains outside this preview.
+
+### Switching runtimes
+
+The main session ID, display log, workspace, task receipts and metering stay
+with the assistant. A switch replaces the model state only while idle. The
+daemon checks that the old worker has applied all durable commands and
+validates the destination using the session workspace. It prepares the
+handoff, rechecks the session and only then stops the idle
+worker and commits the new settings and handoff together. A failed preflight
+or file update leaves the old runtime selected. A later inference failure does not replay the prompt.
+
+The session owns the conversation identity. DisplayLog holds the shared
+interaction history. Each runtime owns its native model state. Resume that
+state within a runtime. Across runtimes, the daemon builds a local
+`main:handoff` reference for the next local user input. The same mechanism works
+for ordinary local workspace sessions independently of Main Agent. An
+ordinary session receives its own history only. The daemon creates no extra
+Zotigo session or full runtime snapshot.
+
+* Direct transfer requires at most eight visible dialogue entries of at most
+  1,200 UTF-8 bytes each and 4,096 bytes in total. No inference is needed.
+* Otherwise the source model must generate a fresh summary. It receives
+  the previous summary if available and bounded dialogue (up to 8,192
+  bytes per recent entry, 1,200 per earlier entry, 48 KiB across earlier
+  entries, 256 entries total). This is a separate read-only model call,
+  charged to the source session. It leaves the active provider thread
+  untouched. An invalid summary, timeout or concurrent conversation change
+  cancels the switch. There is no fallback to a partial direct transfer.
+
+* The stable system prompt explains how to use the reference. The changing
+  data travels in User Context, through a contextual user message for Zotigo
+  and application `additionalContext` for Codex. Unchanged sections are omitted
+  from deltas and included again on a full context rebuild.
+* The reference identifies the previous runtime and carries the new summary
+  or an existing one when available. Codex keeps its internal compaction
+  private. More recent user corrections take precedence.
+* The daemon selects visible text from up to eight recent messages (1,200
+  bytes each) and up to 3,840 bytes of earlier dialogue (160 bytes each,
+  96 messages total). Role, timestamp, sequence, steering and truncation
+  describe historical data. No synthetic turns, tools, approvals or private
+  reasoning are replayed. History grants no permission.
+* `history.through_sequence` is the last sequence before the switch. Pass
+  `history.read_session` directly to `read_session` to retrieve that session
+  with an exclusive `before` cursor one higher. Use `before=prev_cursor`
+  for older pages. For a truncated message use its `message_sequence` and
+  follow `next_text_offset` without a pagination cursor.
+* The boundary is saved with runtime settings. The subsequent timeline
+  marker is for display. A failed append is logged and leaves the switch
+  and history reference intact. Earlier messages remain readable, but the
+  previous runtime's native fork points and provider caches do not transfer.
+  Forking requires a completed turn from the current runtime period.
+* The worker reads the saved handoff during recovery as well as normal input.
+  After switching, context window usage starts unknown. Historical turn costs
+  remain on their original days, including when Codex later corrects a
+  turn's status or duration.
+
+Use the [cross-runtime probe](../tests/bench/README.md#cross-runtime-recall)
+to check direct recall, corrections, history lookup and usage attribution.
 
 ## Foreground and background
 

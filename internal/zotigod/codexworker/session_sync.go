@@ -12,6 +12,7 @@ import (
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 var ErrHistoryAPIUnsupported = errors.New("codex history API is unsupported")
@@ -179,12 +180,12 @@ type codexDisplayIndex struct {
 }
 
 type codexTerminalState struct {
-	itemType       zotigosession.DisplayItemType
-	status         string
-	durationMS     int64
-	errorText      string
-	completedAt    int64
-	hasCompletedAt bool
+	metering    *zotigosession.DisplayTurn
+	itemType    zotigosession.DisplayItemType
+	status      string
+	durationMS  int64
+	errorText   string
+	completedAt time.Time
 }
 
 type codexSyncBuffer struct {
@@ -246,7 +247,7 @@ func (s codexTerminalState) matches(desired codexTerminalState) bool {
 	if s.itemType != desired.itemType || s.status != desired.status || s.durationMS != desired.durationMS || s.errorText != desired.errorText {
 		return false
 	}
-	return !desired.hasCompletedAt || s.completedAt == desired.completedAt
+	return desired.completedAt.IsZero() || s.completedAt.Unix() == desired.completedAt.Unix()
 }
 
 func SyncCompletedTurns(ctx context.Context, items sessionlog.ItemSource, sessionID string, historyUpdatedAt time.Time, turns []Turn) error {
@@ -345,18 +346,31 @@ func SyncCompletedTurns(ctx context.Context, items sessionlog.ItemSource, sessio
 			itemType: itemType, status: strings.ToLower(turn.Status), durationMS: duration,
 			errorText: errorText,
 		}
-		if turn.CompletedAt != nil && *turn.CompletedAt > 0 {
-			desiredTerminal.completedAt = *turn.CompletedAt
-			desiredTerminal.hasCompletedAt = true
+		previous := seen.finishedTurns[turn.ID]
+		desiredTerminal.completedAt = codexUnixTime(turn.CompletedAt)
+		// Daily usage queries filter by time before deduplicating turn IDs.
+		// Keep corrections in the original billing window, even across midnight.
+		if sessionID == workerbase.MainSessionID && !previous.completedAt.IsZero() && previous.metering != nil && (previous.metering.Runtime != nil || previous.metering.Usage != nil) {
+			completedAt = previous.completedAt
+			desiredTerminal.completedAt = completedAt
 		}
-		if !seen.finishedTurns[turn.ID].matches(desiredTerminal) {
+		if !previous.matches(desiredTerminal) {
 			terminalID := "codex-turn-finished-" + turn.ID
-			if seen.finishedTurns[turn.ID].itemType != "" {
+			if previous.itemType != "" {
 				terminalID += "-" + strings.ToLower(turn.Status)
 			}
+			// Codex updates status and timing, but does not send the local
+			// worker's usage, first-text latency or runtime selection.
+			terminal := zotigosession.DisplayTurn{ID: turn.ID, Status: desiredTerminal.status, DurationMS: duration}
+			if prior := previous.metering; prior != nil {
+				terminal.Runtime, terminal.FirstTextMS, terminal.Usage = prior.Runtime, prior.FirstTextMS, prior.Usage
+				terminal.ChildUsage, terminal.Generations = prior.ChildUsage, prior.Generations
+			}
+			desiredTerminal.metering = &terminal
+			desiredTerminal.completedAt = completedAt
 			if err := appendSyncedCodexItem(ctx, buffer, sessionID, zotigosession.DisplayItem{
 				ID: terminalID, Type: itemType, Error: errorText,
-				Turn:      &zotigosession.DisplayTurn{ID: turn.ID, Status: strings.ToLower(turn.Status), DurationMS: duration},
+				Turn:      &terminal,
 				CreatedAt: completedAt,
 			}); err != nil {
 				buffer.cleanup()
@@ -393,14 +407,17 @@ func indexCodexDisplayItems(items []zotigosession.DisplayItem) codexDisplayIndex
 			switch item.Type {
 			case zotigosession.DisplayItemTurnStarted:
 				index.startedTurns[item.Turn.ID] = true
+				if item.Turn.Runtime != nil {
+					index.finishedTurns[item.Turn.ID] = codexTerminalState{metering: item.Turn}
+				}
 				if itemIndex > 0 && len(pendingLocalUserKeys) > 0 {
 					index.addLocalUserKey(item.Turn.ID, pendingLocalUserKeys[0])
 					pendingLocalUserKeys = pendingLocalUserKeys[1:]
 				}
 			case zotigosession.DisplayItemTurnCompleted, zotigosession.DisplayItemTurnFailed, zotigosession.DisplayItemTurnInterrupted:
-				index.finishedTurns[item.Turn.ID] = codexTerminalState{
+				index.finishedTurns[item.Turn.ID] = codexTerminalState{metering: item.Turn,
 					itemType: item.Type, status: item.Turn.Status, durationMS: item.Turn.DurationMS,
-					errorText: item.Error, completedAt: item.CreatedAt.Unix(),
+					errorText: item.Error, completedAt: item.CreatedAt,
 				}
 			}
 		}

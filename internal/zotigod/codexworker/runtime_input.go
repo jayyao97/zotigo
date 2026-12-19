@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jayyao97/zotigo/core/agent/prompt"
 	"github.com/jayyao97/zotigo/core/protocol"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/skills"
@@ -92,7 +93,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest, bo
 		return stored, nil
 	}
 	message := sessionlog.MessageCommandForRequest(request)
-	turnID, runtime, err := r.callTurnStart(ctx, message, boundResults)
+	turnID, runtime, err := r.startWithContext(ctx, message, boundResults, request)
 	if err != nil {
 		return wire.Command{}, err
 	}
@@ -153,6 +154,10 @@ func (r *Runtime) classifyTurnSteerError(ctx context.Context, expectedTurnID str
 }
 
 func (r *Runtime) callTurnStart(ctx context.Context, command wire.Command, boundResults <-chan wire.ConversationBoundResult) (string, zotigosession.DisplayRuntime, error) {
+	return r.startWithContext(ctx, command, boundResults, wire.InputRequest{MainContextGaps: map[string]bool{"task": true, "session": true}})
+}
+
+func (r *Runtime) startWithContext(ctx context.Context, command wire.Command, boundResults <-chan wire.ConversationBoundResult, request wire.InputRequest) (string, zotigosession.DisplayRuntime, error) {
 	if command.Message == nil {
 		return "", zotigosession.DisplayRuntime{}, fmt.Errorf("codex message payload is missing")
 	}
@@ -183,6 +188,26 @@ func (r *Runtime) callTurnStart(ctx context.Context, command wire.Command, bound
 	if err != nil {
 		return "", zotigosession.DisplayRuntime{}, err
 	}
+	size := 0
+	next := r.mainState
+	if (r.cfg.SessionID == workerbase.MainSessionID || stored.RuntimeHandoff != "") && command.Message.RequestContext == nil && !strings.HasPrefix(command.ID, "session_tool:") && !strings.HasPrefix(command.ID, "trigger:") {
+		builder := &prompt.UserContextBuilder{}
+		dir := ""
+		if r.cfg.SessionID == workerbase.MainSessionID {
+			dir = r.cfg.WorkingDirectory
+		}
+		main := workerbase.NewMainUserContext(builder, dir, stored.RuntimeHandoff)
+		excerpt, _ := main.Prepare(request, r.mainState, false)
+		delta, state, err := builder.BuildUpdate(prompt.PromptContext{}, r.mainState)
+		if err != nil {
+			return "", zotigosession.DisplayRuntime{}, err
+		}
+		next = &state
+		if value := delta + excerpt; value != "" {
+			size = len(value)
+			requestContext = map[string]any{"zotigo.activity": map[string]any{"kind": "application", "value": value}}
+		}
+	}
 	if requestContext != nil {
 		params["additionalContext"] = requestContext
 	}
@@ -190,7 +215,10 @@ func (r *Runtime) callTurnStart(ctx context.Context, command wire.Command, bound
 	if err != nil {
 		return "", zotigosession.DisplayRuntime{}, fmt.Errorf("start codex turn: %w", err)
 	}
-	return response.Turn.ID, zotigosession.DisplayRuntime{Agent: "codex", Model: stored.Model, ReasoningEffort: stored.ReasoningEffort}, nil
+	if response.Turn.ID != "" {
+		r.mainState = next
+	}
+	return response.Turn.ID, zotigosession.DisplayRuntime{ContextBytes: size, Agent: "codex", Model: stored.Model, ReasoningEffort: stored.ReasoningEffort}, nil
 }
 
 func (r *Runtime) callTurnSteer(ctx context.Context, command wire.Command, turnID string) error {
@@ -221,6 +249,8 @@ func (r *Runtime) callTurnSteer(ctx context.Context, command wire.Command, turnI
 func (r *Runtime) recordTurnStarted(ctx context.Context, command wire.Command, turnID string, runtime zotigosession.DisplayRuntime) error {
 	r.activeTurnID = turnID
 	r.turnStarted = time.Now()
+	r.firstTextMS = nil
+	r.turnRuntime = runtime
 	r.turnModel = runtime.Model
 	r.turnUsage = protocol.Usage{}
 	if command.Message != nil && command.Message.RequestContext != nil {

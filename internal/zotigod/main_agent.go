@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/jayyao97/zotigo/core/config"
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
@@ -145,20 +144,20 @@ func (h *handler) openMainAgent(ctx context.Context) error {
 			return errors.New("restore the Main Agent session and its original workspace first")
 		}
 	}
-	cfg, err := config.NewManager().LoadForDir("")
-	if err != nil {
-		return errors.New("cannot load global profiles")
-	}
-	profile, _, err := cfg.ResolveProfile(h.mainSettings().InitialProfile)
-	if err != nil {
-		return errors.New("configure a default Zotigo profile first")
+	settings := h.mainSettings()
+	target := initialMainRuntime(settings)
+	if stored == nil {
+		if err := h.resolveMainRuntime(ctx, &target); err != nil {
+			return err
+		}
 	}
 	ws, err := h.provisionMainWorkspace(ctx, path, home, "Main Agent", "Main Agent")
 	if err != nil {
 		return err
 	}
 	if stored == nil {
-		main := newSession(ws.RootPath, profile)
+		main := newSession(ws.RootPath, target.storedProfile())
+		main.Agent, main.Model, main.ReasoningEffort = target.Agent, target.Model, target.ReasoningEffort
 		main.ID = id
 		if err = h.persistSession(ctx, main); err != nil {
 			return err

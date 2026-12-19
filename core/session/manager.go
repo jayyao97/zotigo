@@ -53,6 +53,8 @@ type PromptConfig struct {
 // Session represents the full state on disk.
 type Session struct {
 	Metadata
+	// RuntimeHandoff belongs to this execution context, never to the public catalog.
+	RuntimeHandoff         string               `json:"runtime_handoff,omitempty"`
 	ForkedFrom             *ForkOrigin          `json:"forked_from,omitempty"`
 	ForkPoints             map[string]ForkPoint `json:"fork_points,omitempty"`
 	AgentSnapshot          agent.Snapshot       `json:"agent_snapshot"`

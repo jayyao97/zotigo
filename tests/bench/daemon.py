@@ -17,6 +17,16 @@ from fixture import provider
 from scenarios import attempts
 
 
+class APIError(RuntimeError):
+    def __init__(self, path, response):
+        super().__init__(f"{path.split('?')[0]} returned HTTP {response.code}")
+        self.status = response.code
+        try:
+            self.detail = json.loads(response.read(4096)).get("message")
+        except (ValueError, AttributeError, OSError):
+            self.detail = None
+
+
 def profile_name(value):
     if not value.strip():
         raise ValueError("empty profile")
@@ -57,15 +67,15 @@ class Daemon:
         self.out = dict(checks={}, turns=[], reviews=[], summaries=[])
         self.main = None
 
-    def api(self, path, data=None, method=None):
+    def api(self, path, data=None, method=None, *, timeout=10):
         request = urllib.request.Request(self.base + path, method=method,
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.token},
             data=json.dumps(data).encode() if data is not None else None)
         try:
-            with self.http.open(request, timeout=10) as response:
+            with self.http.open(request, timeout=timeout) as response:
                 return json.load(response)["data"]
         except urllib.error.HTTPError as err:
-            raise RuntimeError(f"{path.split('?')[0]} returned HTTP {err.code}") from None
+            raise APIError(path, err) from None
 
     def wait(self, read, label, timeout=None):
         deadline = time.monotonic() + (timeout or self.timeout)
@@ -205,7 +215,7 @@ def lab(selected):
 
 
 @contextlib.contextmanager
-def instance(args, root, fixture):
+def instance(args, root, fixture, *, codex_live=False):
     name = str(root)
     token = secrets.token_hex(32)
     (root / "token").write_text(token)
@@ -215,6 +225,12 @@ def instance(args, root, fixture):
         address = f"127.0.0.1:{sock.getsockname()[1]}"
     env = dict(HOME=name, PATH=os.environ["PATH"], XDG_CACHE_HOME=str(root / "cache"),
                LANG="C.UTF-8")
+    if codex_live:
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                    "ZOTIGO_CODEX_BINARY"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        env.update(CODEX_HOME=str(root / ".codex"))
     with (root / "daemon.log").open("w") as log:
         proc = subprocess.Popen([args.binary, "--addr", address, "--auth-token-file", root / "token"],
             cwd=name, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

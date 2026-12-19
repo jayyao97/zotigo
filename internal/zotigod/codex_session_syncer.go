@@ -110,6 +110,17 @@ func (s *codexSessionSyncer) syncCandidate(ctx context.Context, rpc codexapp.RPC
 		unlockOperation = s.sessionOps.lock(meta.ID)
 	}
 	defer unlockOperation()
+	// The candidate list predates the session lock. A runtime switch may
+	// have retired this thread, even if the user has already switched back.
+	if s.sessionOps != nil {
+		current, err := s.store.Get(ctx, meta.ID)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Agent != "codex" || current.ConversationID != meta.ConversationID {
+			return nil
+		}
+	}
 	locker, ok := s.store.(interface {
 		LockHistorySync(context.Context, string) (func(), error)
 	})
@@ -125,24 +136,8 @@ func (s *codexSessionSyncer) syncCandidate(ctx context.Context, rpc codexapp.RPC
 }
 
 func (s *codexSessionSyncer) syncSession(ctx context.Context, rpc codexapp.RPC, meta zotigosession.Metadata) error {
-	var history codexworker.ThreadSnapshot
-	if err := rpc.Call(ctx, "thread/read", map[string]any{
-		"threadId": meta.ConversationID, "includeTurns": false,
-	}, &history); err != nil {
-		return fmt.Errorf("read changed thread: %w", err)
-	}
-	if history.Thread.ID != meta.ConversationID {
-		return fmt.Errorf("read changed thread: got thread %q, want %q", history.Thread.ID, meta.ConversationID)
-	}
-	if history.Thread.UpdatedAt <= 0 {
-		return fmt.Errorf("read changed thread: missing updatedAt")
-	}
-	snapshotUpdatedAt := time.Unix(history.Thread.UpdatedAt, 0).UTC()
-	turns, err := codexworker.ReadThreadHistory(ctx, rpc, meta.ConversationID)
+	snapshotUpdatedAt, err := s.importHistory(ctx, rpc, meta, false)
 	if err != nil {
-		return err
-	}
-	if err := codexworker.SyncCompletedTurns(ctx, s.items, meta.ID, snapshotUpdatedAt, turns); err != nil {
 		return err
 	}
 	updater, ok := s.store.(backendActivityUpdater)
@@ -163,4 +158,61 @@ func (s *codexSessionSyncer) syncSession(ctx context.Context, rpc codexapp.RPC, 
 		s.onTurnsSynced(meta.ID)
 	}
 	return nil
+}
+
+// The caller owns the session and history locks. A handoff also requires
+// every source turn to be terminal before detaching the Codex thread.
+func (s *codexSessionSyncer) importHistory(ctx context.Context, rpc codexapp.RPC, meta zotigosession.Metadata, switching bool) (time.Time, error) {
+	var history codexworker.ThreadSnapshot
+	if err := rpc.Call(ctx, "thread/read", map[string]any{
+		"threadId": meta.ConversationID, "includeTurns": false,
+	}, &history); err != nil {
+		return time.Time{}, fmt.Errorf("read changed thread: %w", err)
+	}
+	if history.Thread.ID != meta.ConversationID {
+		return time.Time{}, fmt.Errorf("read changed thread: got thread %q, want %q", history.Thread.ID, meta.ConversationID)
+	}
+	if history.Thread.UpdatedAt <= 0 {
+		return time.Time{}, fmt.Errorf("read changed thread: missing updatedAt")
+	}
+	snapshotUpdatedAt := time.Unix(history.Thread.UpdatedAt, 0).UTC()
+	turns, err := codexworker.ReadThreadHistory(ctx, rpc, meta.ConversationID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if switching {
+		for _, turn := range turns {
+			switch turn.Status {
+			case "completed", "failed", "interrupted":
+			default:
+				return time.Time{}, errors.New("unfinished turn in Codex thread")
+			}
+		}
+	}
+	if err := codexworker.SyncCompletedTurns(ctx, s.items, meta.ID, snapshotUpdatedAt, turns); err != nil {
+		return time.Time{}, err
+	}
+	return snapshotUpdatedAt, nil
+}
+
+// Bypass the catalog sync throttle and second-resolution activity timestamps.
+// Check the bound thread both before summarizing and before committing.
+func (s *codexSessionSyncer) syncForSwitch(ctx context.Context, store *zotigosession.FileStore, meta zotigosession.Metadata) error {
+	if s == nil || s.host == nil {
+		return errors.New("cannot access Codex history")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	lease, err := s.host.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Release() }()
+	unlock, err := store.LockHistorySync(ctx, meta.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.importHistory(ctx, lease.RPC, meta, true)
+	return err
 }

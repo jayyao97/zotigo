@@ -136,6 +136,7 @@ func (h *handler) forkSessionInWorkspace(ctx context.Context, targetID, sourceID
 	if err != nil {
 		return nil, err
 	}
+	items = currentRuntimeItems(source, items)
 	requestedTurnID := throughTurnID
 	boundary := -1
 	for index, item := range items {
@@ -157,6 +158,9 @@ func (h *handler) forkSessionInWorkspace(ctx context.Context, targetID, sourceID
 			return nil, err
 		}
 	case "codex":
+		if source.ConversationID == "" {
+			return nil, errors.New("codex fork requires a bound thread")
+		}
 		if h.codexSync == nil {
 			return nil, errors.New("codex fork host is unavailable")
 		}

@@ -59,7 +59,11 @@ func (r *Runtime) executeCodexRuntimeTool(ctx context.Context, message codexapp.
 	}
 	sessionTool := false
 	if params.Namespace != nil && *params.Namespace == "zotigo" && r.cfg.SessionToolsVersion >= 1 {
-		for _, spec := range workerbase.SessionToolSpecs() {
+		specs := workerbase.SessionToolSpecs()
+		if r.cfg.SessionID == workerbase.MainSessionID && r.cfg.WorkspaceID != "" {
+			specs = workerbase.MainSessionTools()
+		}
+		for _, spec := range specs {
 			if spec.Name == workerbase.SessionToolName(params.Tool) {
 				sessionTool = true
 			}

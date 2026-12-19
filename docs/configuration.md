@@ -38,14 +38,34 @@ the destination. Check the task board to see where work went. A correction
 does not recall work that has already been accepted or queued.
 
 Use **Settings → Main Agent** on the selected host. All three switches default to
-off. Select a global Zotigo profile for first use or accept the global default.
-Switch profiles later in the conversation. Opening Main Agent in Desktop or Web
-creates a dedicated project, workspace and native session on first use.
+off. Choose a global Zotigo profile or a Codex model and reasoning effort before
+first open. The first launch creates a dedicated project, workspace and
+conversation. Change models within the same runtime beside the message box.
+
+To move between Zotigo and Codex, choose **Switch runtime** in Main Agent
+settings. For an ordinary workspace conversation, open the model picker
+beside the message box and choose a model from the other runtime. On desktop
+or Web, find **Switch runtime** under **Custom**. This works with Main Agent
+off. Finish active turns, approvals, queued inputs and terminal jobs first.
+Channel sessions and ordinary sessions with pending callbacks, watches or
+schedules cannot switch.
+
+Confirm the handoff and wait for it to finish. Up to eight visible messages
+(1,200 UTF-8 bytes each and 4,096 total) transfer directly. Otherwise the
+current model first summarizes a bounded selection of the conversation,
+which incurs usage. If that fails, the current runtime stays selected.
+The session ID, history, tasks and usage remain. The new runtime starts
+with a fresh model context. Its next local input includes dialogue and any
+summary as reference material. It can retrieve earlier text with
+`read_session`. Earlier fork points and provider caches do not transfer.
+Main Agent summaries and reviews can follow the main conversation or use
+a separate model.
+
 Ordinary sessions remain available. A local user can request an empty workspace
 in an existing or new project, start work, continue a compatible session in
 another workspace, or track an existing input.
 
-The native Main Agent has its own system prompt. In its dedicated workspace
+Both runtimes receive Main Agent instructions. In the dedicated workspace
 you can optionally supply `memory/USER.md` for preferences, `memory/MEMORY.md`
 for an index of relevant notes and `working/CURRENT.md` for current goals,
 decisions and open questions. Keep each UTF-8 file within 2,048 bytes. Longer
@@ -69,8 +89,8 @@ automatic excerpts and review text transient. Explicit tool results and
 assistant replies can still quote them in the conversation.
 
 **Update session summaries automatically** is optional. After 30 seconds of
-inactivity, the summary profile receives the previous summary and a bounded
-selection of new dialogue. It defaults to the main profile. No historical
+inactivity, the summary model receives the previous summary and a bounded
+selection of new dialogue. It defaults to the main model. No historical
 batch is started on opt-in. Stopping summaries preserves existing summaries.
 Daily usage shows summary calls separately and estimates injected context
 at four bytes per token once per turn. Repeated requests can include it again.
@@ -101,7 +121,7 @@ The task board shows the latest goal, criteria and related sessions. Expand
 **History and usage** for instruction excerpts, execution identifiers,
 external callback data and linked usage. The daemon stores bounded user
 text in the task history. Review sends the goal and criteria to the review
-profile along with the handoff. Avoid including secrets. A badge on the task
+model along with the handoff. Avoid including secrets. A badge on the task
 board entry signals outstanding decisions and requested completion alerts.
 You can ask the assistant to close a task when you have verified its outcome.
 
@@ -109,7 +129,7 @@ Successful dispatches register a seven-day watch when capacity allows.
 Ordinary session completion never subscribes the assistant. By default,
 queue-mode results update the board without a model call or a review session.
 Enable automatic review separately for newly registered tasks. One consumer
-handles batches in fresh archived sessions. The selected review profile
+handles batches in fresh archived sessions. The selected review model
 (defaulting to the main conversation's global profile) receives
 the handoff, event and up to four recent dialogue excerpts from each watched
 session. These may include private text. Review sessions have no tools.

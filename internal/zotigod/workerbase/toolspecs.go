@@ -158,8 +158,11 @@ func (t *SessionRuntimeTool) Execute(ctx context.Context, _ executor.Executor, a
 	return t.Client.request(ctx, wire.RuntimeToolRequest{Namespace: t.Spec.Namespace, Name: t.Spec.Name, TurnID: t.TurnID(), CallID: call.ID, Arguments: []byte(arguments)})
 }
 
-func CodexSessionToolNamespace(workspaceTools bool) any {
+func CodexSessionToolNamespace(workspaceTools bool, sessionID string) any {
 	specs := VisibleSessionTools(workspaceTools)
+	if workspaceTools && sessionID == MainSessionID {
+		specs = MainSessionTools()
+	}
 	functions := make([]any, 0, len(specs))
 	for _, spec := range specs {
 		functions = append(functions, map[string]any{"type": "function", "name": spec.Name, "description": spec.Description, "inputSchema": spec.Schema})

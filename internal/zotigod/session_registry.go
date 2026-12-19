@@ -49,6 +49,7 @@ type Session struct {
 	Error                string                    `json:"error,omitempty"`
 	ErrorCode            string                    `json:"error_code,omitempty"`
 	Working              bool                      `json:"working"`
+	RuntimeSwitching     bool                      `json:"runtime_switching,omitempty"`
 	ActiveTool           string                    `json:"active_tool,omitempty"`
 	ContextUsage         *SessionContextUsage      `json:"context_usage"`
 	ChannelToolsVersion  uint64                    `json:"channel_tools_version,omitempty"`

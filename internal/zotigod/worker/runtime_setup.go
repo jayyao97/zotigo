@@ -55,7 +55,7 @@ type Runtime struct {
 	skills           *skills.SkillManager
 	store            zotigosession.Store
 	agent            *agent.Agent
-	mainContext      *mainUserContext
+	mainContext      *workerbase.MainUserContext
 	runner           *runner.Runner
 	transport        *workerRuntimeTransport
 	display          *sessionlog.Log
@@ -212,10 +212,12 @@ func newWorkerRuntime(ctx context.Context, cfg workerRuntimeConfig) (*Runtime, e
 	userContext := wiring.NewUserContextBuilder(wiring.PromptConfig{
 		WorkDir: cwd, IncludeProjectInstructions: true,
 	})
-	var mainContext *mainUserContext
+	var mainContext *workerbase.MainUserContext
 	if cfg.SessionID == workerbase.MainSessionID {
 		systemPrompt.StaticPrompt = workerbase.MainSystemPrompt
-		mainContext = newMainUserContext(userContext, cwd)
+		mainContext = workerbase.NewMainUserContext(userContext, cwd, sess.RuntimeHandoff)
+	} else if sess.RuntimeHandoff != "" {
+		mainContext = workerbase.NewMainUserContext(userContext, "", sess.RuntimeHandoff)
 	}
 	ag, err := wiring.NewAgent(wiring.AgentConfig{
 		Config:               appConfig,

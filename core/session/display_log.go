@@ -199,10 +199,18 @@ type DisplayCommand struct {
 	RequestContext *protocol.RequestContext `json:"request_context,omitempty"`
 }
 
+// A cross-runtime switch extends the existing timeline separator so older
+// clients can render the change without understanding runtime metadata.
+type DisplayRuntimeChange struct {
+	From DisplayRuntime `json:"from"`
+	To   DisplayRuntime `json:"to"`
+}
+
 type DisplayProfileChange struct {
-	CommandID string `json:"command_id,omitempty"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to,omitempty"`
+	RuntimeChange *DisplayRuntimeChange `json:"runtime_change,omitempty"`
+	CommandID     string                `json:"command_id,omitempty"`
+	From          string                `json:"from,omitempty"`
+	To            string                `json:"to,omitempty"`
 }
 
 type DisplayApprovalPolicyChange struct {

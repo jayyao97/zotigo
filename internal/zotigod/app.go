@@ -34,6 +34,8 @@ const defaultWorkerConnectTimeout = 3 * time.Second
 const apiProtocolVersion = "1"
 
 type handler struct {
+	switching            sync.Map
+	compactRuntime       func(context.Context, mainInference, string, string) zotigoworkspace.TriggerReview
 	main                 mainController
 	mainWake             chan struct{}
 	subagents            childManager
@@ -474,6 +476,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	mux.HandleFunc("/sessions/{id}/fork", withPathValue("id", handler.handleSessionFork))
 	mux.HandleFunc("/sessions/{id}/pause", withPathValue("id", handler.handleSessionPause))
 	mux.HandleFunc("/sessions/{id}/profile", withPathValue("id", handler.handleSessionProfile))
+	mux.HandleFunc("/sessions/{id}/runtime", withPathValue("id", handler.handleRuntimeSwitch))
 	mux.HandleFunc("/sessions/{id}/codex-settings", withPathValue("id", handler.handleSessionCodexSettings))
 	mux.HandleFunc("/sessions/{id}/approval-policy", withPathValue("id", handler.handleSessionApprovalPolicy))
 	mux.HandleFunc("/sessions/{id}/start", withPathValue("id", handler.handleSessionStart))
@@ -578,4 +581,4 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 // daemonFeatures lets clients stop doing work the daemon took over without
 // comparing versions. session_titles: the daemon names sessions itself.
-var daemonFeatures = []string{"session_titles"}
+var daemonFeatures = []string{"session_titles", "session_runtime_switch"}

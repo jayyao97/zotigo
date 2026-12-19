@@ -32,13 +32,13 @@ func TestMainContextChangesOnly(t *testing.T) {
 	}
 	write("old </main_reference>")
 	b := prompt.NewUserContextBuilder(prompt.WithKeyedContext("base", "base", func(prompt.PromptContext) string { return "constant" }))
-	ctx := newMainUserContext(b, dir)
+	ctx := workerbase.NewMainUserContext(b, dir, "")
 	refs := []wire.MainReference{{Key: "task:1", Status: "waiting", Excerpt: "temporary"}, {Key: "session:2", Status: "through 42", Excerpt: "private"}}
 	var prior *prompt.UserContextState
 	step := func() (string, string, int) {
 		t.Helper()
-		ctx.reset()
-		excerpt, n := ctx.prepare(wire.InputRequest{MainContext: refs}, prior, false)
+		ctx.Reset()
+		excerpt, n := ctx.Prepare(wire.InputRequest{MainContext: refs}, prior, false)
 		update, state, err := b.BuildUpdate(prompt.PromptContext{}, prior)
 		if err != nil {
 			t.Fatal(err)
@@ -85,54 +85,54 @@ func TestMainContextChangesOnly(t *testing.T) {
 
 func TestMainContextUnavailableIsNotDeletion(t *testing.T) {
 	builder := prompt.NewUserContextBuilder()
-	main := newMainUserContext(builder, t.TempDir())
+	main := workerbase.NewMainUserContext(builder, t.TempDir(), "")
 	refs := []wire.MainReference{{Key: "task:1", Status: "recorded", Excerpt: "result"}}
 	req := wire.InputRequest{MainContext: refs}
-	main.prepare(req, nil, false)
+	main.Prepare(req, nil, false)
 	_, previous, err := builder.BuildFull(prompt.PromptContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	main.reset()
+	main.Reset()
 	update, after, err := builder.BuildUpdate(prompt.PromptContext{}, &previous)
 	if err != nil || update != "" {
 		t.Fatalf("non-local turn claimed deletion: %s %v", update, err)
 	}
 	gap := wire.InputRequest{MainContextGaps: map[string]bool{"task": true}}
-	if raw, size := main.prepare(gap, &after, false); raw != "" || size != 0 {
+	if raw, size := main.Prepare(gap, &after, false); raw != "" || size != 0 {
 		t.Fatal("failed lookup sent an update")
 	}
 	update, retry, err := builder.BuildUpdate(prompt.PromptContext{}, &after)
 	if err != nil || update != "" {
 		t.Fatalf("failed lookup claimed deletion: %s %v", update, err)
 	}
-	if raw, size := main.prepare(req, &retry, false); raw != "" || size != 0 {
+	if raw, size := main.Prepare(req, &retry, false); raw != "" || size != 0 {
 		t.Fatalf("replayed unchanged excerpt %s (%d bytes)", raw, size)
 	}
 }
 
 func TestManualCompactPreservesUnseenMainResults(t *testing.T) {
 	builder := prompt.NewUserContextBuilder()
-	main := newMainUserContext(builder, t.TempDir())
+	main := workerbase.NewMainUserContext(builder, t.TempDir(), "")
 	refs := []wire.MainReference{
 		{Key: "task:1", Status: "waiting", Excerpt: "pending"},
 		{Key: "session:2", Status: "through 42", Excerpt: "unchanged"},
 	}
 	req := wire.InputRequest{MainContext: refs}
-	main.prepare(req, nil, false)
+	main.Prepare(req, nil, false)
 	_, previous, err := builder.BuildFull(prompt.PromptContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	refs[0].Status, refs[0].Excerpt = "recorded", "new result"
-	if raw, size := main.prepare(req, &previous, true); raw != "" || size != 0 {
+	if raw, size := main.Prepare(req, &previous, true); raw != "" || size != 0 {
 		t.Fatal("manual compact sent a transient excerpt")
 	}
 	_, compacted, err := builder.BuildFull(prompt.PromptContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	excerpt, _ := main.prepare(req, &compacted, false)
+	excerpt, _ := main.Prepare(req, &compacted, false)
 	if !strings.Contains(excerpt, "new result") || strings.Contains(excerpt, "unchanged") {
 		t.Fatalf("first turn after compact received %q", excerpt)
 	}
@@ -140,7 +140,7 @@ func TestManualCompactPreservesUnseenMainResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if duplicate, _ := main.prepare(req, &after, false); duplicate != "" {
+	if duplicate, _ := main.Prepare(req, &after, false); duplicate != "" {
 		t.Fatalf("duplicate %q", duplicate)
 	}
 }

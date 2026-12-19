@@ -158,9 +158,9 @@ func (r *Runtime) startMessageTurnWithContext(ctx context.Context, commandID str
 
 	contextBytes := 0
 	if r.mainContext != nil {
-		r.mainContext.reset()
+		r.mainContext.Reset()
 		if command.RequestContext == nil && !strings.HasPrefix(commandID, "session_tool:") && !strings.HasPrefix(commandID, "trigger:") {
-			extra, size := r.mainContext.prepare(request, r.agent.UserContextState(), isCompactCommand(command))
+			extra, size := r.mainContext.Prepare(request, r.agent.UserContextState(), isCompactCommand(command))
 			contextBytes = size
 			if extra != "" {
 				turnCtx = agent.WithTurnContext(turnCtx, extra)

@@ -139,8 +139,11 @@ func codexThreadParams(cfg Config, includeDynamicTools bool) map[string]any {
 		"approvalPolicy": codexApprovalPolicy(cfg.ApprovalPolicy),
 	}
 	instructions := cfg.DeveloperInstructions
+	if cfg.SessionID == workerbase.MainSessionID {
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.MainSystemPrompt)
+	}
 	if cfg.SessionToolsVersion >= 1 && (includeDynamicTools || cfg.SessionToolsVersion >= workerbase.SessionToolsVersion) {
-		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.DelegationGuidance)
+		instructions = strings.TrimSpace(instructions + "\n\n" + workerbase.SessionGuidance(cfg.SessionID))
 	}
 	if cfg.WorkspaceID != "" {
 		instructions = strings.TrimSpace(instructions + `
@@ -158,7 +161,7 @@ For Zotigo workspace deliverables, use the workspace artifacts/ directory unless
 	}
 	applyCodexAutoReview(params, cfg.AutoReview, cfg.AutoReviewPolicy)
 	if includeDynamicTools && cfg.SessionToolsVersion >= 1 {
-		params["dynamicTools"] = []any{workerbase.CodexSessionToolNamespace(cfg.WorkspaceID != "")}
+		params["dynamicTools"] = []any{workerbase.CodexSessionToolNamespace(cfg.WorkspaceID != "", cfg.SessionID)}
 	}
 	return params
 }
