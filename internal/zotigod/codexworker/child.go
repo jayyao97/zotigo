@@ -22,10 +22,53 @@ type Child struct {
 	lease          *codexapp.Lease
 	thread, effort string
 	readOnly       bool
+	textOnly       bool
 	usage          protocol.Usage
 }
 
 func NewChild(ctx context.Context, host codexapp.HostProvider, cfg Config, prompt session.PromptConfig, readOnly bool) (*Child, error) {
+	return newEphemeralThread(ctx, host, cfg.ReasoningEffort, readOnly, childThreadParams(cfg, prompt, readOnly))
+}
+
+// ProbeRuntimeThread checks that the app-server accepts the session role and tool
+// schema before retiring a native worker. Never submit a turn or keep a rollout.
+func ProbeRuntimeThread(ctx context.Context, host codexapp.HostProvider, cfg Config) error {
+	params := codexThreadParams(cfg, true)
+	params["ephemeral"] = true
+	params["allowProviderModelFallback"] = false
+	params["config"] = map[string]any{"model_reasoning_effort": cfg.ReasoningEffort}
+	probe, err := newEphemeralThread(ctx, host, cfg.ReasoningEffort, true, params)
+	if err != nil {
+		return err
+	}
+	probe.Close()
+	return nil
+}
+
+// NewTextThread is for bounded, isolated Main Agent inference. It has no
+// parent session, workspace tools, approval callback or persistent rollout.
+func NewTextThread(ctx context.Context, host codexapp.HostProvider, dir, model, effort, instructions string) (*Child, error) {
+	child, err := newEphemeralThread(ctx, host, effort, true, textThreadParams(dir, model, instructions))
+	if err != nil {
+		return nil, err
+	}
+	child.textOnly = true
+	return child, nil
+}
+
+func textThreadParams(dir, model, instructions string) map[string]any {
+	return map[string]any{
+		"model": model, "cwd": dir, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
+		"baseInstructions": instructions + "\nUse only the supplied data. No tools or actions.",
+		"dynamicTools":     []any{}, "allowProviderModelFallback": false,
+		"environments": []any{}, "selectedCapabilityRoots": []any{},
+		"config": map[string]any{"agents": map[string]any{"max_depth": 0, "max_threads": 1},
+			"features":    map[string]any{"shell_tool": false, "multi_agent": false, "multi_agent_v2": false, "apps": false, "js_repl": false, "code_mode": false},
+			"mcp_servers": map[string]any{}, "web_search": "disabled"},
+	}
+}
+
+func newEphemeralThread(ctx context.Context, host codexapp.HostProvider, effort string, readOnly bool, params map[string]any) (*Child, error) {
 	if host == nil {
 		return nil, errors.New("the Codex runtime is unavailable")
 	}
@@ -38,8 +81,8 @@ func NewChild(ctx context.Context, host codexapp.HostProvider, cfg Config, promp
 		_ = lease.Release()
 		return nil, err
 	}
-	child := &Child{client: client, lease: lease, effort: cfg.ReasoningEffort, readOnly: readOnly}
-	if err = child.start(ctx, cfg, prompt, readOnly); err != nil {
+	child := &Child{client: client, lease: lease, effort: effort, readOnly: readOnly}
+	if err = child.start(ctx, params); err != nil {
 		child.Close()
 		return nil, err
 	}
@@ -77,11 +120,11 @@ func childThreadParams(cfg Config, prompt session.PromptConfig, readOnly bool) m
 	return params
 }
 
-func (c *Child) start(ctx context.Context, cfg Config, prompt session.PromptConfig, readOnly bool) error {
+func (c *Child) start(ctx context.Context, params map[string]any) error {
 	if err := initializeWorkerClient(ctx, c.client); err != nil {
 		return err
 	}
-	params := childThreadParams(cfg, prompt, readOnly)
+
 	var response struct {
 		Thread struct {
 			ID string `json:"id"`
@@ -129,12 +172,15 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 			emit(part)
 		}
 	}()
+	interrupt := func() {
+		stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = c.client.Call(stop, "turn/interrupt", map[string]any{"threadId": c.thread, "turnId": id}, nil)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = c.client.Call(stop, "turn/interrupt", map[string]any{"threadId": c.thread, "turnId": id}, nil)
+			interrupt()
 			return "", ctx.Err()
 		case msg, ok := <-c.client.Notifications():
 			if !ok {
@@ -166,6 +212,10 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 				continue
 			}
 			if event.ID == id {
+				if c.textOnly && (msg.Method == "item/started" || msg.Method == "item/completed") && !textInferenceItem(event.Item.Type) {
+					interrupt()
+					return "", errors.New("unexpected activity during text inference")
+				}
 				if (msg.Method == "item/started" || msg.Method == "item/completed") && displayActivity(event.Item.Type) {
 					for _, part := range activities.observe(event.Item, msg.Method == "item/completed") {
 						emit(part)
@@ -199,6 +249,9 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 				return "", fmt.Errorf("subagent turn ended with Codex status %s", event.Turn.Status)
 			}
 			for _, item := range event.Turn.Items {
+				if c.textOnly && !textInferenceItem(item.Type) {
+					return "", errors.New("unexpected activity during text inference")
+				}
 				if item.Type == "agentMessage" {
 					report = item.Text
 				}
@@ -208,6 +261,15 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 			}
 			return report, nil
 		}
+	}
+}
+
+func textInferenceItem(kind string) bool {
+	switch kind {
+	case "userMessage", "agentMessage", "reasoning", "contextCompaction":
+		return true
+	default:
+		return false
 	}
 }
 

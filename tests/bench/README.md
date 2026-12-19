@@ -182,6 +182,51 @@ The live report separates cache reads from other input including cache writes.
 Missing cache counters stay unknown. Use matching turn counts for comparisons.
 The command can incur a model charge on every turn and during compaction.
 
+## Cross-runtime recall
+
+Run this separately from the ranked suites. Build a local daemon and put a
+compatible, signed-in Codex CLI on the path. The probe starts a disposable
+daemon, creates one Main Agent conversation, then switches from Zotigo to
+Codex, back to Zotigo and once more to Codex. It checks the session ID,
+timeline switch markers, per-turn runtime, effort, absence of logged tool
+calls and exact recall of a random code before and after a correction. Results contain checks, latency and reported usage. They omit
+the codes, credentials, replies and profile names. Missing usage is unknown.
+
+```sh
+go build -o /tmp/zotigod-bench ./cmd/zotigod
+python3 -B tests/bench/cross_runtime.py --binary /tmp/zotigod-bench \
+  --profile <native-profile> --config <test-yaml> --codex-model <model-id> --effort medium
+```
+
+Live runs use the selected test profile and copy only Codex authentication
+into a temporary home. The process inherits proxy settings for model access.
+Add `--ordinary` to use a regular workspace conversation with Main Agent off,
+and `--restart` to restart the isolated daemon after every switch. The
+default five turns check direct transfer without a new summary. Longer
+cases require a fresh source-model summary at each switch. Both foreground
+turns and these additional calls can incur provider charges. Results include
+switch latency and summary presence. Failures report the stage, HTTP status
+when available and recognized failure categories without response text.
+Add `--compact` for
+18 synthetic log turns and one native compaction before the first switch.
+A successful run then requires an actual compaction event. Use
+`--compact --short-inputs` to exercise many brief turns where compression
+may save no space. That variant also accepts an explicit no-op and reports
+it separately. A pass measures recall for this scenario only.
+
+Run the live command with `--lookup` (without `--compact`) for a separate four-turn test.
+Each runtime receives a different synthetic record with a random code beyond
+both the compact input and excerpt limits. After each switch the probe checks the disposable
+session's persisted handoff for a correct history cursor and absence of the
+answer. The destination must read the original from that same session,
+retrieve the code in a successful tool result and answer exactly. Other
+tools fail the check. The default direct-recall test still forbids all tools.
+
+For an offline integration check, replace the profile and model arguments
+with `--offline`. This exercises the installed CLI against a local synthetic
+Responses endpoint with an isolated home and no copied credentials. It
+tests transport and history, carries no model score and runs outside CI.
+
 ## Live A/B
 
 Live mode sends prompts to the selected providers and can incur charges,

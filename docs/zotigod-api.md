@@ -1560,6 +1560,33 @@ own working directory and inherits the caller's approval and prompt settings.
 Forks keep their existing workspace/runtime requirements. Use `send_session_message`
 to continue an existing session in the caller's workspace.
 
+## Switch session runtime
+
+Hosts advertising `session_runtime_switch` accept `POST /sessions/{id}/runtime`.
+Send either `{"agent":"zotigo","profile":"local"}` or
+`{"agent":"codex","model":"<model-id>","reasoning_effort":"medium"}`.
+A successful response contains the updated session. During the request,
+`GET /sessions/{id}` reports `runtime_switching: true`. This transient status
+is independent of `working`. Clients can keep the request running while
+navigating, show progress in that conversation and pause sending there
+until the operation settles. Use the existing profile
+or Codex settings route to change a model within a runtime.
+
+Only idle, active local workspace conversations with session tools can switch.
+Finish pending approvals, inputs, terminal jobs, callbacks and watches first.
+Ordinary conversations with schedules or channel restrictions cannot switch.
+Main Agent also exposes the switch in settings and retains task watches.
+For a bound Codex thread, the daemon imports completed external turns before
+preparing the handoff and rechecks the thread before commit. Unavailable
+history or an unfinished external turn blocks the switch.
+
+The [handoff](main-agent.md#switching-runtimes) keeps the ID and display
+history. Short dialogue transfers directly. Otherwise the source model
+must produce a summary before commit. Allow 90 seconds plus network time.
+Malformed input returns 400. Conflicts, unavailable targets and failed
+compaction return 409. On transport failure read the session again before
+retrying. The runtime may already have changed.
+
 ## Main Agent preview
 
 See [Main Agent design and release checks](main-agent.md) for scope and invariants.
@@ -1581,15 +1608,42 @@ resource with one or more writable fields. All flags default to false. Before
 the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Disabling it
 also disables summaries and review. Enabling review sets a registration cutoff so pending
 work cannot backfill. Empty profile names select the global default on
-creation and the main session profile for reviews and summaries. Unknown
+creation and the main runtime for reviews and summaries. Unknown
 profiles return 400. Changing the initial profile after creation returns 409.
-Use the session profile endpoint afterwards. Both methods return the same
-shape and use the standard envelope.
+Use the session profile or Codex settings endpoint for changes within a
+runtime. Both settings methods return the same shape in the standard envelope.
+
+When `runtime_selection` is true, clients can use the host's Codex model
+catalog. Set `initial_codex`, `context_codex` or `review_codex` to an object
+with `model` and `reasoning_effort`. Each replaces its corresponding profile.
+Writing the profile field, including an empty string, clears that Codex
+choice. Supplying both in one patch returns 400. The initial choice is
+immutable after opening. Read `current_runtime` for the active runtime.
+`current_profile` is empty for Codex.
+
+Send a standalone PATCH to change runtimes on the enabled, idle main session.
+Use a model and effort listed by `POST /agents/codex/prepare`.
+
+```json
+{"switch_runtime":{"agent":"codex","model":"<model-id>","reasoning_effort":"medium"}}
+```
+
+To return to the default Zotigo profile, send
+`{"switch_runtime":{"agent":"zotigo","profile":""}}`. A conflict, pending
+input or unavailable destination returns 409. The next local input uses the
+new runtime and a bounded handoff. No previous input is replayed.
+The handoff references the same session up to the pre-switch display
+sequence. After committing the switch the daemon appends a `profile_changed`
+separator. Its `profile.from` and `profile.to` are display labels. Optional
+`profile.runtime_change.from` and `profile.runtime_change.to` carry structured
+runtime selections (`agent` and either `profile_name` or `model` and
+`reasoning_effort`). Use `current_runtime` in settings as the source of truth
+even if the display marker could not be written.
 
 Only enabled hosts advertise `main_agent` and serve the following routes.
 
 * `POST /main-agent` takes no input and returns `{ "session_id": "sess_main_agent" }`.
-  It provisions one project, workspace and native conversation lazily.
+  It provisions one project, workspace and main conversation lazily.
   The daemon reserves the project and workspace IDs before catalog writes.
   Reopening after interruption or replaying the same `create_workspace`
   tool call resumes the original reservation.
@@ -1615,7 +1669,9 @@ Only enabled hosts advertise `main_agent` and serve the following routes.
   time (up to 26 hours for one local day). For each returned receipt, count
   execution only if `execution_finished_at` (fallback `fired_at`) is in range
   and review only if `finished_at` is in range. A source turn can be outside
-  the selected day. Summaries and handoffs are omitted from usage.
+  the selected day. Codex corrections retain the original local metering
+  timestamp so a turn cannot count towards two days. Summaries and handoffs
+  are omitted from usage.
 
 The usage view includes `context_runs` with session ID, terminal sequence,
 completion timestamp, model, calls, duration in milliseconds, optional error
@@ -1623,7 +1679,7 @@ and token usage. For recovered runs with `error=interrupted`, `finished_at`
 uses the claim time and the call count, duration and charges are unknown.
 A foreground turn's optional `runtime.context_bytes` estimates newly supplied
 Main Agent context once per local turn, including changes to workspace notes,
-task and session metadata, removal markers and transient excerpts. It excludes
+task and session metadata, runtime handoffs, removal markers and transient excerpts. It excludes
 retained history, ordinary workspace sections and compaction rebuilds. A zero
 does not imply a provider cache hit. Do not add estimated input again.
 Ordinary termination advances the existing read-state index without firing a
@@ -1642,7 +1698,7 @@ approval and prompt constraints. An accepted or queued write includes
 `review_trigger_id` on successful watch registration. A `review_error`
 means tracking failed after dispatch. Do not repeat the write.
 
-The native Main Agent accepts optional task fields on create_session,
+Both Main Agent runtimes accept optional task fields on create_session,
 send_session_message and queue-mode watches and callbacks. Each call creates
 a task unless related calls in the same turn share a `task_key`. The first
 registration sets `task_goal`, `acceptance` and `notify`. Attach subsequent

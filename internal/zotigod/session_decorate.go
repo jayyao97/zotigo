@@ -13,6 +13,9 @@ import (
 )
 
 func (h *handler) decorateSession(ctx context.Context, session Session, stored *zotigosession.Session) Session {
+	// An idle session can be handing off without a worker turn. Keep this
+	// transient flag separate from Working so stop/steer are never offered.
+	_, session.RuntimeSwitching = h.switching.Load(session.ID)
 	if stored != nil {
 		session.ForkedFrom = stored.ForkedFrom
 		session.Agent = stored.Agent
@@ -47,6 +50,7 @@ func (h *handler) decorateSession(ctx context.Context, session Session, stored *
 			session.ActiveTool = ""
 		}
 		if zotigoruntime.AgentKind(session.Agent) == zotigoruntime.AgentCodex {
+			items = currentRuntimeItems(stored, items)
 			for idx := len(items) - 1; idx >= 0; idx-- {
 				if usage := items[idx].ContextUsage; usage != nil && usage.Tokens > 0 && usage.Window > 0 {
 					status := usage.Status

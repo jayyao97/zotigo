@@ -14,7 +14,6 @@ import (
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/hooks"
-	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
@@ -183,7 +182,10 @@ func Run(ctx context.Context, cfg Config) (returnErr error) {
 		if err != nil {
 			return fmt.Errorf("restore Codex display turn: %w", err)
 		}
-		runtime.activeTurnID, runtime.turnStarted = sessionlog.LastOpenTurn(items)
+		runtime.restoreOpenTurn(items)
+		if cfg.SessionID == workerbase.MainSessionID || storedSession.RuntimeHandoff != "" {
+			runtime.restoreMainContext(items)
+		}
 	}
 	cursor, err := workerbase.RecoverCommandCursor(ctx, store, cfg.SessionID)
 	if err != nil {

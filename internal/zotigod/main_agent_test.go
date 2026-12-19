@@ -1,6 +1,7 @@
 package zotigod
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,9 @@ import (
 func mainFixture(t *testing.T, url string) (*handler, sessionToolCaller, sessionToolCaller) {
 	t.Helper()
 	h, ordinary := newSessionToolFixture(t)
+	h.compactRuntime = func(context.Context, mainInference, string, string) workspace.TriggerReview {
+		return workspace.TriggerReview{Summary: `{"summary":"fixture summary"}`}
+	}
 	ctx := t.Context()
 	dir := filepath.Join(os.Getenv("HOME"), ".zotigo")
 	if err := os.MkdirAll(dir, 0700); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jayyao97/zotigo/core/agent/prompt"
 	"github.com/jayyao97/zotigo/core/protocol"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/skills"
@@ -16,6 +17,9 @@ import (
 )
 
 type Runtime struct {
+	mainState               *prompt.UserContextState
+	firstTextMS             *int64
+	turnRuntime             zotigosession.DisplayRuntime
 	cfg                     Config
 	store                   zotigosession.Store
 	writer                  *workerbase.Writer
@@ -202,6 +206,21 @@ type codexItemNotification struct {
 	Item     ThreadItem `json:"item"`
 }
 
+func (r *Runtime) restoreOpenTurn(items []zotigosession.DisplayItem) {
+	r.activeTurnID, r.turnStarted = sessionlog.LastOpenTurn(items)
+	if r.activeTurnID == "" {
+		return
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type == zotigosession.DisplayItemTurnStarted && item.Turn != nil && item.Turn.ID == r.activeTurnID && item.Turn.Runtime != nil {
+			r.turnRuntime = *item.Turn.Runtime
+			r.turnModel = r.turnRuntime.Model
+			return
+		}
+	}
+}
+
 func (r *Runtime) Close() error {
 	if r == nil || r.activeTurnID == "" {
 		return nil
@@ -232,9 +251,10 @@ func (r *Runtime) Close() error {
 		duration = time.Since(r.turnStarted).Milliseconds()
 	}
 	r.addChildUsage()
+	runtime := r.turnRuntime
 	appendErr := r.Append(zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted, Error: "codex worker disconnected",
-		Turn: &zotigosession.DisplayTurn{ID: turnID, Status: "interrupted", DurationMS: duration, Usage: &r.turnUsage},
+		Turn: &zotigosession.DisplayTurn{ID: turnID, Status: "interrupted", Runtime: &runtime, FirstTextMS: r.firstTextMS, DurationMS: duration, Usage: &r.turnUsage},
 	})
 	if appendErr == nil {
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, turnID, "interrupted", r.turnModel, r.turnUsage)

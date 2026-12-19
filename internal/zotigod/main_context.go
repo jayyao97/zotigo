@@ -10,9 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jayyao97/zotigo/core/config"
-	"github.com/jayyao97/zotigo/core/protocol"
-	"github.com/jayyao97/zotigo/core/providers"
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
@@ -468,48 +465,27 @@ func (h *handler) summarizeNext(ctx context.Context, now time.Time) (bool, error
 		if result.Error != "" {
 			status = "failed"
 		}
-		workerbase.RecordTurnUsage(h.store, workerbase.MainSessionID, "zotigo", "context_"+toolDigest(v.ID, v.Ended.String()), status, result.Model, nil, *result.Usage)
+		workerbase.RecordTurnUsage(h.store, workerbase.MainSessionID, result.Runtime, "context_"+toolDigest(v.ID, v.Ended.String()), status, result.Model, nil, *result.Usage)
 	}
 	return true, err
 }
 
 func (h *handler) generateContext(ctx context.Context, settings mainSettings, a activityExcerpt) workspace.TriggerReview {
-	result := workspace.TriggerReview{Error: "profile"}
-	name := settings.ContextProfile
-	if name == "" {
-		main, err := h.store.Get(ctx, workerbase.MainSessionID)
-		if err != nil {
-			return result
-		}
-		name = settings.InitialProfile
-		if main != nil {
-			name = main.ProfileName
-		}
-	}
-	cfg, err := config.NewManager().LoadForDir("")
+	main, err := h.store.Get(ctx, workerbase.MainSessionID)
 	if err != nil {
-		return result
+		return workspace.TriggerReview{Error: "profile"}
 	}
-	_, profile, err := cfg.ResolveProfile(name)
-	if err != nil {
-		return result
+	fallback := initialMainRuntime(settings)
+	if main != nil {
+		fallback = storedRuntime(main)
 	}
-	result.Model = profile.Model
-	provider, err := providers.NewProvider(profile)
+	model, err := prepareMainInference(backgroundChoice(settings.ContextProfile, settings.ContextCodex, fallback), "")
 	if err != nil {
-		return result
+		return workspace.TriggerReview{Error: "profile"}
 	}
 	data, err := json.Marshal(a)
-	if err != nil || ctx.Err() != nil {
-		result.Error = "context"
-		return result
-	}
-	result.Calls = 1
-	stream, err := provider.StreamChat(ctx, []protocol.Message{protocol.NewSystemMessage(contextInstructions), protocol.NewUserMessage(string(data))}, nil)
 	if err != nil {
-		result.Error = "provider"
-		return result
+		return workspace.TriggerReview{Error: "context"}
 	}
-	consumeReview(ctx, stream, &result)
-	return result
+	return h.runMainInference(ctx, model, contextInstructions, string(data))
 }

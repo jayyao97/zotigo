@@ -40,3 +40,26 @@ func TestCodexThreadIdentityOnStartAndResume(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexMainThreadAndBackgroundSeparation(t *testing.T) {
+	cfg := Config{Config: workerbase.Config{SessionID: workerbase.MainSessionID}, WorkspaceID: "workspace_main", SessionToolsVersion: workerbase.SessionToolsVersion}
+	for _, fresh := range []bool{true, false} {
+		params := codexThreadParams(cfg, fresh)
+		if !strings.Contains(params["developerInstructions"].(string), workerbase.MainSystemPrompt) {
+			t.Fatal("missing main role")
+		}
+		_, tools := params["dynamicTools"]
+		if tools != fresh {
+			t.Fatal("unexpected dynamic tool registration")
+		}
+	}
+	params := textThreadParams(t.TempDir(), "model", "review")
+	if params["ephemeral"] != true || params["sandbox"] != "read-only" || params["approvalPolicy"] != "never" || len(params["dynamicTools"].([]any)) != 0 || len(params["environments"].([]any)) != 0 {
+		t.Fatal(params)
+	}
+	for _, kind := range []string{"fileChange", "commandExecution", "dynamicToolCall", "mcpToolCall", "subAgentActivity", "unknown"} {
+		if textInferenceItem(kind) {
+			t.Fatal(kind)
+		}
+	}
+}

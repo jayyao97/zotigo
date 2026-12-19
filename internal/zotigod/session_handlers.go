@@ -252,13 +252,15 @@ func (h *handler) workspaceOwningDirectory(w http.ResponseWriter, ctx context.Co
 	return workspace.ID, release, true
 }
 
+const codexProfile = "__zotigo_backend__:codex"
+
 func (h *handler) persistSession(ctx context.Context, session Session) error {
 	if h.store == nil {
 		return nil
 	}
 	storedProfile := session.ProfileName
 	if zotigoruntime.AgentKind(session.Agent) == zotigoruntime.AgentCodex {
-		storedProfile = "__zotigo_backend__:codex"
+		storedProfile = codexProfile
 	}
 	return h.store.Put(ctx, &zotigosession.Session{
 		Metadata: zotigosession.Metadata{
@@ -393,6 +395,10 @@ func (h *handler) handleSessionGet(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 
+	h.writeCurrentSession(w, r, id)
+}
+
+func (h *handler) writeCurrentSession(w http.ResponseWriter, r *http.Request, id string) {
 	session, ok := h.registry.Get(id)
 	if !ok {
 		stored, inStore, err := h.storedSession(r.Context(), id)

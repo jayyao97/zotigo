@@ -132,6 +132,25 @@ func (s *FileStore) Put(ctx context.Context, sess *Session) error {
 	return s.recordLegacyRegistryMTime(ctx)
 }
 
+// SwitchRuntime replaces provider-owned state in a single session file update.
+// The caller holds the session lock and has checked for pending input and WAL.
+// Display history, approval policy, capabilities and the catalog ID stay intact.
+func (s *FileStore) SwitchRuntime(ctx context.Context, id, runtime, profile, model, effort, handoff string) error {
+	return s.updateMetadata(ctx, id, func(sess *Session) metadataUpdatePlan {
+		sess.Agent, sess.ProfileName, sess.Model, sess.ReasoningEffort = runtime, profile, model, effort
+		sess.ConversationID, sess.BackendVersion, sess.BackendSyncVersion = "", "", 0
+		sess.BackendUpdatedAt = time.Time{}
+		sess.UpdatedAt = time.Now().UTC()
+		sess.AgentSnapshot = agent.Snapshot{State: agent.StateIdle, CreatedAt: sess.UpdatedAt}
+		sess.RuntimeHandoff = handoff
+		sess.SnapshotVersion++
+		sess.CommittedRuntimeWALID, sess.CommittedRuntimeWALSeq = "", 0
+		sess.Turns = []Turn{}
+		sess.ForkPoints = nil
+		return metadataUpdatePlan{restoreAuthoritativeOnFailure: true}
+	})
+}
+
 // UpdateProfile updates only profile metadata and restores every persisted view
 // if a derived index or legacy registry write fails.
 func (s *FileStore) UpdateProfile(ctx context.Context, id string, profileName string, updatedAt time.Time) error {

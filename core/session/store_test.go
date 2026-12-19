@@ -1180,3 +1180,25 @@ func TestFileStore_Get_BackfillsMissingTurns(t *testing.T) {
 		t.Fatalf("Expected no turns, got %d", len(loaded.Turns))
 	}
 }
+
+func TestSwitchRuntimeRestoresSourceAfterIndexFailure(t *testing.T) {
+	store, err := NewFileStore(catalogtest.NewRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	sess := &Session{Metadata: Metadata{ID: "switch-rollback", Agent: "codex", Model: "initial", ReasoningEffort: "medium", ConversationID: "source", CreatedAt: now, UpdatedAt: now}, RuntimeHandoff: "source history", SnapshotVersion: 9}
+	if err := store.Put(t.Context(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.index.close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SwitchRuntime(t.Context(), sess.ID, "zotigo", "local", "", "", "new history"); err == nil {
+		t.Fatal("expected failed switch")
+	}
+	got, err := store.Get(t.Context(), sess.ID)
+	if err != nil || got == nil || got.Agent != "codex" || got.ConversationID != "source" || got.RuntimeHandoff != sess.RuntimeHandoff || got.SnapshotVersion != 9 {
+		t.Fatalf("lost original session after failed switch: %+v %v", got, err)
+	}
+}

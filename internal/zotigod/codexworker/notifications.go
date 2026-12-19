@@ -114,6 +114,10 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			r.messageOrder = append(r.messageOrder, delta.ItemID)
 		}
 		r.trackDisplayItem(delta.ItemID, "text")
+		if delta.Delta != "" && r.firstTextMS == nil && !r.turnStarted.IsZero() {
+			elapsed := time.Since(r.turnStarted).Milliseconds()
+			r.firstTextMS = &elapsed
+		}
 		r.messages[delta.ItemID] += delta.Delta
 		r.writer.SendDelta(wire.DisplayDelta{ItemID: delta.ItemID, Role: string(protocol.RoleAssistant), PartType: string(protocol.ContentTypeText), Delta: delta.Delta, BeforeInputID: r.displayItems[delta.ItemID].beforeInputID})
 	case "item/started":
@@ -206,6 +210,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 				Content: []zotigosession.DisplayContentPart{{Type: string(protocol.ContentTypeReasoning), Text: text}},
 			})
 		case "contextCompaction":
+			r.mainState = nil
 			return r.Append(zotigosession.DisplayItem{
 				ID: completed.Item.ID, Type: zotigosession.DisplayItemContextCompacted,
 				Turn: &zotigosession.DisplayTurn{ID: completed.TurnID},
@@ -315,11 +320,17 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if usage != (protocol.Usage{}) {
 			usagePointer = &usage
 		}
+		runtime := r.turnRuntime
 		if err := r.Append(zotigosession.DisplayItem{
 			Type: itemType, Error: errorText,
-			Turn: &zotigosession.DisplayTurn{ID: r.activeTurnID, Status: status, DurationMS: duration, Usage: usagePointer},
+			Turn: &zotigosession.DisplayTurn{ID: r.activeTurnID, Status: status, Runtime: &runtime, FirstTextMS: r.firstTextMS, DurationMS: duration, Usage: usagePointer},
 		}); err != nil {
 			return err
+		}
+		if itemType == zotigosession.DisplayItemTurnCompleted {
+			r.saveMainContext()
+		} else {
+			r.mainState = nil
 		}
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, r.activeTurnID, status, r.turnModel, r.turnUsage)
 		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", r.activeTurnID, status, r.turnModel, r.activeRequestContext, r.turnUsage)

@@ -328,6 +328,10 @@ func TestCodexWorkerCloseInterruptsActiveTurnInDisplayLog(t *testing.T) {
 		store: store, app: rpc, threadID: "thread-1", activeTurnID: "turn-1", turnStarted: now,
 		messages: map[string]string{"message-1": "partial"}, messageOrder: []string{"message-1"},
 	}
+	selection := zotigosession.DisplayRuntime{Agent: "codex", Model: "example", ReasoningEffort: "high", ContextBytes: 123}
+	runtime.restoreOpenTurn([]zotigosession.DisplayItem{{Type: zotigosession.DisplayItemTurnStarted, CreatedAt: now, Turn: &zotigosession.DisplayTurn{ID: "turn-1", Runtime: &selection}}})
+	first := int64(17)
+	runtime.firstTextMS = &first
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +341,9 @@ func TestCodexWorkerCloseInterruptsActiveTurnInDisplayLog(t *testing.T) {
 	}
 	if len(items) != 2 || items[1].Type != zotigosession.DisplayItemTurnInterrupted || items[1].Turn == nil || items[1].Turn.ID != "turn-1" {
 		t.Fatalf("display items = %#v", items)
+	}
+	if turn := items[1].Turn; turn.Runtime == nil || *turn.Runtime != selection || turn.FirstTextMS == nil || *turn.FirstTextMS != first || runtime.turnModel != "example" {
+		t.Fatalf("lost interrupted turn metering: %+v", turn)
 	}
 	if got := fmt.Sprint(rpc.methods); got != "[turn/interrupt]" {
 		t.Fatalf("methods = %s", got)

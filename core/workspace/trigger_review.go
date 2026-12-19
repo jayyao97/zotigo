@@ -12,6 +12,7 @@ import (
 // TriggerReview lives in the trigger receipt. Firing either queues a normal
 // input or makes the receipt itself ready for review, in the same transaction.
 type TriggerReview struct {
+	Runtime    string          `json:"runtime,omitempty"`
 	SourceTurn string          `json:"source_turn,omitempty"`
 	Version    int             `json:"version,omitempty"`
 	Verdict    string          `json:"verdict,omitempty"`

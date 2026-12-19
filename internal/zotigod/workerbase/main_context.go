@@ -1,4 +1,4 @@
-package worker
+package workerbase
 
 import (
 	"encoding/json"
@@ -12,30 +12,35 @@ import (
 
 	"github.com/jayyao97/zotigo/core/agent/prompt"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
-	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 // The worker freezes the selected sections at admission. Steering and automatic
 // compaction in this turn must see the same values as the original input.
-type mainUserContext struct {
+type MainUserContext struct {
 	builder *prompt.UserContextBuilder
 	base    []prompt.ContextSection
 	dir     string
+	handoff string
 }
 
-func newMainUserContext(b *prompt.UserContextBuilder, dir string) *mainUserContext {
-	return &mainUserContext{b, b.ContextSections, dir}
+func NewMainUserContext(b *prompt.UserContextBuilder, dir, handoff string) *MainUserContext {
+	return &MainUserContext{builder: b, base: b.ContextSections, dir: dir, handoff: handoff}
 }
 
-func (m *mainUserContext) reset() {
+func (m *MainUserContext) Reset() {
 	m.builder.ContextSections = m.base
 	m.builder.DeferRemoval = func(key string) bool { return strings.HasPrefix(key, mainKeyPrefix) }
 }
 
 const mainKeyPrefix = "main:"
 
-func (m *mainUserContext) prepare(request wire.InputRequest, previous *prompt.UserContextState, manualCompact bool) (string, int) {
+func (m *MainUserContext) Prepare(request wire.InputRequest, previous *prompt.UserContextState, manualCompact bool) (string, int) {
 	refs := request.MainContext
+	// The handoff is fixed for this worker generation. Read it from the session
+	// so replay after a crash also works without a fresh daemon activity query.
+	if m.handoff != "" {
+		refs = append([]wire.MainReference{{Key: "handoff", Status: m.handoff}}, refs...)
+	}
 	gaps := request.MainContextGaps
 	noteErrors := make(map[string]bool)
 	var extra prompt.UserContextBuilder
@@ -55,18 +60,20 @@ func (m *mainUserContext) prepare(request wire.InputRequest, previous *prompt.Us
 		add(ref.Key, ref.Status)
 	}
 	notes := []string{"memory/USER.md", "memory/MEMORY.md", "working/CURRENT.md"}
-	if root, err := os.OpenRoot(m.dir); err == nil {
-		defer func() { _ = root.Close() }()
-		for _, name := range notes {
-			if value, err := readMainNote(root, name); err != nil && !errors.Is(err, os.ErrNotExist) {
-				noteErrors[name] = true
-			} else if value != "" {
-				add(name, value)
+	if m.dir != "" {
+		if root, err := os.OpenRoot(m.dir); err == nil {
+			defer func() { _ = root.Close() }()
+			for _, name := range notes {
+				if value, err := readMainNote(root, name); err != nil && !errors.Is(err, os.ErrNotExist) {
+					noteErrors[name] = true
+				} else if value != "" {
+					add(name, value)
+				}
 			}
-		}
-	} else {
-		for _, name := range notes {
-			noteErrors[name] = true
+		} else {
+			for _, name := range notes {
+				noteErrors[name] = true
+			}
 		}
 	}
 	// Use the builder's own digest rules to scope transient excerpts and meter
@@ -101,11 +108,14 @@ func (m *mainUserContext) prepare(request wire.InputRequest, previous *prompt.Us
 	var snapshot strings.Builder
 	for _, ref := range refs {
 		key := mainKeyPrefix + ref.Key
+		if ref.Excerpt == "" {
+			continue
+		}
 		if !ref.Requested && prior != nil && prior.Sections[key] == next.Sections[key] {
 			continue
 		}
 		if snapshot.Len() == 0 {
-			snapshot.WriteString(workerbase.SnapshotHeader)
+			snapshot.WriteString(SnapshotHeader)
 		} else {
 			snapshot.WriteByte('\n')
 		}

@@ -149,9 +149,10 @@ type itemCommandResponse struct {
 }
 
 type itemProfileResponse struct {
-	CommandID string `json:"command_id,omitempty"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to,omitempty"`
+	RuntimeChange *zotigosession.DisplayRuntimeChange `json:"runtime_change,omitempty"`
+	CommandID     string                              `json:"command_id,omitempty"`
+	From          string                              `json:"from,omitempty"`
+	To            string                              `json:"to,omitempty"`
 }
 
 type itemApprovalPolicyResponse struct {
@@ -289,7 +290,7 @@ func publicDisplayProfile(profile *zotigosession.DisplayProfileChange) *itemProf
 	if profile == nil {
 		return nil
 	}
-	return &itemProfileResponse{CommandID: profile.CommandID, From: profile.From, To: profile.To}
+	return &itemProfileResponse{CommandID: profile.CommandID, From: profile.From, To: profile.To, RuntimeChange: profile.RuntimeChange}
 }
 
 func isPublicDisplayItem(item zotigosession.DisplayItem, runtimeUpdates ...bool) bool {

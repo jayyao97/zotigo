@@ -11,6 +11,7 @@ import (
 	"github.com/jayyao97/zotigo/internal/testutil/sessionlogtest"
 
 	"github.com/bytedance/sonic"
+	"github.com/jayyao97/zotigo/core/protocol"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/codexapp"
 	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
@@ -450,5 +451,24 @@ func TestSyncCompletedCodexTurnsPersistsGeneratedImage(t *testing.T) {
 	}
 	if imageItems != 1 {
 		t.Fatalf("generated image sync was not idempotent: %d items", imageItems)
+	}
+}
+
+func TestSyncCorrectedTerminalRetainsMetering(t *testing.T) {
+	first, duration := int64(23), int64(250)
+	selection := zotigosession.DisplayRuntime{Agent: "codex", Model: "example", ReasoningEffort: "medium", ContextBytes: 400}
+	source := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{"session": {
+		{ID: "start", Sequence: 1, Type: zotigosession.DisplayItemTurnStarted, Turn: &zotigosession.DisplayTurn{ID: "turn", Runtime: &selection}},
+		{ID: "finish", Sequence: 2, Type: zotigosession.DisplayItemTurnCompleted, Turn: &zotigosession.DisplayTurn{ID: "turn", Status: "completed", Runtime: &selection, FirstTextMS: &first, Usage: &protocol.Usage{TotalTokens: 110}}},
+	}}}
+	for range 2 {
+		if err := SyncCompletedTurns(t.Context(), source, "session", time.Now(), []Turn{{ID: "turn", Status: "completed", DurationMS: &duration}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := source.Items["session"]
+	got := items[len(items)-1].Turn
+	if len(items) != 3 || got.Runtime == nil || *got.Runtime != selection || got.FirstTextMS == nil || *got.FirstTextMS != first || got.Usage == nil || got.Usage.TotalTokens != 110 || got.DurationMS != duration {
+		t.Fatalf("correction: %d %+v", len(items), got)
 	}
 }
