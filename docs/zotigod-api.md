@@ -1721,6 +1721,12 @@ omitting `notify` requests a completion report by default. Set `notify=false`
 for explicit silence. A condition alone requests a report only on a confirmed
 match. Combining a condition with `notify=false` fails before dispatch.
 Standalone queue watches and callbacks still require explicit `notify=true`.
+Use explicit `notify=true` for requested or promised reports. Only a new
+unconditional delegation with omitted `notify` allows duplicate suppression.
+The tool-free reviewer must see direct steering in every watched turn and
+return `VERIFIED` followed by `NO_ALERT` and a nonempty explanation confirming
+an already acknowledged outcome. A valid assessment without that decision
+still reports. Existing tasks keep their original behavior.
 Retries preserve the journaled choice, including a missing flag in an old
 journal (silent). Grouped parts and attachments use the task's saved choice.
 Explicit notification settings that conflict with a group are rejected
@@ -1771,6 +1777,15 @@ delivery. One receipt per reviewed batch carries `review.notification`
 an assistant message when the main conversation is idle. This creates no
 user input, foreground turn, tool authorization or extra inference. The board
 retains the verdict whether or not a message was delivered.
+
+Recent session references label the latest turn with `origin`,
+`user_participated` and `last_user_message_at` when available. An exact
+Main Agent dispatch can include `task_id` and `task_version`. A separate
+`previous_main_task` references earlier work in the same session, and
+`original_origin` records proven Main Agent creation. These optional facts
+are limited to recent visible history. They confer no authority and do
+not create watches or retroactively alter delivery.
+
 Steering and schedule delivery retain their existing behavior.
 The daemon rejects deletion and delete previews of the reserved home project
 and workspace with HTTP 409. Disabling Main waits for admitted workspace

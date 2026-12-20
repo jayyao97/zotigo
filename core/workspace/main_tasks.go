@@ -11,17 +11,18 @@ import (
 // Task versions are immutable. The input that created a revision can differ
 // from the turn that sent a particular part of it to an executor.
 type MainTask struct {
-	ID          string    `json:"id"`
-	Version     int       `json:"version"`
-	SourceTurn  string    `json:"source_turn"`
-	Instruction string    `json:"instruction,omitempty"`
-	Goal        string    `json:"goal"`
-	Acceptance  string    `json:"acceptance,omitempty"`
-	Notify      bool      `json:"notify,omitempty"`
-	NotifyWhen  string    `json:"notify_when,omitempty"`
-	State       string    `json:"state"`
-	CreatedAt   time.Time `json:"created_at"`
-	Operation   string    `json:"operation"`
+	ID              string    `json:"id"`
+	Version         int       `json:"version"`
+	SourceTurn      string    `json:"source_turn"`
+	Instruction     string    `json:"instruction,omitempty"`
+	Goal            string    `json:"goal"`
+	Acceptance      string    `json:"acceptance,omitempty"`
+	Notify          bool      `json:"notify,omitempty"`
+	NotifyByDefault bool      `json:"notify_by_default,omitempty"`
+	NotifyWhen      string    `json:"notify_when,omitempty"`
+	State           string    `json:"state"`
+	CreatedAt       time.Time `json:"created_at"`
+	Operation       string    `json:"operation"`
 }
 
 func (t MainTask) Current(r *TriggerReview) bool {

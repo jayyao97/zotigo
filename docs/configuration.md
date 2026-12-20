@@ -95,6 +95,12 @@ excerpts on first sight, changes or a matching query. It keeps these
 automatic excerpts and review text transient. Explicit tool results and
 assistant replies can still quote them in the conversation.
 
+Recent activity distinguishes who started the latest turn from whether you
+joined it. For example, you can steer a delegated turn or start a new one in
+the same session. When available, a previous assignment appears separately.
+A follow-up can concern different work. It does not reopen the assignment,
+trigger a new review or tell Main Agent that you saw the result.
+
 **Update session summaries automatically** is optional. After 30 seconds of
 inactivity, the summary model receives the previous summary and a bounded
 selection of new dialogue. It defaults to the main model. No historical
@@ -147,6 +153,11 @@ With automatic review enabled, new tasks delegated to a new or existing
 session report back by default. Ask for silence or give a condition such as
 “only tell me if the checks fail”. Silent tasks still receive a review.
 Conditional reports require an explicit match from the reviewer.
+If you leave reporting at its default and acknowledge the same result while
+steering a delegated turn, the reviewer can skip a duplicate verified update.
+This requires visible user input in every part of the batch. Explicit report
+requests and unresolved decisions still get a report under the usual review
+and delivery rules.
 Each matching batch posts one message
 in the main conversation, even if you have left it. A busy conversation
 receives the message when idle. Delivery survives daemon restarts and

@@ -117,7 +117,7 @@ func initTask(c sessionToolCaller, req wire.RuntimeToolRequest, in followUpInput
 	if goal == "" {
 		goal = reviewText(in.OnFire, 2048)
 	}
-	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: string(in.NotifyWhen), State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
+	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyByDefault: in.notifyByDefault, NotifyWhen: string(in.NotifyWhen), State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
 }
 
 // External callback bodies are only returned for an explicit lookup by the
@@ -183,6 +183,9 @@ func (h *handler) taskReceipt(ctx context.Context, tr workspace.Trigger, out map
 			out["notification_status"] = "conditional"
 		default:
 			out["notification_status"] = "requested"
+			if task.NotifyByDefault {
+				out["notification_hint"] = "Automatic review may skip a duplicate verified result already acknowledged by the user in the delegated turn."
+			}
 		}
 	}
 	return out
@@ -231,7 +234,8 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 	default:
 		return empty, errors.New("choose revise, cancel or close")
 	}
-	next := workspace.MainTask{ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: string(in.NotifyWhen), Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
+	byDefault := current.NotifyByDefault && in.NotifyOverride == nil && in.NotifyWhen == ""
+	next := workspace.MainTask{NotifyByDefault: byDefault, ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: string(in.NotifyWhen), Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
 	saved, err := h.catalog.ReviseMainTask(ctx, c.SessionID, next)
 	saved.Instruction, saved.Operation = "", ""
 	return saved, err

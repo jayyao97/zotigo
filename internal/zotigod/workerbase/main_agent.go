@@ -6,7 +6,7 @@ import _ "embed"
 // which is copied to execution sessions and compared for delegated writes.
 const MainSessionID = "sess_main_agent"
 
-const dispatchReportHelp = "New tasks report completion in this chat by default after automatic review. Use notify=false for explicit silence or notify_when to report only if the condition is met. If review is unavailable, tell the user only the board updates."
+const dispatchReportHelp = "New tasks report completion in this chat by default after automatic review. Set notify=true for a promised report. Omission allows skipping a verified duplicate the user already acknowledged. Use notify=false for explicit silence or notify_when to report only if the condition is met. If review is unavailable, tell the user only the board updates."
 
 //go:embed main_agent.md
 var MainSystemPrompt string
@@ -25,7 +25,7 @@ func MainSessionTools() []RuntimeToolSpec {
 				props[k] = v
 			}
 			if specs[i].Name == "create_session" || specs[i].Name == "send_session_message" {
-				props["notify"] = map[string]any{"type": "boolean", "default": true, "description": "New task only. Defaults to true for an in-chat completion report after review. Set false when the user explicitly wants silence. Omit when attaching to an existing task."}
+				props["notify"] = map[string]any{"type": "boolean", "default": true, "description": "New task only. Defaults to true for an in-chat completion report after review. Set true for a requested or promised report. Omission allows skipping verified duplicates acknowledged in that turn. Set false when the user explicitly wants silence. Omit when attaching to an existing task."}
 				props["notify_when"].(map[string]any)["description"] = "Preserve the user's condition. Only report if the reviewer confirms it. Omit notify or set it true. Never combine with notify=false."
 			}
 		}

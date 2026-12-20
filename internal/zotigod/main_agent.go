@@ -452,7 +452,8 @@ const mainBatchWindow = 3 * time.Second
 
 // The original tool call ID also keys the watch. Replaying a successful
 // dispatch can repair a missing watch without submitting the task twice.
-func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest, input sessionToolWriteInput, result any) {
+func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest, op sessionToolOperation, result any) {
+	input := op.Input
 	receipt, ok := result.(map[string]any)
 	if !ok || (receipt["status"] != "accepted" && receipt["status"] != "queued") {
 		return
@@ -470,7 +471,7 @@ func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCalle
 	if title == "" {
 		title = boundedToolText(strings.Join(strings.Fields(goal), " "), 120)
 	}
-	handoff := followUpInput{taskInput: input.taskInput, Title: title, OnFire: goal, DeliveryMode: "queue", TTL: 604800}
+	handoff := followUpInput{notifyByDefault: op.NotifyByDefault, taskInput: input.taskInput, Title: title, OnFire: goal, DeliveryMode: "queue", TTL: 604800}
 	value, _, err := h.registerTrigger(ctx, caller, request, handoff, workspace.Trigger{WatchSessionID: id, BoundCommandID: command, WatchCommandID: command})
 	if err != nil {
 		receipt["review_error"] = "Could not register the review. The original dispatch is still valid."

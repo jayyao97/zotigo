@@ -705,6 +705,7 @@ type sessionToolWriteInput struct {
 }
 
 type sessionToolOperation struct {
+	NotifyByDefault      bool                     `json:"notify_by_default,omitempty"`
 	AllowStricterTarget  bool                     `json:"allow_stricter_target,omitempty"`
 	TargetApprovalPolicy agent.ApprovalPolicy     `json:"target_approval_policy,omitempty"`
 	Destination          string                   `json:"destination,omitempty"`
@@ -896,6 +897,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		operation = existing
 	} else if errors.Is(err, os.ErrNotExist) {
 		// Even an interrupted legacy write must retain its equality requirement.
+		operation.NotifyByDefault = defaultReport && input.NotifyWhen == ""
 		operation.AllowStricterTarget = main && request.Name == "send_message"
 		entries, readErr := os.ReadDir(dir)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -917,7 +919,7 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		// All accepted and queued paths, including retries, use the durable choice.
 		defer func() {
 			if err == nil {
-				h.trackMainDispatch(ctx, caller, request, operation.Input, result)
+				h.trackMainDispatch(ctx, caller, request, operation, result)
 			}
 		}()
 	}

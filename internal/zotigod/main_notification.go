@@ -11,26 +11,42 @@ import (
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
-// An unconditional request needs no second decision from the reviewer.
-// Conditional reports require an explicit match, even on malformed output.
-func reviewNotification(task workspace.MainTask, summary string) (string, string) {
+// Never let participation in one part silence an unrelated part. Older
+// journals and explicit requests have no default-report marker.
+func canSkipDuplicate(task workspace.MainTask, events []reviewEvidence) bool {
+	if !task.NotifyByDefault || !task.Notify || task.NotifyWhen != "" || len(events) == 0 {
+		return false
+	}
+	for _, e := range events {
+		if e.Origin != "main_agent" || !e.Direct || !e.hasUserText || e.Outcome != string(session.DisplayItemTurnCompleted) {
+			return false
+		}
+	}
+	return true
+}
+
+// Conditional reports need an explicit match. Default reports go through
+// unless review explicitly confirms an acknowledged, verified duplicate.
+func reviewNotification(task workspace.MainTask, verdict, summary string, checkDuplicate bool) (string, string) {
 	if !task.Notify || summary == "" {
 		return summary, ""
 	}
-	if task.NotifyWhen == "" {
-		return summary, "pending"
-	}
 	line, body, _ := strings.Cut(summary, "\n")
-	body = strings.TrimSpace(body)
-	if body != "" {
-		switch strings.TrimSpace(line) {
-		case "ALERT":
-			return body, "pending"
-		case "NO_ALERT":
+	line, body = strings.TrimSpace(line), strings.TrimSpace(body)
+	if line == "ALERT" || line == "NO_ALERT" {
+		if body == "" {
+			// A decision alone is not a report. Keep it on the board.
+			return summary, "suppressed"
+		}
+		if line == "NO_ALERT" && (task.NotifyWhen != "" || (checkDuplicate && verdict == "VERIFIED")) {
 			return body, "suppressed"
 		}
+		return body, "pending"
 	}
-	return summary, "suppressed"
+	if task.NotifyWhen != "" {
+		return summary, "suppressed"
+	}
+	return summary, "pending"
 }
 
 // A report is an assistant message, not an input. The eventing log wakes

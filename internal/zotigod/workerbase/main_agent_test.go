@@ -22,7 +22,7 @@ func TestMainDispatchReportContract(t *testing.T) {
 			t.Fatalf("incomplete %s schema: %v", spec.Name, props)
 		}
 		for _, text := range []string{spec.Description, MainSystemPrompt, SessionGuidance(MainSessionID)} {
-			for _, term := range []string{"by default", "notify=false", "notify_when", "review", "only the board"} {
+			for _, term := range []string{"by default", "notify=true", "acknowledged", "notify=false", "notify_when", "review", "only the board"} {
 				if !strings.Contains(text, term) {
 					t.Errorf("%s lacks %q in %s", spec.Name, term, text)
 				}

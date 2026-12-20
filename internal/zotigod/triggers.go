@@ -74,6 +74,7 @@ func requireLocalUserTurn(caller sessionToolCaller) error {
 }
 
 type followUpInput struct {
+	notifyByDefault bool
 	taskInput
 	Title        string `json:"title"`
 	OnFire       string `json:"on_fire"`
