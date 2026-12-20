@@ -1736,7 +1736,7 @@ match. Combining a condition with `notify=false` fails before dispatch.
 Standalone queue watches and callbacks still require explicit `notify=true`.
 Use explicit `notify=true` for requested or promised reports. Only a new
 unconditional delegation with omitted `notify` allows duplicate suppression.
-The tool-free reviewer must see direct steering in every watched turn and
+The reviewer must see direct steering in every watched turn and
 return `VERIFIED` followed by `NO_ALERT` and a nonempty explanation confirming
 an already acknowledged outcome. A valid assessment without that decision
 still reports. Existing tasks keep their original behavior.
@@ -1782,7 +1782,14 @@ returns current evidence including bounded untrusted callback excerpts.
 Queue-mode watches and callbacks for this session persist review receipts
 instead of foreground inputs. The serial consumer waits three seconds from
 the oldest event and considers up to 16 receipts, grouping by task ID, version,
-workspace and policy. The tool-free review has a 90-second deadline.
+workspace and policy. Review has a 90-second deadline. For truncated
+dialogue only, the isolated reviewer can call `read_session` with the
+supplied `session_id`, `message_sequence` and optional byte `text_offset`.
+The daemon checks each reference against the current batch and revalidates
+access. Each page returns a single text row of up to 32 KiB with an optional
+`next_text_offset`. The reviewer can continue to the end of the message
+within the review deadline and model context window. The daemon records
+usage without imposing a token or read-count limit.
 When `notify=true`, the review explanation doubles as the in-chat report.
 For conditional requests, only an explicit match from the reviewer permits
 delivery. One receipt per reviewed batch carries `review.notification`

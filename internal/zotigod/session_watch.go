@@ -147,25 +147,31 @@ func indexedWatchInput(ctx context.Context, read *session.FileStore, id, command
 	return nil, nil
 }
 
-// Queue rows retain the ID of their dispatched batch. Read its root turn's
-// latest terminal because Codex sync can append a corrected outcome.
-func (h *handler) watchTerminal(ctx context.Context, id, command string) (*session.DisplayItem, error) {
+// Queue rows retain the ID of their dispatched batch. Use the same input
+// boundary for terminal lookup and review dialogue.
+func (h *handler) watchCommand(ctx context.Context, id, command string) (string, error) {
 	if command == "" {
 		var err error
 		command, err = h.submittedWatchCommand(ctx, id, true)
 		if err != nil || command == "" {
-			return nil, err
+			return "", err
 		}
 	}
 	row, err := h.catalog.QueuedInputByID(ctx, id, command)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if row != nil {
-		if row.BatchID == "" {
-			return nil, nil
-		}
-		command = row.BatchID
+		return row.BatchID, nil
+	}
+	return command, nil
+}
+
+// Read the latest terminal because Codex sync can append a corrected outcome.
+func (h *handler) watchTerminal(ctx context.Context, id, command string) (*session.DisplayItem, error) {
+	command, err := h.watchCommand(ctx, id, command)
+	if err != nil || command == "" {
+		return nil, err
 	}
 	read, indexed := h.store.(*session.FileStore)
 	var turn string

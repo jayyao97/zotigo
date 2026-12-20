@@ -315,9 +315,17 @@ func TestMainAgentLongTurnOrigin(t *testing.T) {
 				t.Fatalf("channel=%v dialogue=%v err=%v", channel, a.Dialogue, err)
 			}
 		}
-		evidence, err := h.reviewEvidence(ctx, workspace.Trigger{SessionID: m.SessionID, WatchSessionID: o.SessionID, Review: &workspace.TriggerReview{}}, &terminal)
+		tr := workspace.Trigger{SessionID: m.SessionID, WatchSessionID: o.SessionID, BoundCommandID: "session_tool:source:call", Review: &workspace.TriggerReview{}}
+		evidence, err := h.reviewEvidence(ctx, tr, &terminal)
 		if channel != (err != nil) || (!channel && (len(evidence.Messages) != 4 || !evidence.Direct || evidence.hasUserText)) {
 			t.Fatalf("channel=%v evidence=%v err=%v", channel, evidence, err)
+		}
+		if channel {
+			add(session.DisplayItem{ID: "later", Type: session.DisplayItemUserMessage})
+			correction := add(session.DisplayItem{Type: session.DisplayItemTurnCompleted, Turn: terminal.Turn})
+			if _, err := h.reviewEvidence(ctx, tr, &correction); err == nil {
+				t.Fatal("a later local turn exposed the channel terminal")
+			}
 		}
 	}
 }

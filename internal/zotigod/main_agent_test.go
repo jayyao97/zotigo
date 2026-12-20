@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jayyao97/zotigo/core/protocol"
 	"github.com/jayyao97/zotigo/core/session"
@@ -181,6 +182,212 @@ func TestMainAgentSettings(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatal("unexpected model call")
+	}
+}
+
+func TestMainReviewReportEvidence(t *testing.T) {
+	const scope = "统计范围：仅本周已完成任务"
+	table := "|排名|项目|\n|---|---|\n" + strings.Repeat("|1|模拟项目|\n", 160) + "|2|末行项目|\n"
+	for _, tc := range []struct {
+		name, report, terminal, verdict string
+	}{
+		{"complete", table + scope, "", "verified"},
+		{"many pages", strings.Repeat(table, 50) + scope, "", "verified"},
+		{"terminal only", "", table + scope, "verified"},
+		{"duplicate", table + scope, table + scope, "verified"},
+		{"missing scope", table, "", "uncertain"},
+		{"no report", "", "", "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Messages []json.RawMessage
+					Tools    []struct{ Function struct{ Name string } }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) < 2 {
+					t.Errorf("unexpected review request: %v", err)
+					return
+				}
+				call := calls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				wantRead := tc.report != "" || tc.terminal != ""
+				if strings.Contains(string(req.Messages[1]), "unrelated") || strings.Contains(string(req.Messages[1]), "末行项目") {
+					t.Error("initial evidence exposed unrelated text or the full report")
+				}
+				reply := "UNCERTAIN\nMissing evidence."
+				if wantRead {
+					var input struct{ Content []struct{ Text string } }
+					var events []reviewEvidence
+					if len(req.Tools) != 1 || req.Tools[0].Function.Name != "zotigo_read_session" ||
+						json.Unmarshal(req.Messages[1], &input) != nil || len(input.Content) != 1 ||
+						json.Unmarshal([]byte(input.Content[0].Text), &events) != nil || len(events) != 1 || len(events[0].Messages) != 2 {
+						t.Errorf("missing scoped read or duplicate evidence: %s", req.Messages[1])
+						return
+					}
+					row := events[0].Messages[1]
+					if !row.Truncated || row.Sequence == 0 || events[0].SessionID == "" {
+						t.Error("missing continuation reference")
+					}
+					var full strings.Builder
+					var page toolHistoryItem
+					for i := 3; i < len(req.Messages); i += 2 {
+						var tool struct{ Role, Content string }
+						page = toolHistoryItem{}
+						if json.Unmarshal(req.Messages[i], &tool) != nil || tool.Role != "tool" ||
+							json.Unmarshal([]byte(tool.Content), &page) != nil || page.TextOffset != full.Len() || page.Text == "" {
+							t.Errorf("invalid review page at byte %d", full.Len())
+							return
+						}
+						full.WriteString(page.Text)
+					}
+					if call == 1 || page.NextTextOffset != nil {
+						if call > 1 && *page.NextTextOffset != full.Len() {
+							t.Error("wrong continuation offset")
+							return
+						}
+						args := fmt.Sprintf("{\"session_id\":%q,\"message_sequence\":%d,\"text_offset\":%d}", events[0].SessionID, row.Sequence, full.Len())
+						fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call%d\",\"type\":\"function\",\"function\":{\"name\":\"zotigo_read_session\",\"arguments\":%q}}]}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"total_tokens\":40000}}\n\ndata: [DONE]\n\n", call, args)
+						return
+					}
+					want := tc.report
+					if want == "" {
+						want = tc.terminal
+					}
+					if full.String() != want {
+						t.Errorf("expected %d bytes, received %d", len(want), full.Len())
+					}
+					if strings.HasSuffix(full.String(), table+scope) {
+						reply = "VERIFIED\nRanking and scope present."
+					}
+				} else if len(req.Tools) != 0 {
+					t.Error("no readable evidence, yet tools available")
+				}
+				fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":21}}\n\ndata: [DONE]\n\n", reply)
+			}))
+			defer server.Close()
+			ctx := t.Context()
+			h, main, child := mainFixture(t, server.URL)
+			add := func(item session.DisplayItem) {
+				t.Helper()
+				if _, err := h.store.AppendDisplayItem(ctx, child.SessionID, item); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other := session.DisplayItem{Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{{Type: "text", Text: "unrelated " + scope}}}
+			add(other)
+			add(session.DisplayItem{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: child.TurnID}})
+			// The watch tracks the original queue ID, while the log records the batch ID.
+			if err := h.catalog.QueueInput(ctx, child.SessionID, "queued", []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.catalog.ClaimQueuedInputs(ctx, child.SessionID, "report", false); err != nil {
+				t.Fatal(err)
+			}
+			add(session.DisplayItem{ID: "report", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, TurnID: "watched", Text: "report"}})
+			handoff := followUpInput{Title: "Report", OnFire: "Verify ranking and scope", TTL: 3600, DeliveryMode: "queue"}
+			if _, _, err := h.registerTrigger(ctx, main, wire.RuntimeToolRequest{CallID: "report"}, handoff, workspace.Trigger{WatchSessionID: child.SessionID, BoundCommandID: "queued"}); err != nil {
+				t.Fatal(err)
+			}
+			add(session.DisplayItem{Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{
+				{Type: "image", Text: "unrelated"}, {Type: "text", Text: tc.report},
+				{Type: "reasoning", Text: "unrelated"}, {Type: "tool_result", Text: "unrelated"},
+			}})
+			other.Turn = &session.DisplayTurn{ID: "different"}
+			add(other)
+			end := session.DisplayItem{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: "watched", LastAgentMessage: tc.terminal}}
+			add(end)
+			add(session.DisplayItem{ID: "later", Type: session.DisplayItemUserMessage, Content: other.Content})
+			other.Turn = nil
+			for range 25 {
+				add(other)
+			}
+			add(end) // A corrected terminal must not pull in the next assignment.
+			add(other)
+			h.reconcileSessionWatches(ctx, child.SessionID)
+			batch, err := h.catalog.NextReviewBatch(ctx, main.SessionID)
+			if err != nil || len(batch) != 1 {
+				t.Fatal(batch, err)
+			}
+			if err = h.processMainBatch(ctx, batch); err != nil || batch[0].Review.Verdict != tc.verdict {
+				t.Fatalf("want %s, got %+v, %v", tc.verdict, batch[0].Review, err)
+			}
+			if len(tc.report) > 4*toolHistoryPageBytes && calls.Load() < 6 {
+				t.Fatal("expected at least five reads before the verdict")
+			}
+			if r := batch[0].Review; r.Calls != int(calls.Load()) || r.Usage == nil || r.Usage.TotalTokens != 21+40000*(r.Calls-1) {
+				t.Fatalf("wrong review metering: %+v", r)
+			}
+		})
+	}
+}
+
+func TestMainReviewReadScope(t *testing.T) {
+	h, main, child := mainFixture(t, "http://127.0.0.1:1")
+	ctx := t.Context()
+	tr, _, err := h.registerTrigger(ctx, main, wire.RuntimeToolRequest{CallID: "scope"},
+		followUpInput{Title: "report", OnFire: "verify", TTL: 3600, DeliveryMode: "queue"},
+		workspace.Trigger{WatchSessionID: child.SessionID, BoundCommandID: "input"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := strings.Repeat("数据<&>", 2000) + "范围"
+	row, err := h.store.AppendDisplayItem(ctx, child.SessionID, session.DisplayItem{
+		Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{
+			{Type: "text", Text: report}, {Type: "reasoning", Text: "secret"},
+			{Type: "tool_call", Text: "secret"}, {Type: "image", Text: "private caption"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := h.store.AppendDisplayItem(ctx, child.SessionID, session.DisplayItem{Type: session.DisplayItemTurnCompleted, Turn: &session.DisplayTurn{ID: child.TurnID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordTerminal(tr, &end)
+	event, err := h.reviewEvidence(ctx, tr, &end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := h.reviewReader([]workspace.Trigger{tr}, []reviewEvidence{event})
+	if reader == nil {
+		t.Fatal("missing read_session")
+	}
+	args := func(id string, seq uint64, offset int) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf("{\"session_id\":%q,\"message_sequence\":%d,\"text_offset\":%d}", id, seq, offset))
+	}
+	first := args(child.SessionID, row.Sequence, 0)
+	for _, invalid := range []json.RawMessage{
+		args(main.SessionID, row.Sequence, 0), args(child.SessionID, end.Sequence, 0),
+		args(child.SessionID, row.Sequence, 1), args(child.SessionID, row.Sequence, -1),
+		json.RawMessage(strings.TrimSuffix(string(first), "}") + ",\"include_tools\":true}"),
+	} {
+		if text, err := reader(ctx, invalid); err == nil || text != "" {
+			t.Fatalf("invalid arguments accepted: %s", invalid)
+		}
+	}
+	var full strings.Builder
+	for offset := 0; ; {
+		data, err := reader(ctx, args(child.SessionID, row.Sequence, offset))
+		var page toolHistoryItem
+		if err != nil || len(data) > toolHistoryPageBytes || json.Unmarshal([]byte(data), &page) != nil || !utf8.ValidString(page.Text) || page.TextOffset != offset {
+			t.Fatalf("page at %d: %v", offset, err)
+		}
+		full.WriteString(page.Text)
+		if page.NextTextOffset == nil {
+			break
+		}
+		offset = *page.NextTextOffset
+	}
+	if full.String() != report {
+		t.Fatal("lost text or leaked hidden content")
+	}
+	if _, err := h.catalog.SetSessionArchived(ctx, child.SessionID, true); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := reader(ctx, first); err == nil || text != "" {
+		t.Fatal("archived session remained readable")
 	}
 }
 
