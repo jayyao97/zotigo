@@ -29,14 +29,15 @@ const (
 )
 
 type workerRegistry struct {
-	mu           sync.Mutex
-	workers      map[string]*workerConnection
-	waiters      map[string][]chan struct{}
-	onDisconnect func(string, string)
-	onMessage    func(string, string, wire.Message)
-	pingInterval time.Duration
-	pongWait     time.Duration
-	approvalWait time.Duration
+	onMainContext func([]wire.MainReference)
+	mu            sync.Mutex
+	workers       map[string]*workerConnection
+	waiters       map[string][]chan struct{}
+	onDisconnect  func(string, string)
+	onMessage     func(string, string, wire.Message)
+	pingInterval  time.Duration
+	pongWait      time.Duration
+	approvalWait  time.Duration
 }
 
 func newWorkerRegistry() *workerRegistry {
@@ -470,6 +471,9 @@ func (r *workerRegistry) BeginInput(sessionID string, request wire.InputRequest)
 		worker.inputRequests = make(map[string]*workerInputSubmission)
 	}
 	submission := &workerInputSubmission{worker: worker, requestID: request.RequestID, waiter: waiter}
+	if sessionID == workerbase.MainSessionID {
+		submission.refs = request.MainContext
+	}
 	worker.inputRequests[request.RequestID] = submission
 	worker.waitersMu.Lock()
 	worker.inputWaiters[request.RequestID] = waiter
@@ -530,6 +534,9 @@ func (r *workerRegistry) finishInput(worker *workerConnection, requestID string,
 		})
 	}
 	r.mu.Unlock()
+	if command != nil && command.MainContextApplied && command.Type == wire.CommandMessage && len(submission.refs) > 0 && r.onMainContext != nil {
+		r.onMainContext(submission.refs)
+	}
 	submission.finish()
 	if inputStopWaiter != nil {
 		close(inputStopWaiter)
@@ -723,6 +730,7 @@ func (c *workerConnection) resolveInteraction(result wire.InteractionResult) {
 }
 
 type workerInputSubmission struct {
+	refs      []wire.MainReference
 	worker    *workerConnection
 	requestID string
 	waiter    chan wire.InputResult

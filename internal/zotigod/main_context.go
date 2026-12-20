@@ -29,8 +29,10 @@ func (h *handler) mainPollInterval() time.Duration {
 type activityExcerpt struct {
 	workspace.SessionActivity
 	sessionOrigin
-	Dialogue  []string `json:"dialogue,omitempty"`
-	Truncated bool     `json:"partial,omitempty"`
+	turnID     string
+	localInput bool
+	Dialogue   []string `json:"dialogue,omitempty"`
+	Truncated  bool     `json:"partial,omitempty"`
 }
 
 type sessionOrigin struct {
@@ -203,6 +205,9 @@ func (h *handler) activityExcerpt(ctx context.Context, v workspace.SessionActivi
 		return a, errors.New("missing terminal cursor")
 	}
 	end := terminal.Items[0]
+	if end.Turn != nil {
+		a.turnID = end.Turn.ID
+	}
 	switch end.Type {
 	case session.DisplayItemTurnCompleted, session.DisplayItemTurnFailed, session.DisplayItemTurnInterrupted:
 		a.Outcome = end.Type
@@ -233,6 +238,9 @@ func (h *handler) activityExcerpt(ctx context.Context, v workspace.SessionActivi
 			continue
 		}
 		a.observe(item, end.Turn)
+		if item.Type == session.DisplayItemUserMessage {
+			a.localInput = item.Command != nil && item.Command.Type == wire.CommandMessage && a.Origin == "direct_user"
+		}
 		if item.Type != session.DisplayItemUserMessage && item.Type != session.DisplayItemSteeringMessage && item.Type != session.DisplayItemAssistantMessage {
 			continue
 		}
@@ -357,6 +365,17 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 	}
 	query := strings.ToLower(request.Command.Message.Text)
 	matched := make(map[string]bool)
+	unseen := make(map[string]bool)
+	if settings := h.mainSettings(); settings.ContextEnabled && !settings.ContextSince.IsZero() {
+		// Give older unseen updates a bounded route past a busy recent list.
+		if updates, err := h.catalog.ForegroundInbox(ctx, settings.ContextSince, 2); err == nil {
+			for i := len(updates) - 1; i >= 0; i-- {
+				entry := updates[i].SessionActivity
+				unseen[entry.ID] = true
+				recent = append([]workspace.SessionActivity{entry}, recent...)
+			}
+		}
+	}
 	// Prefer a named project or an older matching summary over unrelated noise.
 	for _, word := range strings.FieldsFunc(request.Command.Message.Text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		if len([]rune(word)) < 2 || len(word) > 96 {
@@ -473,6 +492,13 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 			add("task:"+key, status, detail, mentionsMainSource(query, t.ID, t.Review.TaskID, t.WatchSessionID, t.Title), 1800)
 		}
 	}
+	// Display-only reminders live outside either provider thread. Include
+	// the actual question so "the second one" resolves on the next turn.
+	if !h.mainSettings().InboxSince.IsZero() {
+		for _, item := range h.recentInboxReports(ctx) {
+			add("reminder:"+item.ID, map[string]string{"delivered": item.ID}, map[string]string{"already_delivered": projectHistoryItem(item, false).Text}, true, 6400)
+		}
+	}
 	seen := map[string]bool{}
 	var excerpts []activityExcerpt
 	for _, v := range recent {
@@ -487,7 +513,7 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 		v.Project = reviewText(v.Project, 100)
 		v.Workspace = reviewText(v.Workspace, 100)
 		v.Title = reviewText(v.Title, 120)
-		if a, err := h.activityExcerpt(ctx, v, time.Time{}); err == nil {
+		if a, err := h.foregroundExcerpt(ctx, v); err == nil {
 			for _, t := range dispatches {
 				a.linkDispatch(t)
 			}
@@ -496,7 +522,18 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 			gaps["session:"+v.ID] = true
 		}
 	}
-	sort.SliceStable(excerpts, func(i, j int) bool { return excerpts[i].Direct && !excerpts[j].Direct })
+	priority := func(a activityExcerpt) int {
+		switch {
+		case matched[a.ID]:
+			return 3
+		case unseen[a.ID]:
+			return 2
+		case a.Direct:
+			return 1
+		}
+		return 0
+	}
+	sort.SliceStable(excerpts, func(i, j int) bool { return priority(excerpts[i]) > priority(excerpts[j]) })
 	for _, a := range excerpts {
 		status := struct {
 			sessionOrigin
@@ -504,7 +541,7 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 			Through    uint64 `json:"through"`
 			Summarized uint64 `json:"summarized_through"`
 		}{a.sessionOrigin, a.ID, a.Sequence, a.Summarized}
-		add("session:"+a.ID, status, a, matched[a.ID] || mentionsMainSource(query, a.ID, a.Project, a.Workspace, a.Title), 8192)
+		add("session:"+a.ID, status, a, unseen[a.ID] || matched[a.ID] || mentionsMainSource(query, a.ID, a.Project, a.Workspace, a.Title), 8192)
 	}
 }
 
@@ -555,12 +592,27 @@ func (h *handler) summarizeNext(ctx context.Context, now time.Time) (bool, error
 	}
 	start := time.Now()
 	var result workspace.TriggerReview
+	screen := settings.inboxActive() && a.localInput && a.turnID != "" && !a.started.Before(settings.InboxSince)
+	if screen {
+		tracked, checkErr := h.catalog.MainSessionTracked(run, workerbase.MainSessionID, v.ID, a.turnID)
+		screen = checkErr == nil && !tracked
+	}
 	if len(a.Dialogue) > 0 {
-		result = h.generateContext(run, settings, a)
+		result = h.generateContext(run, settings, a, screen)
 	}
 	receipt := workspace.ContextReceipt{SessionID: v.ID, Sequence: v.Sequence, Finished: time.Now().UTC(), Duration: time.Since(start).Milliseconds(), Model: result.Model, Calls: result.Calls, Usage: result.Usage, Error: result.Error}
 	if result.Error != "" {
 		result.Summary = ""
+	} else if screen {
+		line, body, _ := strings.Cut(strings.TrimSpace(result.Summary), "\n")
+		switch strings.TrimSpace(line) {
+		case "ATTENTION", "MEMORY":
+			result.Summary = strings.TrimSpace(body)
+			receipt.Attention = strings.TrimSpace(line) == "ATTENTION" && result.Summary != "" && run.Err() == nil
+		}
+	}
+	if result.Summary != "" {
+		h.warmExcerpt(run, v, settings)
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer stop()
@@ -575,7 +627,7 @@ func (h *handler) summarizeNext(ctx context.Context, now time.Time) (bool, error
 	return true, err
 }
 
-func (h *handler) generateContext(ctx context.Context, settings mainSettings, a activityExcerpt) workspace.TriggerReview {
+func (h *handler) generateContext(ctx context.Context, settings mainSettings, a activityExcerpt, screen bool) workspace.TriggerReview {
 	main, err := h.store.Get(ctx, workerbase.MainSessionID)
 	if err != nil {
 		return workspace.TriggerReview{Error: "profile"}
@@ -592,5 +644,9 @@ func (h *handler) generateContext(ctx context.Context, settings mainSettings, a 
 	if err != nil {
 		return workspace.TriggerReview{Error: "context"}
 	}
-	return h.runMainInference(ctx, model, contextInstructions, string(data))
+	instructions := contextInstructions
+	if screen {
+		instructions += inboxScreenInstructions
+	}
+	return h.runMainInference(ctx, model, instructions, string(data))
 }

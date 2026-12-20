@@ -150,6 +150,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest) (w
 	if err := r.startMessageTurnWithContext(ctx, stored.ID, stored.Sequence, stored.Message, request); err != nil {
 		return wire.Command{}, err
 	}
+	stored.MainContextApplied = r.mainContext != nil && len(request.MainContext) > 0 && !isCompactCommand(stored.Message)
 	return stored, nil
 }
 

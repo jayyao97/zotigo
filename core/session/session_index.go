@@ -114,6 +114,14 @@ func (i *sessionIndex) delete(ctx context.Context, id string) error {
 	if _, err := tx.ExecContext(ctx, "UPDATE main_context_runs SET summary='' WHERE session_id=? AND summary<>''", id); err != nil {
 		return fmt.Errorf("remove session summary: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM main_inbox WHERE session_id=?", id); err != nil {
+		return fmt.Errorf("remove session inbox cursor: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE main_inbox_batches SET state='suppressed',message=''
+ WHERE state='pending' AND (json_extract(receipt,'$.session_id')=? OR EXISTS (
+ SELECT 1 FROM json_each(entries) WHERE json_extract(value,'$.session')=?))`, id, id); err != nil {
+		return fmt.Errorf("remove session inbox report: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete session index: %w", err)
 	}

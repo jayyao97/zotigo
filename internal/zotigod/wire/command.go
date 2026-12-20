@@ -31,15 +31,18 @@ type CommandsPage struct {
 }
 
 type Command struct {
-	ID             string                        `json:"id"`
-	Sequence       uint64                        `json:"sequence"`
-	Type           string                        `json:"type"`
-	CreatedAt      time.Time                     `json:"created_at"`
-	Message        *MessageCommandPayload        `json:"message,omitempty"`
-	Steering       *SteeringCommandPayload       `json:"steering,omitempty"`
-	Pause          *PauseCommandPayload          `json:"pause,omitempty"`
-	Profile        *ProfileCommandPayload        `json:"profile,omitempty"`
-	ApprovalPolicy *ApprovalPolicyCommandPayload `json:"approval_policy,omitempty"`
+	// Acknowledged only by fresh main turns. Replayed display rows,
+	// steering and manual compaction never consume inbox cursors.
+	MainContextApplied bool                          `json:"main_context_applied,omitempty"`
+	ID                 string                        `json:"id"`
+	Sequence           uint64                        `json:"sequence"`
+	Type               string                        `json:"type"`
+	CreatedAt          time.Time                     `json:"created_at"`
+	Message            *MessageCommandPayload        `json:"message,omitempty"`
+	Steering           *SteeringCommandPayload       `json:"steering,omitempty"`
+	Pause              *PauseCommandPayload          `json:"pause,omitempty"`
+	Profile            *ProfileCommandPayload        `json:"profile,omitempty"`
+	ApprovalPolicy     *ApprovalPolicyCommandPayload `json:"approval_policy,omitempty"`
 }
 
 type MessageCommandPayload struct {

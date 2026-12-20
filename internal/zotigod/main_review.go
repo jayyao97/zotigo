@@ -48,6 +48,13 @@ func (h *handler) maintainMainAgent(ctx context.Context) {
 		} else if sent {
 			continue
 		}
+		if sent, err := h.deliverInbox(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("main inbox delivery: %v", err)
+			}
+		} else if sent {
+			continue
+		}
 		batch, err := h.catalog.NextReviewBatch(ctx, workerbase.MainSessionID)
 		if err == nil && len(batch) > 0 {
 			wait := time.Until(batch[0].Review.FiredAt.Add(mainBatchWindow))
@@ -64,7 +71,16 @@ func (h *handler) maintainMainAgent(ctx context.Context) {
 				continue
 			}
 		}
-		// Reviews have priority. A single consumer bounds both kinds of inference.
+		// Reviews have priority. Mature batches go before the next summary
+		// so a steady stream of new work cannot starve attention decisions.
+		if err == nil && h.mainSettings().inboxActive() {
+			var processed bool
+			processed, err = h.processInbox(ctx, time.Now().UTC())
+			recoverClaims = processed && err != nil
+			if processed && err == nil {
+				continue
+			}
+		}
 		if err == nil && h.mainSettings().ContextEnabled {
 			var processed bool
 			processed, err = h.summarizeNext(ctx, time.Now().UTC())

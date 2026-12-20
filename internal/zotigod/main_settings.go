@@ -26,6 +26,8 @@ type mainSettings struct {
 	ContextEnabled bool      `json:"context_enabled"`
 	ContextProfile string    `json:"context_profile"`
 	ContextSince   time.Time `json:"context_since"`
+	InboxEnabled   bool      `json:"inbox_enabled"`
+	InboxSince     time.Time `json:"inbox_since,omitzero"`
 	Enabled        bool      `json:"enabled"`
 	ReviewEnabled  bool      `json:"review_enabled"`
 	InitialProfile string    `json:"initial_profile"`
@@ -40,6 +42,8 @@ type mainController struct {
 	settings      mainSettings
 	cancel        context.CancelFunc
 	contextCancel context.CancelFunc
+	inboxCancel   context.CancelFunc
+	excerpts      map[string]activityExcerpt
 }
 
 func (s mainSettings) allowsReview(registered time.Time) bool {
@@ -86,6 +90,7 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		ReviewCodex     *codexSettingsRequest `json:"review_codex,omitempty"`
 		Switch          *runtimeSelection     `json:"switch_runtime,omitempty"`
 		ContextEnabled  *bool                 `json:"context_enabled"`
+		InboxEnabled    *bool                 `json:"inbox_enabled"`
 		ContextProfile  *string               `json:"context_profile"`
 		Enabled         *bool                 `json:"enabled"`
 		ReviewEnabled   *bool                 `json:"review_enabled"`
@@ -205,6 +210,23 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 			settings.ContextEnabled = false
 			settings.ReviewEnabled = false
 		}
+		if change.InboxEnabled != nil {
+			if *change.InboxEnabled && !settings.ContextEnabled {
+				writeAPIError(w, 400, "enable Main Agent and automatic session summaries first")
+				return
+			}
+			if *change.InboxEnabled && session == nil {
+				writeAPIError(w, 409, "open the main conversation before enabling reminders")
+				return
+			}
+			settings.InboxEnabled = *change.InboxEnabled
+		}
+		if !settings.ContextEnabled {
+			settings.InboxEnabled = false
+		}
+		if settings.InboxEnabled && !h.main.settings.InboxEnabled {
+			settings.InboxSince = time.Now().UTC()
+		}
 		if settings.ContextEnabled && !h.main.settings.ContextEnabled {
 			settings.ContextSince = time.Now().UTC()
 		}
@@ -217,6 +239,12 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.main.settings = settings
+		if !settings.InboxEnabled && h.main.inboxCancel != nil {
+			h.main.inboxCancel()
+		}
+		if !settings.ContextEnabled {
+			h.main.excerpts = nil
+		}
 		if !settings.ContextEnabled && h.main.contextCancel != nil {
 			h.main.contextCancel()
 		}
@@ -234,10 +262,11 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeAPIJSON(w, 200, struct {
 		mainSettings
+		InboxSupported        bool              `json:"inbox_supported"`
 		DefaultDispatchNotify bool              `json:"default_dispatch_notify"`
 		ChooseInitialApproval bool              `json:"choose_initial_approval"`
 		CurrentProfile        string            `json:"current_profile"`
 		RuntimeSelection      bool              `json:"runtime_selection"`
 		Current               *runtimeSelection `json:"current_runtime,omitempty"`
-	}{mainSettings: settings, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, Current: current})
+	}{mainSettings: settings, InboxSupported: true, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, Current: current})
 }

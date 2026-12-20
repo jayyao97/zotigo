@@ -125,6 +125,7 @@ func (r *Runtime) acceptInput(ctx context.Context, request wire.InputRequest, bo
 	if err := r.recordTurnStarted(ctx, stored, turnID, runtime); err != nil {
 		return wire.Command{}, err
 	}
+	stored.MainContextApplied = r.cfg.SessionID == workerbase.MainSessionID && len(request.MainContext) > 0
 	return stored, nil
 }
 

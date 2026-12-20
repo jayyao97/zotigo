@@ -266,6 +266,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		handler.codexSync = newCodexSessionSyncer(options.codexHost, options.store, items, options.catalog, registry, options.sessionOps)
 	}
 	handler.workers.SetDisconnectHandler(handler.handleWorkerDisconnect)
+	handler.workers.onMainContext = handler.observeMainContext
 	handler.workers.SetMessageHandler(func(sessionID string, generation string, msg wire.Message) {
 		switch msg.Type {
 		case wire.MessageDelta:

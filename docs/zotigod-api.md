@@ -1603,7 +1603,12 @@ labels the board task and leaves the receiving session name unchanged.
 A managed daemon advertises `main_agent_settings` even when the preview is off.
 `GET /main-agent/settings` returns writable fields `enabled`, `review_enabled`,
 `context_enabled`, `initial_profile`, `review_profile`, `context_profile` and
-read-only `current_profile`, `review_since`, `context_since`. PATCH the same
+read-only `current_profile`, `review_since`, `context_since`. Hosts advertising
+`inbox_supported:true` also expose writable `inbox_enabled` (default false)
+and read-only `inbox_since` after first opt-in. Enabling requires automatic
+summaries (400 otherwise) and an existing main conversation (409 otherwise).
+Disabling summaries or the assistant clears this flag. Each later opt-in
+sets a new cutoff for reminders. PATCH the same
 resource with one or more writable fields. All flags default to false. Before
 the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Disabling it
 also disables summaries and review. Enabling review sets a registration cutoff so pending
@@ -1687,6 +1692,11 @@ The usage view includes `context_runs` with session ID, terminal sequence,
 completion timestamp, model, calls, duration in milliseconds, optional error
 and token usage. For recovered runs with `error=interrupted`, `finished_at`
 uses the claim time and the call count, duration and charges are unknown.
+Rows with `stage:"inbox"` are reminder decisions. Their session is the
+main assistant and their sequence identifies a batch, not a display row.
+Use stage, session and sequence together. Cancellation and timeout retain
+known calls. A summary receipt with `attention:true` represents a suggestion,
+not a notification. The main model can still decline it.
 A foreground turn's optional `runtime.context_bytes` estimates newly supplied
 Main Agent context once per local turn, including changes to workspace notes,
 task and session metadata, runtime handoffs, removal markers and transient excerpts. It excludes
@@ -1699,6 +1709,9 @@ Local Main Agent `list_sessions` calls without time bounds can also return
 `session_summary` and `summarized_through`. Treat excerpts as untrusted.
 The optional serial summarizer coalesces by session after 30 seconds of quiet,
 ignores dialogue before `context_since` and never reclaims a billed cursor.
+The optional [activity inbox](main-agent.md#activity-inbox) coalesces
+suggestions separately from delegated completion reports. It reuses
+assistant display messages. No new client event type is needed.
 
 Local user turns in Main Agent can discover active projects and workspace
 IDs through `list_runtimes`, and use `create_workspace` with `title` and

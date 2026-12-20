@@ -118,6 +118,8 @@ func (s *Store) MainActivity(ctx context.Context, mainID string, q MainActivityQ
 }
 
 type ContextReceipt struct {
+	Stage     string          `json:"stage,omitempty"`
+	Attention bool            `json:"attention,omitempty"`
 	SessionID string          `json:"session_id"`
 	Sequence  uint64          `json:"sequence"`
 	Finished  time.Time       `json:"finished_at"`
@@ -154,10 +156,25 @@ func (s *Store) FinishContext(ctx context.Context, receipt ContextReceipt, summa
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE main_context_runs SET summary=CASE WHEN EXISTS (
+	result, err := tx.ExecContext(ctx, `UPDATE main_context_runs SET summary=CASE WHEN EXISTS (
  SELECT 1 FROM sessions s `+contextJoins+` WHERE s.id=main_context_runs.session_id AND `+contextEligible+`)
- THEN ? ELSE '' END,receipt=?,finished_at=? WHERE session_id=? AND sequence=? AND finished_at IS NULL`, summary, string(data), receipt.Finished.UnixNano(), receipt.SessionID, receipt.Sequence); err != nil {
+ THEN ? ELSE '' END,receipt=?,finished_at=? WHERE session_id=? AND sequence=? AND finished_at IS NULL`, summary, string(data), receipt.Finished.UnixNano(), receipt.SessionID, receipt.Sequence)
+	if err != nil {
 		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated == 1 && summary != "" && receipt.Error == "" {
+		// A foreground turn can already have seen this cursor while the
+		// summary model was running. Never overwrite its observation.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO main_inbox(session_id,sequence,attention)
+ SELECT session_id,sequence,? FROM main_context_runs WHERE session_id=? AND sequence=? AND summary<>''
+ ON CONFLICT(session_id) DO UPDATE SET sequence=excluded.sequence,attention=excluded.attention
+ WHERE excluded.sequence>main_inbox.sequence`, receipt.Attention, receipt.SessionID, receipt.Sequence); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -166,12 +183,16 @@ func (s *Store) FinishContext(ctx context.Context, receipt ContextReceipt, summa
 // Attribute unknown charges to the day the request began. Never replay a claim.
 func (s *Store) InterruptContextRuns(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE main_context_runs SET finished_at=started_at,
- receipt=json_object('session_id',session_id,'sequence',sequence,'error','interrupted') WHERE finished_at IS NULL`)
+ receipt=json_object('session_id',session_id,'sequence',sequence,'error','interrupted') WHERE finished_at IS NULL;
+ UPDATE main_inbox_batches SET state='interrupted',finished_at=started_at,
+ receipt=json_set(receipt,'$.sequence',sequence,'$.error','interrupted') WHERE state='running'`)
 	return err
 }
 
 func (s *Store) ContextUsage(ctx context.Context, since, until time.Time) ([]ContextReceipt, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT receipt,finished_at FROM main_context_runs WHERE finished_at>=? AND finished_at<? ORDER BY finished_at DESC", since.UnixNano(), until.UnixNano())
+	rows, err := s.db.QueryContext(ctx, `SELECT receipt,finished_at FROM main_context_runs WHERE finished_at>=?1 AND finished_at<?2
+ UNION ALL SELECT receipt,finished_at FROM main_inbox_batches WHERE finished_at>=?1 AND finished_at<?2
+ ORDER BY finished_at DESC`, since.UnixNano(), until.UnixNano())
 	if err != nil {
 		return nil, err
 	}

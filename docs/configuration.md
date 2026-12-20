@@ -110,6 +110,29 @@ at four bytes per token once per turn. Repeated requests can include it again.
 After a crash, unfinished summaries appear on their start day as interrupted
 with unknown charges. The daemon does not retry them automatically.
 
+**Highlight important updates in chat** is off by default. Open the main
+conversation once and enable automatic session summaries first. This
+setting applies to new direct conversations and follow-ups on this host.
+Enabling it does not replay old summaries. Turning off summaries or Main
+Agent turns reminders off too. Turning either back on leaves reminders off.
+
+During the normal summary call, the summary model can flag a new blocker,
+conflict or decision. After a 30-second collection window the daemon can
+send up to four flagged updates together to the **current main model**.
+This includes the session names, summary, short dialogue excerpts and
+recent main chat, which can contain private data. Switching the main model
+changes the recipient even if you picked a separate summary profile.
+This extra call has no tools. It can stay silent or leave one message in
+the main conversation when idle. See **Reminder decisions** under daily
+usage for these calls.
+
+Reminders are best effort. A newer message, archival, or foreground
+observation of a source can invalidate a whole suggested reminder. Other
+unseen updates remain available for foreground context. For an agreed
+completion report, use task delegation and automatic review. These keep
+their existing delivery rules. A session with pending, silent, conditional
+or closed tracked work can be excluded from unsolicited reminders.
+
 The dedicated project and workspace are protected from deletion, even while
 Main Agent is off. Already queued or admitted delegations continue after
 permission checks. Unreadable tasks fail individually. If a source session
