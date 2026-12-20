@@ -17,6 +17,8 @@ import (
 
 const schemaVersion = catalogschema.Version
 
+var ErrCatalogInUse = errors.New("workspace catalog is in use; stop zotigod before migrating")
+
 type Store struct {
 	db                 *sql.DB
 	rootDir            string
@@ -74,7 +76,7 @@ func openWriter(rootDir string, existingOnly bool) (*Store, error) {
 		return nil, fmt.Errorf("lock workspace catalog: %w", err)
 	}
 	if !locked {
-		return nil, fmt.Errorf("workspace catalog is in use; stop zotigod before migrating")
+		return nil, ErrCatalogInUse
 	}
 	db, err := catalogschema.OpenDatabase(rootDir)
 	if err != nil {

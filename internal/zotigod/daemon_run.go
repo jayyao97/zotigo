@@ -222,7 +222,9 @@ func Run(args []string) (exitCode int) {
 			updater, _ = update.ForExecutable(executable, "daemon")
 		}
 	}
+	mainDone := make(chan struct{})
 	server.Handler = newDefaultHandler(handlerOptions{
+		mainDone:         mainDone,
 		callbackBaseURL:  workerCallback,
 		updater:          updater,
 		serviceContext:   ctx,
@@ -236,6 +238,10 @@ func Run(args []string) (exitCode int) {
 		hooks:            hookDispatcher,
 		channels:         channelService,
 	})
+	if server.Handler == nil {
+		logger.Print("Daemon startup stopped while waiting for the workspace catalog lock")
+		return 1
+	}
 
 	var closeChannelsOnce sync.Once
 	closeChannels := func() {
@@ -274,6 +280,12 @@ func Run(args []string) (exitCode int) {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			logger.Printf("Shutdown failed: %v", err)
 			return 1
+		}
+		// Keep the Codex host and catalog available within the same shutdown budget.
+		select {
+		case <-mainDone:
+		case <-shutdownCtx.Done():
+			logger.Print("Main Agent still stopping, leaving unfinished reviews for recovery")
 		}
 		closeChannels()
 		if err := <-errCh; err != nil {

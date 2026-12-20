@@ -3,6 +3,8 @@ package zotigod
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"strings"
 
@@ -30,6 +32,7 @@ type mainInference struct {
 	runtimeSelection
 	provider providers.Provider
 	reader   workerbase.ReviewReader
+	review   []workspace.Trigger
 }
 
 func prepareMainInference(choice runtimeSelection, dir string) (mainInference, error) {
@@ -52,6 +55,13 @@ func prepareMainInference(choice runtimeSelection, dir string) (mainInference, e
 
 func (h *handler) runMainInference(ctx context.Context, model mainInference, instructions, data string) workspace.TriggerReview {
 	result := workspace.TriggerReview{Model: model.Model, Runtime: model.Agent, Error: "provider"}
+	denied := func() workspace.TriggerReview {
+		result.Error = "policy"
+		if ctx.Err() != nil {
+			result.Error = "timeout"
+		}
+		return result
+	}
 	if ctx.Err() != nil {
 		result.Error = "timeout"
 		return result
@@ -65,9 +75,15 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 		defer func() { _ = os.RemoveAll(dir) }()
 		child, err := codexworker.NewTextThread(ctx, h.subagents.codex, dir, model.Model, model.ReasoningEffort, instructions, model.reader)
 		if err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				result.Error = "stream_interrupted"
+			}
 			return result
 		}
 		defer child.Close()
+		if !h.reviewStillAllowed(ctx, model.review) {
+			return denied()
+		}
 		result.Calls = 1
 		text, err := child.Run(ctx, data, nil, nil, func(...session.DisplayContentPart) {})
 		if usage := child.Usage().Normalized(); usage.TotalTokens > 0 {
@@ -76,6 +92,8 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 		if err == nil {
 			result.Summary = reviewText(strings.TrimSpace(text), 4096)
 			result.Error = ""
+		} else if errors.Is(err, io.ErrUnexpectedEOF) {
+			result.Error = "stream_interrupted"
 		}
 		return result
 	}
@@ -85,7 +103,15 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 		available = []tools.Tool{&workerbase.SessionRuntimeTool{Spec: workerbase.ReviewReadSpec()}}
 	}
 	var total protocol.Usage
+	if len(model.review) > 0 {
+		ctx = providers.WithRequestGuard(ctx, func(attempt context.Context) bool {
+			return h.reviewStillAllowed(attempt, model.review)
+		})
+	}
 	for {
+		if !h.reviewStillAllowed(ctx, model.review) {
+			return denied()
+		}
 		result.Calls++
 		stream, err := model.provider.StreamChat(ctx, messages, available)
 		if err != nil {

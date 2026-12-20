@@ -172,6 +172,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		// Emit finish event after stream ends with usage from the final chunk
 		reason := mapFinishReason(finishReason)
 		finishEvt := protocol.NewFinishEvent(reason)
+		finishEvt.MissingTerminal = finishReason == ""
 		if lastUsage != nil {
 			finishEvt.Usage = openAIUsage(lastUsage.PromptTokens, lastUsage.PromptTokensDetails.CachedTokens,
 				lastUsage.CompletionTokens, lastUsage.TotalTokens, lastUsage.PromptTokensDetails.RawJSON())

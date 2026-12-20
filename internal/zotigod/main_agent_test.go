@@ -193,6 +193,7 @@ func TestMainReviewReportEvidence(t *testing.T) {
 	}{
 		{"complete", table + scope, "", "verified"},
 		{"many pages", strings.Repeat(table, 50) + scope, "", "verified"},
+		{"recovered", table + scope, "", "verified"},
 		{"terminal only", "", table + scope, "verified"},
 		{"duplicate", table + scope, table + scope, "verified"},
 		{"missing scope", table, "", "uncertain"},
@@ -308,6 +309,10 @@ func TestMainReviewReportEvidence(t *testing.T) {
 			batch, err := h.catalog.NextReviewBatch(ctx, main.SessionID)
 			if err != nil || len(batch) != 1 {
 				t.Fatal(batch, err)
+			}
+			if tc.name == "recovered" {
+				crashReview(t, h, batch)
+				batch = reopenReview(t, h, main.SessionID, 1)
 			}
 			if err = h.processMainBatch(ctx, batch); err != nil || batch[0].Review.Verdict != tc.verdict {
 				t.Fatalf("want %s, got %+v, %v", tc.verdict, batch[0].Review, err)

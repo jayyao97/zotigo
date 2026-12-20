@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -195,7 +196,7 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 			return "", ctx.Err()
 		case msg, ok := <-c.client.Notifications():
 			if !ok {
-				return "", errors.New("lost connection to Codex subagent")
+				return "", fmt.Errorf("lost connection to Codex subagent: %w", io.ErrUnexpectedEOF)
 			}
 			if len(msg.ID) > 0 {
 				if err := c.handleChildRequest(ctx, id, msg, approve); err != nil {

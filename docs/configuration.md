@@ -176,6 +176,15 @@ payloads, reasoning and attachments are excluded. No other tools are available.
 Results appear in the task panel and are available via trigger history.
 Reviewing a response does not verify the underlying work.
 
+Managed updates wait for an active task review and leave queued reviews
+for the next daemon. On direct shutdown the reviewer gets up to four
+seconds to finish. If the daemon exits mid-review, the review times out
+or the model stream breaks, Main Agent can retry that batch once. It
+rechecks access and the task version and uses the original results without
+dispatching work again. Both attempts can incur charges. Turning review
+off, cancelling, closing or revising the task prevents recovery of the old
+review. If recovery cannot finish, check the task board for the reason.
+
 With automatic review enabled, new tasks delegated to a new or existing
 session report back by default. Ask for silence or give a condition such as
 “only tell me if the checks fail”. Silent tasks still receive a review.

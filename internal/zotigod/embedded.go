@@ -43,6 +43,7 @@ type EmbeddedService struct {
 
 	server   *http.Server
 	served   chan struct{}
+	mainDone chan struct{}
 	cancel   context.CancelFunc
 	launcher *processWorkerLauncher
 	hooks    *hooks.Dispatcher
@@ -116,6 +117,8 @@ func StartEmbedded(logger *log.Logger) (*EmbeddedService, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	service.cancel = cancel
 	options.serviceContext = ctx
+	service.mainDone = make(chan struct{})
+	options.mainDone = service.mainDone
 	go maintainConversationIndex(ctx, store, logger)
 
 	service.server = &http.Server{
@@ -148,6 +151,13 @@ func (s *EmbeddedService) Close(ctx context.Context) error {
 		_ = s.server.Close()
 	}
 	<-s.served
+	select {
+	case <-s.mainDone:
+	case <-ctx.Done():
+		if err == nil {
+			err = ctx.Err()
+		}
+	}
 	s.launcher.Close()
 	workerbase.CloseHookDispatcher(s.hooks)
 	s.closeStores()

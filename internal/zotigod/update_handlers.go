@@ -116,6 +116,14 @@ func (h *handler) handleUpdateDrain(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 500, err.Error())
 		return
 	}
+	// Archived review sessions have no worker in the registry.
+	h.main.mu.Lock()
+	reviewing := h.main.cancel != nil
+	h.main.mu.Unlock()
+	if reviewing {
+		writeAPIJSON(w, 200, false)
+		return
+	}
 	for _, session := range h.registry.List() {
 		if session.Working || session.ActiveTool != "" || session.State == SessionStateStarting || session.State == SessionStatePausing || session.State == SessionStatePaused {
 			writeAPIJSON(w, 200, false)

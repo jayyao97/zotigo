@@ -40,11 +40,13 @@ type Event struct {
 	// durably established its display boundary.
 	SteeringAck chan error `json:"-"`
 
-	FinishReason FinishReason  `json:"finish_reason,omitempty"`
-	Error        error         `json:"error,omitempty"`
-	Usage        *Usage        `json:"usage,omitempty"`
-	Retry        *RequestRetry `json:"retry,omitempty"`
-	ContextUsage *ContextUsage `json:"context_usage,omitempty"`
+	// A synthesized finish is not proof of a complete model response.
+	MissingTerminal bool          `json:"-"`
+	FinishReason    FinishReason  `json:"finish_reason,omitempty"`
+	Error           error         `json:"error,omitempty"`
+	Usage           *Usage        `json:"usage,omitempty"`
+	Retry           *RequestRetry `json:"retry,omitempty"`
+	ContextUsage    *ContextUsage `json:"context_usage,omitempty"`
 }
 
 type ContextUsage struct {

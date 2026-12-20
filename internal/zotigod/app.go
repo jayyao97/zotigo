@@ -87,6 +87,7 @@ type handlerOptions struct {
 	callbackBaseURL      string
 	updater              *update.Manager
 	serviceContext       context.Context
+	mainDone             chan struct{}
 	launcher             workerLauncher
 	runtimes             *runtimeRegistry
 	workers              *workerRegistry
@@ -118,10 +119,25 @@ func newDefaultHandler(opts handlerOptions) http.Handler {
 		return newHandler(newSessionRegistry(), sessionlog.FailingItemSource{Err: err}, opts)
 	}
 	opts.store = store
+	catalog, catalogErr := zotigoworkspace.Open(store.RootDir())
 	if opts.serviceContext != nil {
+		// The old process can release the listener before its final review
+		// releases the writer lock. Never advertise a healthy second writer.
+		if errors.Is(catalogErr, zotigoworkspace.ErrCatalogInUse) {
+			wait, cancel := context.WithTimeout(opts.serviceContext, 10*time.Second)
+			defer cancel()
+			for errors.Is(catalogErr, zotigoworkspace.ErrCatalogInUse) {
+				select {
+				case <-wait.Done():
+					_ = store.Close()
+					return nil
+				case <-time.After(100 * time.Millisecond):
+					catalog, catalogErr = zotigoworkspace.Open(store.RootDir())
+				}
+			}
+		}
 		go maintainConversationIndex(opts.serviceContext, store, opts.logger)
 	}
-	catalog, catalogErr := zotigoworkspace.Open(store.RootDir())
 	opts.catalog = catalog
 	opts.catalogErr = catalogErr
 	if catalogErr == nil {
@@ -381,10 +397,18 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		if handler.sessionStoreRoot() != "" {
 			handler.loadMainSettings()
 			handler.mainWake = make(chan struct{}, 1)
-			go handler.maintainMainAgent(options.serviceContext)
+			go func() {
+				if options.mainDone != nil {
+					defer close(options.mainDone)
+				}
+				handler.maintainMainAgent(options.serviceContext)
+			}()
 		}
 		go handler.maintainSessionWatches(options.serviceContext)
 		go handler.maintainSchedules(options.serviceContext)
+	}
+	if handler.mainWake == nil && options.mainDone != nil {
+		close(options.mainDone)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handler.handleHealth)
