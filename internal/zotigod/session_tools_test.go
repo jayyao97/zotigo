@@ -448,14 +448,37 @@ func TestSessionToolsSendDurableAdmissionAndRetry(t *testing.T) {
 
 func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 	h, caller := newSessionToolFixture(t)
+	checkBusyDelegation(t, h, caller, caller)
+}
+
+func TestMainPolicyBusySend(t *testing.T) {
+	h, caller, ordinary := mainFixture(t, "http://127.0.0.1:1")
+	caller.Stored.ApprovalPolicy = agent.ApprovalPolicyBypass
+	if err := h.store.Put(t.Context(), caller.Stored); err != nil {
+		t.Fatal(err)
+	}
+	h.workers.workers[caller.SessionID] = newWorkerConnection(caller.SessionID, caller.Generation, nil, h.workers)
+	for _, item := range []session.DisplayItem{
+		{ID: "input", Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{Type: wire.CommandMessage, Text: "delegate"}},
+		{Type: session.DisplayItemTurnStarted, Turn: &session.DisplayTurn{ID: caller.TurnID}},
+	} {
+		if _, err := h.store.AppendDisplayItem(t.Context(), caller.SessionID, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBusyDelegation(t, h, caller, ordinary)
+}
+
+func checkBusyDelegation(t *testing.T, h *handler, caller, destination sessionToolCaller) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	target := newSession(caller.Stored.WorkingDirectory, caller.Stored.ProfileName)
+	target := newSession(destination.Stored.WorkingDirectory, destination.Stored.ProfileName)
 	target.State = SessionStateRunning
 	if err := h.persistSession(ctx, target); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.catalog.AssignSession(ctx, target.ID, caller.WorkspaceID); err != nil {
+	if _, err := h.catalog.AssignSession(ctx, target.ID, destination.WorkspaceID); err != nil {
 		t.Fatal(err)
 	}
 	h.registry.Add(target)
@@ -478,7 +501,7 @@ func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 	raw, _ := json.Marshal(map[string]string{"session_id": target.ID, "text": "review"})
 	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "send_session_message", TurnID: caller.TurnID, CallID: "busy", Arguments: raw}
 	for i := 0; i < 2; i++ {
-		result, err := h.executeRuntimeTool(ctx, caller.SessionID, "generation", req)
+		result, err := h.executeRuntimeTool(ctx, caller.SessionID, caller.Generation, req)
 		if err != nil || !strings.Contains(result, `"status":"queued"`) {
 			t.Fatalf("send = %s, %v", result, err)
 		}
@@ -493,7 +516,11 @@ func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored.PromptConfig.Revision++
+	if caller.Stored.ApprovalPolicy == agent.ApprovalPolicyBypass {
+		stored.ApprovalPolicy = agent.ApprovalPolicyManual
+	} else {
+		stored.PromptConfig.Revision++
+	}
 	if err := h.store.Put(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +530,8 @@ func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 	if err != nil || row == nil || row.State != "paused" {
 		t.Fatalf("changed policy did not pause delivery: %+v %v", row, err)
 	}
-	stored.PromptConfig.Revision--
+	stored.ApprovalPolicy = target.ApprovalPolicy
+	stored.PromptConfig.Revision = 0
 	if err := h.store.Put(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
@@ -525,13 +553,13 @@ func TestSessionToolsBusySendQueuesAndDeliversOnce(t *testing.T) {
 	}
 	select {
 	case input := <-received:
-		if input.Command.ID != rows[0].ID || !input.StartOnly || !input.RequirePromptRevision || input.Command.Message.Text != "review" {
+		if input.Command.ID != rows[0].ID || !input.StartOnly || !input.RequirePromptRevision || input.RequiredApprovalPolicy != agent.ApprovalPolicyAuto || input.Command.Message.Text != "review" {
 			t.Fatalf("unexpected delivery %+v", input)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	result, err := h.executeRuntimeTool(ctx, caller.SessionID, "generation", req)
+	result, err := h.executeRuntimeTool(ctx, caller.SessionID, caller.Generation, req)
 	if err != nil || !strings.Contains(result, `"status":"accepted"`) {
 		t.Fatalf("delivered retry=%s err=%v", result, err)
 	}

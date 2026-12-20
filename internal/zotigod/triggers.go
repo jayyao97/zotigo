@@ -116,7 +116,7 @@ func (h *handler) createCallback(ctx context.Context, caller sessionToolCaller, 
 	if err != nil {
 		return nil, err
 	}
-	return h.taskReceipt(value, map[string]any{"trigger_id": value.ID, "callback_url": h.callbackBaseURL + "/triggers/" + value.ID + "/fire", "callback_token": token, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
+	return h.taskReceipt(ctx, value, map[string]any{"trigger_id": value.ID, "callback_url": h.callbackBaseURL + "/triggers/" + value.ID + "/fire", "callback_token": token, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
 }
 
 func (h *handler) watchSession(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest) (any, error) {
@@ -160,7 +160,7 @@ func (h *handler) watchSession(ctx context.Context, caller sessionToolCaller, re
 	if value.State == "pending" {
 		go h.reconcileSessionWatches(context.Background(), value.WatchSessionID)
 	}
-	return h.taskReceipt(value, map[string]any{"trigger_id": value.ID, "watch_session_id": value.WatchSessionID, "watch_command_id": value.BoundCommandID, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
+	return h.taskReceipt(ctx, value, map[string]any{"trigger_id": value.ID, "watch_session_id": value.WatchSessionID, "watch_command_id": value.BoundCommandID, "expires_at": value.ExpiresAt, "state": value.State, "delivery_mode": value.DeliveryMode}), nil
 }
 
 // The ID derives from the tool call, so a replayed call returns the original receipt.
@@ -175,6 +175,9 @@ func (h *handler) registerTrigger(ctx context.Context, caller sessionToolCaller,
 	}
 	if caller.SessionID == workerbase.MainSessionID && value.DeliveryMode == "queue" {
 		if err := h.validateTask(ctx, caller, input.taskInput); err != nil {
+			return workspace.Trigger{}, "", err
+		}
+		if err := h.checkGroupReport(ctx, caller, request, input.taskInput); err != nil {
 			return workspace.Trigger{}, "", err
 		}
 		initTask(caller, request, input, &value)

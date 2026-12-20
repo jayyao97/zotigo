@@ -110,7 +110,8 @@ func TestMainTaskRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	attention, err := h.catalog.AttentionReceipts(ctx, m.SessionID)
-	if err != nil || len(attention) != 2 {
+	// Only B is still waiting. A was recorded without review or pending delivery.
+	if err != nil || len(attention) != 1 || attention[0].ID != b.ID {
 		t.Fatal(attention, err)
 	}
 	rec := httptest.NewRecorder()

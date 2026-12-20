@@ -10,6 +10,7 @@ import (
 
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 // Imported turns can arrive out of timestamp order. Narrow the indexed time
@@ -265,6 +266,12 @@ func (h *handler) reconcileSessionWatches(ctx context.Context, target string) {
 		text := fmt.Sprintf("Session %s, turn %s: %s.", w.WatchSessionID, terminal.Turn.ID, terminal.Type)
 		unlock := h.queueOps.lock(w.SessionID)
 		inserted, err := h.enqueueTrigger(ctx, w, text)
+		if errors.Is(err, errTriggerPolicyChanged) && w.SessionID == workerbase.MainSessionID && w.Review != nil {
+			// A watch may outlive its authority. Keep the execution outcome,
+			// never enqueue input, infer, or carry a report to a new policy.
+			recordTerminal(w, terminal)
+			err = h.catalog.RecordPolicyBlockedWatch(ctx, w)
+		}
 		unlock()
 		if err == nil && inserted {
 			go func() { _ = h.dispatchQueuedInputs(w.SessionID, false, false) }()

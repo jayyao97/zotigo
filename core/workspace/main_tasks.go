@@ -109,7 +109,7 @@ func bindTask(ctx context.Context, tx *sql.Tx, t Trigger) error {
 }
 
 // AttentionReceipts selects open tasks with a
-// pending worker, a problem, a revision awaiting work or a notification request. Dynamic
+// pending worker, a problem, a revision awaiting work or an undelivered report. Dynamic
 // pause/offline state is only available from the daemon registry.
 func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trigger, error) {
 	rows, err := s.db.QueryContext(ctx, `
@@ -119,7 +119,7 @@ func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trig
  WHERE tr.session_id=? AND tr.kind<>'schedule' AND tr.state IN ('pending','fired')
  AND json_extract(t.payload,'$.state')='active'
  AND NOT EXISTS (SELECT 1 FROM main_tasks n WHERE n.session_id=t.session_id AND n.id=t.id AND n.version>t.version)
- AND (tr.state='pending' OR json_extract(t.payload,'$.notify')=1
+ AND (tr.state='pending' OR json_extract(tr.payload,'$.review.notification')='pending'
  OR json_extract(tr.payload,'$.review.state') IN ('failed','interrupted')
  OR json_extract(tr.payload,'$.review.verdict') IN ('blocked','needs_user','uncertain')
  OR json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted'))

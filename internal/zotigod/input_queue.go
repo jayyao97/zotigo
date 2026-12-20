@@ -526,18 +526,14 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		} else {
 			request := wire.InputRequest{Command: command, StartOnly: startOnly}
 			if delegated != nil {
-				request.RequiredApprovalPolicy = delegated.ApprovalPolicy
+				request.RequiredApprovalPolicy = delegated.targetApproval()
 				request.RequiredPromptRevision = delegated.PromptConfig.Revision
 				request.RequirePromptRevision = true
 				expected := wire.Command{Message: &wire.MessageCommandPayload{Text: delegated.Input.Text, RequestContext: delegated.Origin}}
 				if delegated.Name != "send_message" || !sessionlog.SameCommandInput(command, expected) {
 					err = sessionlog.ErrCommandIDConflict
 				} else {
-					items, _, loadErr := h.items.LoadItems(ctx, id)
-					err = loadErr
-					if pending, _, ok := pendingApprovalPolicyIntent(items); err == nil && ok && pending != delegated.ApprovalPolicy {
-						err = sessionlog.ErrInputPolicyMismatch
-					}
+					err = h.checkInputConstraints(ctx, id, delegated.inputConstraints())
 				}
 			}
 			if strings.HasPrefix(command.ID, "trigger:") {

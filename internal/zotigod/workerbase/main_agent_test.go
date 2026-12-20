@@ -1,6 +1,38 @@
 package workerbase
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestMainDispatchReportContract(t *testing.T) {
+	count := 0
+	for _, spec := range MainSessionTools() {
+		props := spec.Schema.(map[string]any)["properties"].(map[string]any)
+		notify, ok := props["notify"].(map[string]any)
+		if spec.Name != "send_session_message" && spec.Name != "create_session" {
+			if ok && notify["default"] == true {
+				t.Errorf("dispatch default leaked into %s", spec.Name)
+			}
+			continue
+		}
+		count++
+		when := props["notify_when"].(map[string]any)
+		if notify["default"] != true || !strings.Contains(notify["description"].(string), "false") || !strings.Contains(when["description"].(string), "Only report") {
+			t.Fatalf("incomplete %s schema: %v", spec.Name, props)
+		}
+		for _, text := range []string{spec.Description, MainSystemPrompt, SessionGuidance(MainSessionID)} {
+			for _, term := range []string{"by default", "notify=false", "notify_when", "review", "only the board"} {
+				if !strings.Contains(text, term) {
+					t.Errorf("%s lacks %q in %s", spec.Name, term, text)
+				}
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatal(count)
+	}
+}
 
 func TestMainTaskFieldsAreScoped(t *testing.T) {
 	for _, spec := range MainSessionTools() {

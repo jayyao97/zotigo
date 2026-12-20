@@ -157,6 +157,11 @@ func (h *handler) openMainAgent(ctx context.Context) error {
 	}
 	if stored == nil {
 		main := newSession(ws.RootPath, target.storedProfile())
+		// Old clients/configurations never consented to full access.
+		main.ApprovalPolicy, err = workerbase.NormalizeSessionApprovalPolicy(settings.InitialApproval, true)
+		if err != nil {
+			return err
+		}
 		main.Agent, main.Model, main.ReasoningEffort = target.Agent, target.Model, target.ReasoningEffort
 		main.ID = id
 		if err = h.persistSession(ctx, main); err != nil {
@@ -447,15 +452,14 @@ const mainBatchWindow = 3 * time.Second
 
 // The original tool call ID also keys the watch. Replaying a successful
 // dispatch can repair a missing watch without submitting the task twice.
-func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest, result any) {
+func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest, input sessionToolWriteInput, result any) {
 	receipt, ok := result.(map[string]any)
 	if !ok || (receipt["status"] != "accepted" && receipt["status"] != "queued") {
 		return
 	}
 	id, _ := receipt["session_id"].(string)
 	command, _ := receipt["command_id"].(string)
-	var input sessionToolWriteInput
-	if id == "" || command == "" || json.Unmarshal(request.Arguments, &input) != nil {
+	if id == "" || command == "" {
 		return
 	}
 	goal := input.InitialMessage
@@ -470,9 +474,11 @@ func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCalle
 	value, _, err := h.registerTrigger(ctx, caller, request, handoff, workspace.Trigger{WatchSessionID: id, BoundCommandID: command, WatchCommandID: command})
 	if err != nil {
 		receipt["review_error"] = "Could not register the review. The original dispatch is still valid."
+		receipt["notification_status"] = "unavailable"
+		receipt["notification_hint"] = "Tell the user tracking failed. No automatic report is scheduled. Do not resubmit."
 		return
 	}
-	h.taskReceipt(value, receipt)
+	h.taskReceipt(ctx, value, receipt)
 	receipt["review_trigger_id"] = value.ID
 	if value.State == "pending" {
 		go h.reconcileSessionWatches(context.Background(), id)

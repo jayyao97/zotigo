@@ -42,6 +42,13 @@ off. Choose a global Zotigo profile or a Codex model and reasoning effort before
 first open. The first launch creates a dedicated project, workspace and
 conversation. Change models within the same runtime beside the message box.
 
+On first enable, compatible clients preselect **Full access** and ask for
+confirmation. This lets the assistant and newly delegated sessions run tools
+without asking. Choose **Auto** to keep approval checks. Existing sessions keep
+their settings across upgrades, restarts and runtime switches. Local Main Agent
+can send to a session with equal or stricter approval and identical prompt
+settings. The recipient runs with its own access.
+
 To move between Zotigo and Codex, choose **Switch runtime** in Main Agent
 settings. For an ordinary workspace conversation, open the model picker
 beside the message box and choose a model from the other runtime. On desktop
@@ -122,7 +129,7 @@ The task board shows the latest goal, criteria and related sessions. Expand
 external callback data and linked usage. The daemon stores bounded user
 text in the task history. Review sends the goal and criteria to the review
 model along with the handoff. Avoid including secrets. A badge on the task
-board entry signals outstanding decisions and requested completion alerts.
+board entry signals outstanding decisions and reports awaiting delivery.
 You can ask the assistant to close a task when you have verified its outcome.
 
 Successful dispatches register a seven-day watch when capacity allows.
@@ -136,15 +143,20 @@ session. These may include private text. Review sessions have no tools.
 Results appear in the task panel and are available via trigger history.
 Reviewing a response does not verify the underlying work.
 
-With automatic review enabled, ask for an update when the work finishes,
-or give a condition such as “only tell me if the checks fail”. Main Agent
-records the request when delegating. The reviewer receives the condition
-and assesses it with the evidence. Each matching batch posts one message
+With automatic review enabled, new tasks delegated to a new or existing
+session report back by default. Ask for silence or give a condition such as
+“only tell me if the checks fail”. Silent tasks still receive a review.
+Conditional reports require an explicit match from the reviewer.
+Each matching batch posts one message
 in the main conversation, even if you have left it. A busy conversation
 receives the message when idle. Delivery survives daemon restarts and
 uses no additional model call. Separate batches can report different
 parts of the same task. If review is off or cannot finish, check the board.
 Closing or revising a task cancels its pending reports.
+Revisions keep the notification choice and condition unless explicitly changed.
+If access or prompt settings change while a watched session is working, its
+outcome can still appear on the board without review or a report. Turning on
+automatic review later never resends historical work or reports.
 Older Codex threads may lack the conditional alert field. In that case
 Main Agent should explain the limitation and keep conditional results on
 the board. Unconditional reports still work.
@@ -239,8 +251,9 @@ show the opening message instead.
 
 ## Approval modes
 
-Every session has one of three approval policies. New daemon sessions start in
-Auto; ACP sessions start in Manual.
+Every session has one of three approval policies. The daemon defaults to Auto
+when the client omits the policy. Desktop, Web and mobile preselect Full access
+for new ordinary conversations. ACP sessions start in Manual.
 
 | Mode | API value | Behavior |
 | --- | --- | --- |

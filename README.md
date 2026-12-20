@@ -173,7 +173,9 @@ in a compatible Desktop or Web client to enable one
 persistent assistant for this daemon. It uses its own system prompt, can read
 optional memory files in its workspace and appends context changes to its
 history. It can consult recent dialogue across workspaces and dispatch work.
-Automatic summaries and reviews are separate opt-ins. See [memory, setup and rollback](docs/configuration.md#main-agent-preview). Switch between Zotigo and Codex while the main conversation is idle. The assistant can look up earlier messages in the same conversation.
+Confirm initial access on first enable. Existing sessions keep their own permissions.
+Automatic summaries and reviews are separate opt-ins. With review enabled, newly delegated tasks
+report back in chat by default. Ask for silence or specify when to report. See [memory, setup and rollback](docs/configuration.md#main-agent-preview). Switch between Zotigo and Codex while the main conversation is idle. The assistant can look up earlier messages in the same conversation.
 
 Ordinary workspace sessions can also switch runtimes from the model picker. Short conversations transfer directly. Longer ones require a metered summary from the current model.
 

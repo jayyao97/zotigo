@@ -124,6 +124,15 @@ func (h *handler) processMainBatch(ctx context.Context, batch []workspace.Trigge
 		}
 	}
 	var skipped, eligible []workspace.Trigger
+	// A policy change between watch firing and review admission must not
+	// authorize reading dialogue under the new policy. Settle metadata only.
+	var policyErr error
+	if settings.Enabled && settings.ReviewEnabled {
+		_, policyErr = h.validateTriggerTarget(ctx, batch[0])
+		if policyErr != nil && !errors.Is(policyErr, errTriggerPolicyChanged) && !errors.Is(policyErr, errTriggerWorkspaceChanged) && !errors.Is(policyErr, errSessionUnavailable) && !errors.Is(policyErr, sessionlog.ErrInputPolicyMismatch) {
+			return policyErr
+		}
+	}
 	var events []reviewEvidence
 	sources := make([]string, 0, len(batch))
 	for _, t := range batch {
@@ -137,7 +146,9 @@ func (h *handler) processMainBatch(ctx context.Context, batch []workspace.Trigge
 			}
 		}
 		r.State = "recorded"
-		if task.Current(r) && settings.Enabled && settings.ReviewEnabled && !r.CreatedAt.Before(settings.ReviewSince) {
+		if policyErr != nil {
+			r.Error = "policy"
+		} else if task.Current(r) && settings.allowsReview(r.CreatedAt) {
 			if evidenceErr == nil {
 				var event reviewEvidence
 				event, evidenceErr = h.reviewEvidence(run, t, item)
@@ -246,6 +257,11 @@ func (h *handler) recordExecution(ctx context.Context, t workspace.Trigger) (*se
 	if err != nil || item == nil || item.Turn == nil {
 		return nil, errors.New("watched turn unavailable")
 	}
+	recordTerminal(t, item)
+	return item, nil
+}
+
+func recordTerminal(t workspace.Trigger, item *session.DisplayItem) {
 	r := t.Review
 	r.TargetTurn = item.Turn.ID
 	r.Outcome = string(item.Type)
@@ -264,7 +280,6 @@ func (h *handler) recordExecution(ctx context.Context, t workspace.Trigger) (*se
 		r.Execution = item.Turn.Usage
 		r.ExecutionMS = item.Turn.DurationMS
 	}
-	return item, nil
 }
 
 // Read only dialogue ending at the watched turn, never later work, tool

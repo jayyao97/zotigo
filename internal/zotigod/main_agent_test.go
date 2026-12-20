@@ -142,7 +142,7 @@ func TestMainAgentSettings(t *testing.T) {
 		if (tr.Review == nil) != (caller.SessionID == ordinary.SessionID) {
 			t.Fatal("wrong trigger type")
 		}
-		receipt := h.taskReceipt(tr, map[string]any{})
+		receipt := h.taskReceipt(ctx, tr, map[string]any{})
 		if enabled, ok := receipt["review_enabled"]; ok != (tr.Review != nil) || (ok && enabled != h.mainSettings().ReviewEnabled) {
 			t.Fatalf("wrong review availability in receipt: %v", receipt)
 		}
@@ -586,7 +586,7 @@ func TestMainAgentDisableWithQueuedWork(t *testing.T) {
 	request := wire.RuntimeToolRequest{Name: "send_session_message", Namespace: "zotigo", CallID: "send", TurnID: main.TurnID, Arguments: args}
 	for range 2 {
 		result, err := h.executeRuntimeTool(ctx, id, main.Generation, request)
-		if err != nil || !strings.Contains(result, "review_trigger_id") {
+		if err != nil || !strings.Contains(result, "review_trigger_id") || !strings.Contains(result, `"notification_status":"requested"`) {
 			t.Fatalf("cross-workspace dispatch: %s %v", result, err)
 		}
 	}
