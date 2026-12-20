@@ -9,9 +9,27 @@ import (
 	"github.com/jayyao97/zotigo/core/protocol"
 )
 
+// ReviewAttempt preserves the first attempt's accounting across a retry.
+type ReviewAttempt struct {
+	Runtime    string          `json:"runtime,omitempty"`
+	Model      string          `json:"model,omitempty"`
+	StartedAt  time.Time       `json:"started_at,omitzero"`
+	FinishedAt time.Time       `json:"finished_at,omitzero"`
+	Calls      int             `json:"calls"`
+	Retries    int             `json:"retries"`
+	Usage      *protocol.Usage `json:"usage,omitempty"`
+	Error      string          `json:"error,omitempty"`
+}
+
 // TriggerReview lives in the trigger receipt. Firing either queues a normal
 // input or makes the receipt itself ready for review, in the same transaction.
 type TriggerReview struct {
+	// Only explicit interruptions may be picked up again. RecoveryOf is
+	// committed with the replacement claim, before it can incur a charge.
+	RetryPending   bool           `json:"retry_pending,omitempty"`
+	RecoveryOf     string         `json:"recovery_of,omitempty"`
+	Previous       *ReviewAttempt `json:"previous,omitempty"`
+	TargetSequence uint64         `json:"target_sequence,omitempty"`
 	// Only one receipt per batch owns the report. An absent marker on
 	// historical receipts must never cause a notification on upgrade.
 	Notification string          `json:"notification,omitempty"`
@@ -82,6 +100,7 @@ func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, unti
 	}
 	if usage {
 		condition = within("json_extract(payload,'$.review.finished_at')") + " OR " +
+			within("json_extract(payload,'$.review.previous.finished_at')") + " OR " +
 			within("coalesce(json_extract(payload,'$.review.execution_finished_at'), json_extract(payload,'$.review.fired_at'))")
 	}
 	const seconds = "2006-01-02T15:04:05"
@@ -91,7 +110,33 @@ func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, unti
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	return scanTriggers(rows)
+	receipts, err := scanTriggers(rows)
+	if err != nil || !usage {
+		return receipts, err
+	}
+	// Give existing usage clients one event per attempt. Only the current
+	// receipt carries execution costs, even across midnight or model changes.
+	var result []Trigger
+	inside := func(stamp time.Time) bool { return !stamp.Before(since) && stamp.Before(until) }
+	for _, tr := range receipts {
+		r := tr.Review
+		if prior := r.Previous; prior != nil && inside(prior.FinishedAt) {
+			result = append(result, Trigger{ID: tr.ID + "_" + r.RecoveryOf, SessionID: tr.SessionID, State: tr.State, Title: tr.Title, Review: &TriggerReview{
+				TaskID: r.TaskID, Version: r.Version, CreatedAt: r.CreatedAt, State: "interrupted", SessionID: r.RecoveryOf,
+				StartedAt: prior.StartedAt, FinishedAt: prior.FinishedAt, Runtime: prior.Runtime, Model: prior.Model,
+				Calls: prior.Calls, Retries: prior.Retries, Usage: prior.Usage, Error: prior.Error,
+			}})
+		}
+		r.Previous = nil
+		executed := r.ExecutionFinishedAt
+		if executed.IsZero() {
+			executed = r.FiredAt
+		}
+		if inside(executed) || inside(r.FinishedAt) {
+			result = append(result, tr)
+		}
+	}
+	return result, nil
 }
 
 func (t Trigger) reviewKey() string {
@@ -105,8 +150,10 @@ func (t Trigger) reviewKey() string {
 // several rounds of callbacks have accumulated while the daemon was offline.
 func (s *Store) NextReviewBatch(ctx context.Context, sessionID string) ([]Trigger, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM triggers
-        WHERE session_id=? AND state='fired' AND json_extract(payload,'$.review.state') IN ('queued','running')
-        ORDER BY json_extract(payload,'$.review.state') DESC, json_extract(payload,'$.review.fired_at'), id LIMIT 16`, sessionID)
+        WHERE session_id=? AND state='fired' AND (json_extract(payload,'$.review.state') IN ('queued','running')
+          OR (json_extract(payload,'$.review.state')='interrupted' AND json_extract(payload,'$.review.retry_pending')=1))
+        ORDER BY json_extract(payload,'$.review.session_id') IS NULL, json_extract(payload,'$.review.session_id'),
+          json_extract(payload,'$.review.fired_at'), id LIMIT 16`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +170,7 @@ func (s *Store) NextReviewBatch(ctx context.Context, sessionID string) ([]Trigge
 		}
 		if len(batch) > 0 {
 			first := batch[0]
-			if t.reviewKey() != first.reviewKey() || t.Policy != first.Policy || t.WorkspaceID != first.WorkspaceID || t.Review.SessionID != first.Review.SessionID {
+			if t.reviewKey() != first.reviewKey() || t.Policy != first.Policy || t.WorkspaceID != first.WorkspaceID || t.Review.SessionID != first.Review.SessionID || t.Review.State != first.Review.State {
 				continue
 			}
 		}
@@ -141,10 +188,22 @@ func (s *Store) SaveReviewBatch(ctx context.Context, batch []Trigger, from strin
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, t := range batch {
+		if t.Review.State == "running" && t.WatchSessionID != "" {
+			// A source can be archived while the batch reads other turns.
+			var visible bool
+			err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions s "+contextJoins+
+				" WHERE s.id=? AND s.id<>? AND "+contextEligible+")", t.WatchSessionID, t.SessionID).Scan(&visible)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return ErrConflict
+			}
+		}
 		// Building evidence can race with a correction or cancellation.
 		// Validate the revision inside the claim transaction. Already claimed
 		// calls must still settle against their original version.
-		if from == "queued" && t.Review.State == "running" && t.Review.Version > 0 {
+		if t.Review.State == "running" && t.Review.Version > 0 {
 			task, err := latestTask(ctx, tx, t.SessionID, t.Review.TaskID)
 			if err != nil {
 				return err
@@ -158,8 +217,10 @@ func (s *Store) SaveReviewBatch(ctx context.Context, batch []Trigger, from strin
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE triggers SET payload=? WHERE id=? AND session_id=? AND state='fired'
-            AND json_extract(payload,'$.review.state')=? AND coalesce(json_extract(payload,'$.review.session_id'),'')=?`,
-			string(payload), t.ID, t.SessionID, from, reviewOwner(t, from))
+            AND json_extract(payload,'$.review.state')=? AND coalesce(json_extract(payload,'$.review.session_id'),'')=?
+            AND (? <> 'interrupted' OR json_extract(payload,'$.review.retry_pending')=1)
+            AND (? <> 'running' OR json_extract(payload,'$.review.recovery_of') IS NULL)`,
+			string(payload), t.ID, t.SessionID, from, reviewOwner(t, from), from, t.Review.State)
 		if err != nil {
 			return err
 		}
@@ -173,6 +234,9 @@ func (s *Store) SaveReviewBatch(ctx context.Context, batch []Trigger, from strin
 func reviewOwner(t Trigger, from string) string {
 	if from == "queued" {
 		return ""
+	}
+	if t.Review.State == "running" {
+		return t.Review.RecoveryOf
 	}
 	return t.Review.SessionID
 }

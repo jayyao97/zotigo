@@ -297,6 +297,7 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 			review.Summary, t.OnFire = "", ""
 		}
 		if view == "board" || view == "attention" {
+			review.Previous = nil
 			review.Usage, review.Execution, review.Generations, review.ChildUsage = nil, nil, nil, nil
 		}
 		if t.State != "pending" && t.State != "fired" {

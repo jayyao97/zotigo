@@ -66,6 +66,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		toolCallIndex := 0
 
 		var lastUsageMetadata *genai.GenerateContentResponseUsageMetadata
+		blocked := false
 
 		for resp, err := range p.client.Models.GenerateContentStream(ctx, p.model, contents, config) {
 			if err != nil {
@@ -80,6 +81,9 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 			// Track usage metadata from each chunk (last one has final counts)
 			if resp.UsageMetadata != nil {
 				lastUsageMetadata = resp.UsageMetadata
+			}
+			if feedback := resp.PromptFeedback; feedback != nil && feedback.BlockReason != "" && feedback.BlockReason != genai.BlockedReasonUnspecified {
+				blocked = true
 			}
 			if len(resp.Candidates) == 0 {
 				continue
@@ -185,6 +189,11 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 			}
 		}
 		finishEvt := protocol.NewFinishEvent(protocol.FinishReasonStop)
+		if blocked {
+			finishEvt.FinishReason = protocol.FinishReasonContentFilter
+		} else {
+			finishEvt.MissingTerminal = true
+		}
 		if lastUsageMetadata != nil {
 			finishEvt.Usage = geminiUsage(lastUsageMetadata)
 		}

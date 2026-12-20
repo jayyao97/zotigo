@@ -3,6 +3,7 @@ package providers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,6 +28,15 @@ func requestByteLimit(params map[string]any) (int, error) {
 }
 
 type requestBudgetKey struct{}
+type requestGuardKey struct{}
+
+var ErrRequestDenied = errors.New("provider request no longer authorized")
+
+// WithRequestGuard rechecks revocable access at the HTTP boundary,
+// including retries after backoff inside the provider or SDK.
+func WithRequestGuard(ctx context.Context, allowed func(context.Context) bool) context.Context {
+	return context.WithValue(ctx, requestGuardKey{}, allowed)
+}
 
 // Per-attempt state connects the SDK's actual wire request to its owning call.
 // Do not infer a 413 from error text (which may contain untrusted response text).
@@ -49,6 +59,12 @@ func RequestBudgetHTTPClient() *http.Client {
 }
 
 func (t *requestBudgetTransport) RoundTrip(req *http.Request) (response *http.Response, err error) {
+	if allowed, ok := req.Context().Value(requestGuardKey{}).(func(context.Context) bool); ok && !allowed(req.Context()) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, ErrRequestDenied
+	}
 	defer func() {
 		if attempt, ok := req.Context().Value(retryAttemptKey{}).(*retryAttempt); ok && response != nil {
 			attempt.status = response.StatusCode

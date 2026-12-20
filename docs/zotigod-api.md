@@ -1425,7 +1425,8 @@ Cancel requests cancellation while waiting for idle, before activation begins.
 No request accepts a shell command, repository URL, filesystem prefix or arbitrary source revision.
 
 `POST /updates/drain` is used by the host updater during a waiting job. It closes input
-admission and returns true once turns, human requests and active subagents have finished.
+admission and pauses new task reviews. It returns true once turns, human requests,
+active subagents and the in-flight Main Agent review have finished.
 Unread background reports must be queued or consumed before the daemon can restart.
 It rejects calls without a waiting job. See [application updates](application-updates.md) for
 release metadata, compatibility, host ownership and recovery details.
@@ -1825,8 +1826,25 @@ per parent turn or delegated execution. Terminal totals already include it.
   `created_at`, `fired_at`, `started_at` and `finished_at` are RFC 3339 timestamps
   when known. `summary` is untrusted generated text. `error` is a failure code.
 * Count `model`, `calls`, `retries` (observed retry events) and `usage` once per
-  review `session_id`. Interrupted requests may have unknown charges.
-  `outcome` identifies the terminal display item type. For a delegated input
+  review `session_id`. After recovery, `previous` on the task detail
+  retains the original attempt's accounting. The usage view returns
+  each attempt separately by finish date, model and session ID. Only
+  the current receipt carries execution costs. Interrupted requests may
+  have unknown charges. Reconciled journals can lack call and retry counts.
+* An interrupted review with `retry_pending=true` or a claim left `running`
+  on restart can be assessed once more in a fresh archived session.
+  The claim records `recovery_of` (the prior review session ID) before
+  inference. A second interruption is terminal. Older interrupted records
+  without the pending flag stay terminal. The daemon rechecks opt-in,
+  version, policy, source access and the watched turn, including the
+  terminal `target_sequence` when recorded. Older watches with ambiguous
+  terminal records cannot be retried. A matching completed review journal
+  settles the original claim without inference. Recovery never repeats the dispatch.
+  `shutdown`, `timeout` and `stream_interrupted` identify recoverable
+  interruptions. `recovery_interrupted` means the replacement claim was
+  still running on restart. The committed verdict and notification marker
+  remain authoritative across restarts.
+* `outcome` identifies the terminal display item type. For a delegated input
   `execution`, `execution_model` and `execution_ms` describe its target turn.
   Deduplicate by target session and `target_turn` if summing execution usage.
   Watching an unrelated user input does not attribute its costs.

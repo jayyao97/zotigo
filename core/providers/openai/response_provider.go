@@ -315,7 +315,9 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 		}
 
 		if finishReason == protocol.FinishReasonUnknown {
-			ch <- protocol.NewErrorEvent(fmt.Errorf("response stream ended before a terminal event"))
+			event := protocol.NewErrorEvent(fmt.Errorf("response stream ended before a terminal event"))
+			event.MissingTerminal = true
+			ch <- event
 			return
 		}
 

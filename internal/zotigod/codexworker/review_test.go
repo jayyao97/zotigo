@@ -3,6 +3,8 @@ package codexworker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -22,6 +24,16 @@ func (host reviewHost) Acquire(context.Context) (*codexapp.Lease, error) {
 }
 
 func TestCodexReviewReadSession(t *testing.T) {
+	testCodexReview(t, "")
+}
+
+func TestCodexReviewDisconnect(t *testing.T) {
+	for _, when := range []string{"start", "read", "after"} {
+		t.Run(when, func(t *testing.T) { testCodexReview(t, when) })
+	}
+}
+
+func testCodexReview(t *testing.T, disconnect string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "app.sock")
@@ -58,10 +70,16 @@ func TestCodexReviewReadSession(t *testing.T) {
 				}
 				send(`{"id":` + string(msg.ID) + `,"result":{"thread":{"id":"thread"}}}`)
 			case "turn/start":
+				if disconnect == "start" {
+					return
+				}
 				send(`{"id":` + string(msg.ID) + `,"result":{"turn":{"id":"turn"}}}`)
 				send(`{"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn","tokenUsage":{"total":{"totalTokens":40000}}}}`)
 				send(`{"id":10,"method":"item/tool/call","params":{"threadId":"thread","turnId":"other","callId":"a","namespace":"zotigo","tool":"read_session","arguments":{}}}`)
 			case "":
+				if disconnect == "after" && string(msg.ID) == "11" {
+					return
+				}
 				if string(msg.ID) == "10" {
 					if msg.Error == nil {
 						t.Error("wrong turn accepted")
@@ -81,18 +99,28 @@ func TestCodexReviewReadSession(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	defer func() { _ = server.Close() }()
 	reads := 0
+	var child *Child
 	reader := func(_ context.Context, raw json.RawMessage) (string, error) {
 		reads++
+		if disconnect == "read" {
+			_ = child.client.Close()
+		}
 		if !strings.Contains(string(raw), "target") {
 			t.Errorf("unexpected arguments %s", raw)
 		}
 		return "evidence", nil
 	}
-	child, err := NewTextThread(ctx, reviewHost(socket), t.TempDir(), "model", "", "review", reader)
+	child, err = NewTextThread(ctx, reviewHost(socket), t.TempDir(), "model", "", "review", reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer child.Close()
+	if disconnect != "" {
+		if _, err := child.Run(ctx, "report", nil, nil, func(...session.DisplayContentPart) {}); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("missing disconnect signal: %v", err)
+		}
+		return
+	}
 	if text, err := child.Run(ctx, "report", nil, nil, func(...session.DisplayContentPart) {}); err != nil || text != "done" || reads != 1 || child.Usage().TotalTokens != 40000 {
 		t.Fatalf("result %q, reads %d, usage %+v, error %v", text, reads, child.Usage(), err)
 	}

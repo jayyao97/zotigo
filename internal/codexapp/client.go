@@ -3,14 +3,16 @@ package codexapp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
 
 	"github.com/gorilla/websocket"
 )
+
+var errConnectionClosed = fmt.Errorf("codex app-server connection closed: %w", io.ErrUnexpectedEOF)
 
 type RPCError struct {
 	Code    int             `json:"code"`
@@ -129,7 +131,7 @@ func (c *Client) waitForCallResult(ctx context.Context, waiter <-chan callResult
 		case response := <-waiter:
 			return response, nil
 		default:
-			return callResult{}, fmt.Errorf("codex app-server connection closed")
+			return callResult{}, errConnectionClosed
 		}
 	}
 }
@@ -182,11 +184,11 @@ func (c *Client) writeJSON(value any) error {
 	defer c.writeMu.Unlock()
 	select {
 	case <-c.done:
-		return fmt.Errorf("codex app-server connection closed")
+		return errConnectionClosed
 	default:
 	}
 	if err := c.conn.WriteJSON(value); err != nil {
-		return fmt.Errorf("write codex app-server message: %w", err)
+		return fmt.Errorf("write codex app-server message: %w: %w", errConnectionClosed, err)
 	}
 	return nil
 }
@@ -194,7 +196,7 @@ func (c *Client) writeJSON(value any) error {
 func (c *Client) readLoop() {
 	defer func() {
 		_ = c.Close()
-		c.failPending(errors.New("codex app-server connection closed"))
+		c.failPending(errConnectionClosed)
 		close(c.notifications)
 	}()
 	for {
