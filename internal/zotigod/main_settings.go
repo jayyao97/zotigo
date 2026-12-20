@@ -200,10 +200,7 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		if !settings.ReviewEnabled && h.main.cancel != nil {
 			h.main.cancel()
 		}
-		select {
-		case h.mainWake <- struct{}{}:
-		default:
-		}
+		h.wakeMainAgent()
 	}
 	profile := ""
 	var current *runtimeSelection

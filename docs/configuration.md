@@ -136,6 +136,19 @@ session. These may include private text. Review sessions have no tools.
 Results appear in the task panel and are available via trigger history.
 Reviewing a response does not verify the underlying work.
 
+With automatic review enabled, ask for an update when the work finishes,
+or give a condition such as “only tell me if the checks fail”. Main Agent
+records the request when delegating. The reviewer receives the condition
+and assesses it with the evidence. Each matching batch posts one message
+in the main conversation, even if you have left it. A busy conversation
+receives the message when idle. Delivery survives daemon restarts and
+uses no additional model call. Separate batches can report different
+parts of the same task. If review is off or cannot finish, check the board.
+Closing or revising a task cancels its pending reports.
+Older Codex threads may lack the conditional alert field. In that case
+Main Agent should explain the limitation and keep conditional results on
+the board. Unconditional reports still work.
+
 Switch off Main Agent in Settings to hide the shortcut and disable routing
 as well as summaries and reviews. Saved settings apply immediately and survive restarts. Before
 the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Turning off

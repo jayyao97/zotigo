@@ -244,7 +244,7 @@ func visibleReview(t workspace.Trigger, active map[string]bool) bool {
 }
 
 func mainPriority(r *workspace.TriggerReview) int {
-	if r.State == "failed" || r.State == "interrupted" || r.Outcome == "turn_failed" || r.Outcome == "turn_interrupted" || (r.Verdict != "" && r.Verdict != "verified") {
+	if r.Notification == "pending" || r.State == "failed" || r.State == "interrupted" || r.Outcome == "turn_failed" || r.Outcome == "turn_interrupted" || (r.Verdict != "" && r.Verdict != "verified") {
 		return 1
 	}
 	return 0
@@ -334,6 +334,18 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 			if mainPriority(a) != mainPriority(b) {
 				return mainPriority(a) > mainPriority(b)
 			}
+			activity := func(r *workspace.TriggerReview) time.Time {
+				if !r.FinishedAt.IsZero() {
+					return r.FinishedAt
+				}
+				return r.CreatedAt
+			}
+			if !activity(a).Equal(activity(b)) {
+				return activity(a).After(activity(b))
+			}
+			if (a.Notification != "") != (b.Notification != "") {
+				return a.Notification != ""
+			}
 			return a.CreatedAt.After(b.CreatedAt)
 		})
 		seenTask := map[string]bool{}
@@ -365,6 +377,9 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 				} else {
 					seenTask[v.ID] = true
 					status["verdict"], detail["verdict"] = t.Review.Verdict, t.Review.Verdict
+					if t.Review.Notification != "" {
+						status["notification"], detail["notification"] = t.Review.Notification, t.Review.Notification
+					}
 				}
 				status["task_id"], status["task_version"] = v.ID, version
 				status["goal"] = reviewText(v.Goal, 140)

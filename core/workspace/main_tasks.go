@@ -18,6 +18,7 @@ type MainTask struct {
 	Goal        string    `json:"goal"`
 	Acceptance  string    `json:"acceptance,omitempty"`
 	Notify      bool      `json:"notify,omitempty"`
+	NotifyWhen  string    `json:"notify_when,omitempty"`
 	State       string    `json:"state"`
 	CreatedAt   time.Time `json:"created_at"`
 	Operation   string    `json:"operation"`

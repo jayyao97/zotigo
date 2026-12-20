@@ -74,7 +74,8 @@ func taskFields() map[string]any {
 		"task_version": map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
 		"task_goal":    text(2048, "Tracking only. Does not replace the message."),
 		"acceptance":   text(1024, "Required evidence. Restate current criteria on revision."),
-		"notify":       map[string]any{"type": "boolean", "description": "Requested alert only."},
+		"notify":       map[string]any{"type": "boolean", "description": "Set true on first registration or revision for an in-chat report requested by the user or promised to them. Requires automatic review."},
+		"notify_when":  text(512, "Only with notify=true. Preserve an explicit condition such as 'only if checks fail'. Omit for every outcome. Sent to the reviewer."),
 	}
 }
 

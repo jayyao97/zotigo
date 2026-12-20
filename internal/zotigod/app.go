@@ -356,6 +356,9 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 				handler.events.Retire(sessionID, wire.PreviewRetirement{Terminal: true})
 				handler.subagents.retire(sessionID, generation, "", true)
 				handler.registry.MarkIdle(sessionID)
+				if sessionID == workerbase.MainSessionID {
+					handler.wakeMainAgent()
+				}
 				if handler.catalog != nil {
 					go handler.reconcileSessionWatches(context.Background(), sessionID)
 				}

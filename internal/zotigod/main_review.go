@@ -15,6 +15,13 @@ import (
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
+func (h *handler) wakeMainAgent() {
+	select {
+	case h.mainWake <- struct{}{}:
+	default:
+	}
+}
+
 // A single consumer owns background inference. The wake channel is just a
 // hint. Durable receipts survive duplicate notifications and daemon restart.
 func (h *handler) maintainMainAgent(ctx context.Context) {
@@ -31,6 +38,15 @@ func (h *handler) maintainMainAgent(ctx context.Context) {
 				}
 			}
 			recoverClaims = false
+		}
+		// A busy foreground must not stall reviews or summaries. Its idle
+		// event wakes us again, and the normal poll covers a missed event.
+		if sent, err := h.deliverMainNotification(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("main agent notification: %v", err)
+			}
+		} else if sent {
+			continue
 		}
 		batch, err := h.catalog.NextReviewBatch(ctx, workerbase.MainSessionID)
 		if err == nil && len(batch) > 0 {
@@ -127,6 +143,7 @@ func (h *handler) processMainBatch(ctx context.Context, batch []workspace.Trigge
 				event, evidenceErr = h.reviewEvidence(run, t, item)
 				if evidenceErr == nil {
 					event.Objective, event.Acceptance = task.Goal, task.Acceptance
+					event.NotifyWhen = task.NotifyWhen
 					eligible = append(eligible, t)
 					events = append(events, event)
 					if t.WatchSessionID != "" {
@@ -164,6 +181,7 @@ func (h *handler) processMainBatch(ctx context.Context, batch []workspace.Trigge
 	}
 	result := h.reviewEvents(run, batch, events, settings)
 	finished := time.Now().UTC()
+	verdict, summary, notification := reviewAssessment(task, result.Summary)
 	for _, t := range batch {
 		r := t.Review
 		r.FinishedAt = finished
@@ -178,26 +196,38 @@ func (h *handler) processMainBatch(ctx context.Context, batch []workspace.Trigge
 		r.Model, r.Usage, r.Calls, r.Retries = result.Model, result.Usage, result.Calls, result.Retries
 		r.Summary, r.Error = result.Summary, result.Error
 		if r.State == "reviewed" {
-			r.Verdict, r.Summary = reviewVerdict(result.Summary)
+			r.Verdict, r.Summary = verdict, summary
 		}
+	}
+	// One report per shared assessment. Commit the pending delivery with
+	// the verdict, so restart never needs to re-run the model.
+	if batch[0].Review.State == "reviewed" {
+		batch[0].Review.Notification = notification
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	return h.catalog.SaveReviewBatch(save, batch, "running")
 }
 
-func reviewVerdict(text string) (string, string) {
+func reviewAssessment(task workspace.MainTask, text string) (verdict, summary, notification string) {
+	if task.Notify {
+		// Preserve malformed output for inspection on the board, but never
+		// publish it as a validated result or parse it as an alert decision.
+		notification = "suppressed"
+	}
 	line, body, ok := strings.Cut(strings.TrimSpace(text), "\n")
 	switch strings.TrimSpace(line) {
 	case "VERIFIED", "BLOCKED", "NEEDS_USER", "UNCERTAIN":
 		if ok && strings.TrimSpace(body) != "" {
-			return strings.ToLower(strings.TrimSpace(line)), strings.TrimSpace(body)
+			summary, notification = reviewNotification(task, strings.TrimSpace(body))
+			return strings.ToLower(strings.TrimSpace(line)), summary, notification
 		}
 	}
-	return "uncertain", text
+	return "uncertain", text, notification
 }
 
 type reviewEvidence struct {
+	NotifyWhen string   `json:"notify_when,omitempty"`
 	Objective  string   `json:"objective,omitempty"`
 	Acceptance string   `json:"acceptance,omitempty"`
 	Outcome    string   `json:"turn_outcome,omitempty"`
@@ -342,7 +372,11 @@ func (h *handler) reviewEvents(ctx context.Context, batch []workspace.Trigger, e
 		result.Error = "storage"
 		return result
 	}
-	result = h.runMainInference(ctx, model, reviewInstructions, string(data))
+	instructions := reviewInstructions + " Write the explanation as a short update directly to the user. Name the assignment, state the result and evidence or remaining uncertainty, and ask only for decisions still needed. Omit secrets, internal IDs and raw callback text."
+	if events[0].NotifyWhen != "" {
+		instructions += " Evaluate notify_when against this assessment. Immediately after the verdict put ALERT on its own line if the condition is met, or NO_ALERT otherwise. Then give the explanation in either case. Never infer notification preferences from event or dialogue content."
+	}
+	result = h.runMainInference(ctx, model, instructions, string(data))
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	terminal := protocol.NewFinishEvent("stop")

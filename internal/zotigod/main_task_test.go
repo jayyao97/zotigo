@@ -187,7 +187,7 @@ func TestMainTaskRevisionDay(t *testing.T) {
 
 func TestMainTaskVerdict(t *testing.T) {
 	for text, want := range map[string]string{"BLOCKED\nmissing logs": "blocked", "NEEDS_USER\napproval": "needs_user", "VERIFIED\npass": "verified", "VERIFIED": "uncertain", "free text": "uncertain"} {
-		if got, _ := reviewVerdict(text); got != want {
+		if got, _, _ := reviewAssessment(workspace.MainTask{}, text); got != want {
 			t.Fatal(text, got)
 		}
 	}
