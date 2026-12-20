@@ -110,7 +110,8 @@ func TestMainTaskRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	attention, err := h.catalog.AttentionReceipts(ctx, m.SessionID)
-	if err != nil || len(attention) != 2 {
+	// Only B is still waiting. A was recorded without review or pending delivery.
+	if err != nil || len(attention) != 1 || attention[0].ID != b.ID {
 		t.Fatal(attention, err)
 	}
 	rec := httptest.NewRecorder()
@@ -187,7 +188,7 @@ func TestMainTaskRevisionDay(t *testing.T) {
 
 func TestMainTaskVerdict(t *testing.T) {
 	for text, want := range map[string]string{"BLOCKED\nmissing logs": "blocked", "NEEDS_USER\napproval": "needs_user", "VERIFIED\npass": "verified", "VERIFIED": "uncertain", "free text": "uncertain"} {
-		if got, _, _ := reviewAssessment(workspace.MainTask{}, text); got != want {
+		if got, _, _ := reviewAssessment(workspace.MainTask{}, text, false); got != want {
 			t.Fatal(text, got)
 		}
 	}

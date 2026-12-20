@@ -157,6 +157,47 @@ func TestMainConditionalReportRetainsSilentResult(t *testing.T) {
 	}
 }
 
+func TestMainReviewDuplicateEligibility(t *testing.T) {
+	task := workspace.MainTask{Notify: true, NotifyByDefault: true}
+	joined := reviewEvidence{turnParticipation: turnParticipation{Origin: "main_agent", Direct: true}, Outcome: string(session.DisplayItemTurnCompleted), hasUserText: true}
+	if !canSkipDuplicate(task, []reviewEvidence{joined, joined}) {
+		t.Fatal("eligible batch")
+	}
+	for _, missing := range []string{"direct", "text", "completed", "delegated"} {
+		other := joined
+		switch missing {
+		case "direct":
+			other.Direct = false
+		case "text":
+			other.hasUserText = false
+		case "completed":
+			other.Outcome = string(session.DisplayItemTurnFailed)
+		case "delegated":
+			other.Origin = "direct_user"
+		}
+		if canSkipDuplicate(task, []reviewEvidence{joined, other}) {
+			t.Fatal(missing)
+		}
+	}
+	for _, fixed := range []workspace.MainTask{{Notify: true}, {Notify: true, NotifyWhen: "only on failure"}, {}} {
+		if canSkipDuplicate(fixed, []reviewEvidence{joined}) {
+			t.Fatal(fixed)
+		}
+	}
+	for _, tc := range []struct{ reply, status, body string }{
+		{"VERIFIED\nNO_ALERT\nSeen", "suppressed", "Seen"},
+		{"VERIFIED\nDone", "pending", "Done"},
+		{"NEEDS_USER\nNO_ALERT\nDecide", "pending", "Decide"},
+		{"UNCERTAIN\nNO_ALERT\nCheck", "pending", "Check"},
+		{"VERIFIED\nALERT", "suppressed", "ALERT"},
+	} {
+		_, body, status := reviewAssessment(task, tc.reply, true)
+		if body != tc.body || status != tc.status {
+			t.Fatal(tc, body, status)
+		}
+	}
+}
+
 func TestMainNotificationDecision(t *testing.T) {
 	for _, tc := range []struct {
 		notify                      bool
@@ -164,13 +205,14 @@ func TestMainNotificationDecision(t *testing.T) {
 	}{
 		{false, "", "BLOCKED\nmissing logs", "", "missing logs"},
 		{true, "", "NEEDS_USER\nchoose a device", "pending", "choose a device"},
+		{true, "", "VERIFIED\nNO_ALERT\nDone", "pending", "Done"},
 		{true, "if blocked", "VERIFIED\nNO_ALERT\nchecks passed", "suppressed", "checks passed"},
 		{true, "if blocked", "BLOCKED\r\nALERT\r\nmissing logs", "pending", "missing logs"},
 		{true, "if blocked", "UNCERTAIN\nmissing decision", "suppressed", "missing decision"},
 		{true, "if blocked", "ALERT\nmissing verdict", "suppressed", "ALERT\nmissing verdict"},
 		{true, "", "VERIFIED", "suppressed", "VERIFIED"},
 	} {
-		_, text, state := reviewAssessment(workspace.MainTask{Notify: tc.notify, NotifyWhen: tc.when}, tc.response)
+		_, text, state := reviewAssessment(workspace.MainTask{Notify: tc.notify, NotifyWhen: tc.when}, tc.response, false)
 		if text != tc.text || state != tc.state {
 			t.Fatalf("%q => %q %q", tc.response, text, state)
 		}

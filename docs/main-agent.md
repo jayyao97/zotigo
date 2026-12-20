@@ -98,6 +98,47 @@ to check direct recall, corrections, history lookup and usage attribution.
   Keep the verdict and delivery status in the bounded task snapshot for
   subsequent user turns. A report never starts another turn.
 
+## Activity inbox
+
+The goal is to keep foreground turns responsive while preserving direct
+follow-ups across sessions. The inbox has no user-facing unread counter.
+Observation means that the daemon supplied context to a new main turn.
+It says nothing about whether a person saw a result.
+
+| Event | Durable effect | Model work |
+| --- | --- | --- |
+| Ordinary turn ends | Advance the existing session read-state cursor | None |
+| Automatic summary succeeds | Publish the latest cursor with the summary in one transaction | Existing summary call |
+| Main turn starts with references | Advance each observed cursor monotonically | No extra call |
+| New direct user activity needs attention | Claim up to four current unseen suggestions after a 30-second window | One isolated pass with the current main model |
+| Decision completes | Save usage and a silent outcome or a pending message together | None |
+| Main chat becomes idle | Recheck eligibility and append once by batch ID | None |
+
+The summarizer prepares short excerpts in a bounded in-memory cache of
+32 sessions. A foreground request still checks catalog visibility and
+matches the exact terminal cursor and timestamp. A cache miss falls back
+to the indexed conversation. Named matches and up to two older unseen
+updates compete with the recent list within the existing 8 KiB budget.
+Neither the summary nor the inbox decision runs synchronously on send.
+The worker acknowledges a fresh ordinary turn only. Replays, steering
+and manual Zotigo compaction do not advance the observation cursor.
+
+The extra pass runs only after separate opt-in. It receives the candidate
+summaries, bounded source exchanges and recent main dialogue. It uses an
+isolated, tool-free call on the main runtime, without the live provider
+thread, memory files or full histories. It can ask for a decision in chat.
+It cannot launch work, authorize an action or steer an active turn.
+The next local main input can reference the two latest delivered reminders
+as untrusted user context so a short reply can resolve the question.
+
+The foreground observation cursor and paid decision claim are independent.
+If any source becomes stale or ineligible, discard the whole shared message
+and keep other unseen sources available to foreground turns. Never retry
+an interrupted paid claim. Reconcile pending delivery with the display log
+on restart. Task review, quiet or conditional handoffs, and personal
+reminders have separate eligibility rules. The original review queue
+retains priority over attention decisions and summary preparation.
+
 ## Context and authority
 
 Keep the role and tool contract stable. Supply changing workspace and

@@ -236,6 +236,32 @@ func TestTriggerExtensionReplacesCompletionTriggers(t *testing.T) {
 	}
 }
 
+func TestInboxExtensionDoesNotQueueExistingSummaries(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	db := testDatabase(t, root)
+	if err := Migrate(ctx, db, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateExtensions(ctx, db, 12); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `INSERT INTO main_context_runs(session_id,sequence,started_at,finished_at,summary) VALUES('old',1,1,2,'memory')`)
+	if err := ensureExtensions(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT (SELECT count(*) FROM main_inbox) + (SELECT count(*) FROM main_inbox_batches)").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if err := migrateExtensions(ctx, db, 12); err != nil {
+		t.Fatal(err)
+	}
+	var summary string
+	if err := db.QueryRow("SELECT summary FROM main_context_runs WHERE session_id='old'").Scan(&summary); err != nil || summary != "memory" {
+		t.Fatal(summary, err)
+	}
+}
+
 func TestAutoTitleExtensionKeepsExistingTitles(t *testing.T) {
 	ctx, root := t.Context(), t.TempDir()
 	db := testDatabase(t, root)

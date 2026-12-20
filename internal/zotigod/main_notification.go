@@ -11,26 +11,42 @@ import (
 	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
-// An unconditional request needs no second decision from the reviewer.
-// Conditional reports require an explicit match, even on malformed output.
-func reviewNotification(task workspace.MainTask, summary string) (string, string) {
+// Never let participation in one part silence an unrelated part. Older
+// journals and explicit requests have no default-report marker.
+func canSkipDuplicate(task workspace.MainTask, events []reviewEvidence) bool {
+	if !task.NotifyByDefault || !task.Notify || task.NotifyWhen != "" || len(events) == 0 {
+		return false
+	}
+	for _, e := range events {
+		if e.Origin != "main_agent" || !e.Direct || !e.hasUserText || e.Outcome != string(session.DisplayItemTurnCompleted) {
+			return false
+		}
+	}
+	return true
+}
+
+// Conditional reports need an explicit match. Default reports go through
+// unless review explicitly confirms an acknowledged, verified duplicate.
+func reviewNotification(task workspace.MainTask, verdict, summary string, checkDuplicate bool) (string, string) {
 	if !task.Notify || summary == "" {
 		return summary, ""
 	}
-	if task.NotifyWhen == "" {
-		return summary, "pending"
-	}
 	line, body, _ := strings.Cut(summary, "\n")
-	body = strings.TrimSpace(body)
-	if body != "" {
-		switch strings.TrimSpace(line) {
-		case "ALERT":
-			return body, "pending"
-		case "NO_ALERT":
+	line, body = strings.TrimSpace(line), strings.TrimSpace(body)
+	if line == "ALERT" || line == "NO_ALERT" {
+		if body == "" {
+			// A decision alone is not a report. Keep it on the board.
+			return summary, "suppressed"
+		}
+		if line == "NO_ALERT" && (task.NotifyWhen != "" || (checkDuplicate && verdict == "VERIFIED")) {
 			return body, "suppressed"
 		}
+		return body, "pending"
 	}
-	return summary, "suppressed"
+	if task.NotifyWhen != "" {
+		return summary, "suppressed"
+	}
+	return summary, "pending"
 }
 
 // A report is an assistant message, not an input. The eventing log wakes
@@ -56,11 +72,6 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 	}
 	r := t.Review
 	reportID := "main_report_" + r.SessionID
-	hasReport := func(items []session.DisplayItem) bool {
-		return slices.ContainsFunc(items, func(item session.DisplayItem) bool {
-			return item.ID == reportID && item.Type == session.DisplayItemAssistantMessage
-		})
-	}
 	finish := func(delivered bool) (bool, error) {
 		// Settings or permissions may have changed since a successful
 		// append lost its acknowledgement. Honor the existing message.
@@ -69,7 +80,7 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			delivered = hasReport(items)
+			delivered = hasMainReport(items, reportID)
 		}
 		return true, h.catalog.FinishReviewNotification(ctx, *t, delivered)
 	}
@@ -99,12 +110,27 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 		return finish(false)
 	}
 
+	sent, err := h.appendMainReport(ctx, reportID, r.Summary)
+	if err != nil || !sent {
+		return false, err
+	}
+	return finish(true)
+}
+
+func hasMainReport(items []session.DisplayItem, reportID string) bool {
+	return slices.ContainsFunc(items, func(item session.DisplayItem) bool {
+		return item.ID == reportID && item.Type == session.DisplayItemAssistantMessage
+	})
+}
+
+// Caller holds the main session operation lock.
+func (h *handler) appendMainReport(ctx context.Context, reportID, text string) (bool, error) {
 	// The display file and the catalog have separate commits. If the daemon
 	// stopped between them, reconcile under the same lock as the append.
-	item := session.DisplayItem{ID: reportID, Type: session.DisplayItemAssistantMessage, Role: "assistant", Content: []session.DisplayContentPart{{Type: "text", Text: r.Summary}}}
+	item := session.DisplayItem{ID: reportID, Type: session.DisplayItemAssistantMessage, Role: "assistant", Content: []session.DisplayContentPart{{Type: "text", Text: text}}}
 	alreadySent := errors.New("main report already delivered")
-	_, err = h.items.AppendItemIf(ctx, id, item, func(items []session.DisplayItem) error {
-		if hasReport(items) {
+	_, err := h.items.AppendItemIf(ctx, workerbase.MainSessionID, item, func(items []session.DisplayItem) error {
+		if hasMainReport(items, reportID) {
 			return alreadySent
 		}
 		return requireIdleSession(items)
@@ -113,7 +139,7 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 	case errors.Is(err, errSessionBusy):
 		return false, nil
 	case err == nil || errors.Is(err, alreadySent):
-		return finish(true)
+		return true, nil
 	default:
 		return false, err
 	}

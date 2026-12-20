@@ -283,9 +283,33 @@ func (h *handler) prepareSessionInputCommand(ctx context.Context, id string, com
 }
 
 type sessionInputConstraints struct {
-	approvalPolicy agent.ApprovalPolicy
-	promptRevision uint64
-	requestContext *protocol.RequestContext
+	approvalPolicy  agent.ApprovalPolicy
+	promptRevision  uint64
+	requestContext  *protocol.RequestContext
+	delegatedPrompt *zotigosession.PromptConfig
+}
+
+// Recheck under the target session lock just before handing input to the
+// worker. Binding a Channel need not change the approval or prompt revision.
+func (h *handler) checkInputConstraints(ctx context.Context, id string, constraints sessionInputConstraints) error {
+	stored, err := h.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if stored == nil || stored.ApprovalPolicy != constraints.approvalPolicy || stored.PromptConfig.Revision != constraints.promptRevision {
+		return sessionlog.ErrInputPolicyMismatch
+	}
+	if prompt := constraints.delegatedPrompt; prompt != nil && (stored.Capabilities.ChannelRestricted() || stored.PromptConfig != *prompt) {
+		return sessionlog.ErrInputPolicyMismatch
+	}
+	items, _, err := h.items.LoadItems(ctx, id)
+	if err != nil {
+		return err
+	}
+	if pending, _, ok := pendingApprovalPolicyIntent(items); ok && pending != constraints.approvalPolicy {
+		return sessionlog.ErrInputPolicyMismatch
+	}
+	return nil
 }
 
 func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, commandID string, text string, images []sessionlog.MessageImage, selectedSkills []string, expectedTurnID string, steeringOnly bool, startOnly bool, constraints *sessionInputConstraints) (wire.Command, error) {
@@ -324,19 +348,8 @@ func (h *handler) acceptSessionInputCommand(ctx context.Context, id string, comm
 			return errInvalidSessionTransition
 		}
 		if constraints != nil {
-			stored, err := h.store.Get(ctx, id)
-			if err != nil {
+			if err := h.checkInputConstraints(ctx, id, *constraints); err != nil {
 				return err
-			}
-			if stored == nil || stored.ApprovalPolicy != constraints.approvalPolicy || stored.PromptConfig.Revision != constraints.promptRevision {
-				return sessionlog.ErrInputPolicyMismatch
-			}
-			items, _, err := h.items.LoadItems(ctx, id)
-			if err != nil {
-				return err
-			}
-			if pending, _, ok := pendingApprovalPolicyIntent(items); ok && pending != constraints.approvalPolicy {
-				return sessionlog.ErrInputPolicyMismatch
 			}
 		}
 		var err error

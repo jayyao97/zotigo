@@ -46,6 +46,26 @@ type TriggerReview struct {
 	Error               string                     `json:"error,omitempty"`
 }
 
+// RecordPolicyBlockedWatch is a terminal transition, not a callback. Competing
+// cancellation, expiry or an already fired watch wins over a stale poll.
+func (s *Store) RecordPolicyBlockedWatch(ctx context.Context, t Trigger) error {
+	if t.Kind != "session_watch" || t.Review == nil || t.Review.State != "waiting" || t.Review.TargetTurn == "" {
+		return ErrTriggerUnavailable
+	}
+	now := time.Now().UTC()
+	t.State = "fired"
+	t.Review.State, t.Review.Error = "recorded", "policy"
+	t.Review.FiredAt, t.Review.FinishedAt = now, now
+	payload, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE triggers SET state='fired', payload=?
+		WHERE id=? AND session_id=? AND kind='session_watch' AND state='pending' AND expires_at>?
+		AND json_extract(payload,'$.review.state')='waiting'`, string(payload), t.ID, t.SessionID, now.Unix())
+	return err
+}
+
 // ReviewHistory filters UTC receipt timestamps before decoding. Whole-second
 // bounds avoid rounding a fractional timestamp up to the next midnight.
 func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, until time.Time, usage bool) ([]Trigger, error) {

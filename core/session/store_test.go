@@ -314,6 +314,31 @@ func TestFileStoreDeleteRemovesTriggerReceipts(t *testing.T) {
 	}
 }
 
+func TestFileStoreDeleteRedactsPendingInboxBatch(t *testing.T) {
+	store, err := NewFileStore(catalogtest.NewRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	if err := store.Put(ctx, &Session{Metadata: Metadata{ID: "source", CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.index.db.ExecContext(ctx, `INSERT INTO main_inbox(session_id,sequence) VALUES('source',1);
+ INSERT INTO main_inbox_batches(id,entries,started_at,state,message) VALUES
+ ('related','[{"session":"source","through":1}]',1,'pending','private'),('other','[{"session":"kept","through":1}]',2,'pending','keep')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, "source"); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := store.index.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM main_inbox) +
+ (SELECT count(*) FROM main_inbox_batches WHERE message='private' OR (id='related' AND state='pending') OR (id='other' AND message<>'keep'))`).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatal(remaining, err)
+	}
+}
+
 func TestFileStore_Delete(t *testing.T) {
 	tmpDir := catalogtest.NewRoot(t)
 	store, err := NewFileStore(tmpDir)

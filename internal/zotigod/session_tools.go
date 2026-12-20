@@ -390,11 +390,13 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 		case "read_session":
 			result, err = h.readToolSession(ctx, caller, request.Arguments)
 		default:
+			// Channel ownership is established by WithSessionToolAccess on
+			// caller. Only local Main Agent dispatch uses the refreshed policy.
+			if main && requireLocalUserTurn(fresh) == nil && caller.Origin == nil {
+				caller = fresh
+			}
 			caller.Destination = destination
 			result, err = h.writeToolSession(ctx, caller, request)
-			if err == nil && main && requireLocalUserTurn(fresh) == nil {
-				h.trackMainDispatch(ctx, fresh, request, result)
-			}
 		}
 		return err
 	}
@@ -703,19 +705,80 @@ type sessionToolWriteInput struct {
 }
 
 type sessionToolOperation struct {
-	Destination     string                   `json:"destination,omitempty"`
-	ApprovalPolicy  agent.ApprovalPolicy     `json:"approval_policy"`
-	PromptConfig    session.PromptConfig     `json:"prompt_config"`
-	WorkspaceID     string                   `json:"workspace_id"`
-	DispatchStarted bool                     `json:"dispatch_started,omitempty"`
-	QueueOnRetry    bool                     `json:"queue_on_retry,omitempty"`
-	SourceSessionID string                   `json:"source_session_id"`
-	SourceTurnID    string                   `json:"source_turn_id"`
-	CallID          string                   `json:"call_id"`
-	Name            string                   `json:"name"`
-	Input           sessionToolWriteInput    `json:"input"`
-	TargetID        string                   `json:"target_id"`
-	Origin          *protocol.RequestContext `json:"origin,omitempty"`
+	NotifyByDefault      bool                     `json:"notify_by_default,omitempty"`
+	AllowStricterTarget  bool                     `json:"allow_stricter_target,omitempty"`
+	TargetApprovalPolicy agent.ApprovalPolicy     `json:"target_approval_policy,omitempty"`
+	Destination          string                   `json:"destination,omitempty"`
+	ApprovalPolicy       agent.ApprovalPolicy     `json:"approval_policy"`
+	PromptConfig         session.PromptConfig     `json:"prompt_config"`
+	WorkspaceID          string                   `json:"workspace_id"`
+	DispatchStarted      bool                     `json:"dispatch_started,omitempty"`
+	QueueOnRetry         bool                     `json:"queue_on_retry,omitempty"`
+	SourceSessionID      string                   `json:"source_session_id"`
+	SourceTurnID         string                   `json:"source_turn_id"`
+	CallID               string                   `json:"call_id"`
+	Name                 string                   `json:"name"`
+	Input                sessionToolWriteInput    `json:"input"`
+	TargetID             string                   `json:"target_id"`
+	Origin               *protocol.RequestContext `json:"origin,omitempty"`
+}
+
+// Journals written before split approvals always required equality. The prompt
+// snapshot remains shared because the two configurations must match exactly.
+func (op sessionToolOperation) targetApproval() agent.ApprovalPolicy {
+	if op.TargetApprovalPolicy == "" {
+		return op.ApprovalPolicy
+	}
+	return op.TargetApprovalPolicy
+}
+
+func (op sessionToolOperation) inputConstraints() sessionInputConstraints {
+	return sessionInputConstraints{approvalPolicy: op.targetApproval(), promptRevision: op.PromptConfig.Revision, delegatedPrompt: &op.PromptConfig, requestContext: op.Origin}
+}
+
+func (op sessionToolOperation) permitsApproval(caller sessionToolCaller, target agent.ApprovalPolicy) bool {
+	if op.ApprovalPolicy == target {
+		return true
+	}
+	if !op.AllowStricterTarget || op.Name != "send_message" || op.SourceSessionID != workerbase.MainSessionID || caller.SessionID != op.SourceSessionID || op.Origin != nil || requireLocalUserTurn(caller) != nil {
+		return false
+	}
+	// Unknown policies must never inherit the fallback rank of a known one.
+	_, srcErr := workerbase.NormalizeSessionApprovalPolicy(op.ApprovalPolicy, false)
+	_, dstErr := workerbase.NormalizeSessionApprovalPolicy(target, false)
+	return srcErr == nil && dstErr == nil && workerbase.LowersPermissions(op.ApprovalPolicy, target)
+}
+
+func (op *sessionToolOperation) bindTargetPolicy(caller sessionToolCaller, target *session.Session) error {
+	if op.QueueOnRetry && target.ApprovalPolicy != op.targetApproval() {
+		return errors.New("target approval changed after queue admission attempt")
+	}
+	var problems []string
+	if !op.permitsApproval(caller, target.ApprovalPolicy) {
+		problems = append(problems, fmt.Sprintf("approval mismatch (source=%s, target=%s)", op.ApprovalPolicy, target.ApprovalPolicy))
+	}
+	if a, b := op.PromptConfig, target.PromptConfig; a != b {
+		// Disclose field names only, never the target's instructions.
+		var fields []string
+		if a.AgentInstructions != b.AgentInstructions {
+			fields = append(fields, "agent_instructions")
+		}
+		if a.ApprovalInstructions != b.ApprovalInstructions {
+			fields = append(fields, "approval_instructions")
+		}
+		if a.ReviewAllTools != b.ReviewAllTools {
+			fields = append(fields, "review_all_tools")
+		}
+		if a.Revision != b.Revision {
+			fields = append(fields, "revision")
+		}
+		problems = append(problems, "prompt constraints differ ("+strings.Join(fields, ", ")+")")
+	}
+	if len(problems) != 0 {
+		return fmt.Errorf("not dispatched: %s. Do not change permissions or create a replacement session without permission", strings.Join(problems, "; "))
+	}
+	op.TargetApprovalPolicy = target.ApprovalPolicy
+	return nil
 }
 
 func toolDigest(values ...string) string {
@@ -724,16 +787,35 @@ func toolDigest(values ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest) (any, error) {
+func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller, request wire.RuntimeToolRequest) (result any, err error) {
 	// Keep the journal name stable for queued messages and pre-upgrade retries.
 	if request.Name == "send_session_message" {
 		request.Name = "send_message"
 	}
-	var input sessionToolWriteInput
-	if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
+	// Resolve omission at the dispatch boundary. Stored tasks and journals
+	// keep their original boolean interpretation, including legacy false.
+	var args struct {
+		sessionToolWriteInput
+		NotifyOverride *bool `json:"notify"`
+	}
+	if err := decodeSessionToolArguments(request.Arguments, &args); err != nil {
 		return nil, err
 	}
+	input := args.sessionToolWriteInput
+	main := caller.SessionID == workerbase.MainSessionID && requireLocalUserTurn(caller) == nil
+	defaultReport := main && input.TaskID == "" && args.NotifyOverride == nil
+	if args.NotifyOverride != nil {
+		if input.TaskID != "" {
+			return nil, errors.New("attached work inherits notification settings; use update_task to change them")
+		}
+		input.Notify = *args.NotifyOverride
+	} else {
+		input.Notify = defaultReport
+	}
 	if err := h.validateTask(ctx, caller, input.taskInput); err != nil {
+		return nil, err
+	}
+	if err := h.checkGroupReport(ctx, caller, request, input.taskInput); err != nil {
 		return nil, err
 	}
 	text := input.Text
@@ -805,11 +887,18 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 		if err = json.Unmarshal(data, &existing); err != nil {
 			return nil, err
 		}
+		if defaultReport {
+			// A retry can be repairing a pre-upgrade dispatch with no watch yet.
+			input.Notify = existing.Input.Notify
+		}
 		if existing.SourceSessionID != operation.SourceSessionID || existing.SourceTurnID != operation.SourceTurnID || existing.CallID != operation.CallID || existing.Name != operation.Name || !reflect.DeepEqual(existing.Input, input) || existing.TargetID != operation.TargetID || existing.Destination != operation.Destination {
 			return nil, sessionlog.ErrCommandIDConflict
 		}
 		operation = existing
 	} else if errors.Is(err, os.ErrNotExist) {
+		// Even an interrupted legacy write must retain its equality requirement.
+		operation.NotifyByDefault = defaultReport && input.NotifyWhen == ""
+		operation.AllowStricterTarget = main && request.Name == "send_message"
 		entries, readErr := os.ReadDir(dir)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return nil, readErr
@@ -825,6 +914,14 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	}
 	if operation.WorkspaceID != caller.WorkspaceID || operation.ApprovalPolicy != caller.Stored.ApprovalPolicy || operation.PromptConfig != caller.Stored.PromptConfig {
 		return nil, errors.New("source policy changed since the operation was recorded")
+	}
+	if main {
+		// All accepted and queued paths, including retries, use the durable choice.
+		defer func() {
+			if err == nil {
+				h.trackMainDispatch(ctx, caller, request, operation, result)
+			}
+		}()
 	}
 	if request.Name == "create_session" {
 		if err = h.createToolSession(ctx, caller, operation); err != nil {
@@ -874,13 +971,13 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 			return uncertainSessionToolResult(operation.TargetID, commandID), nil
 		}
 	}
-	if target.ApprovalPolicy != caller.Stored.ApprovalPolicy || target.PromptConfig != caller.Stored.PromptConfig {
-		return nil, errors.New("target approval and prompt constraints must match the source")
-	}
 	// Channel-bound targets are not task inboxes: running here would bypass their
 	// delivery lifecycle and could expose output to another group.
 	if target.Capabilities.ChannelRestricted() {
 		return nil, errors.New("cannot send delegated work to a Channel-bound session")
+	}
+	if err := operation.bindTargetPolicy(caller, target); err != nil {
+		return nil, err
 	}
 	if operation.QueueOnRetry {
 		return h.queueDelegatedMessage(ctx, caller, operation, commandID)
@@ -898,7 +995,8 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	if err := saveSessionToolOperation(dir, path, operation); err != nil {
 		return nil, err
 	}
-	accepted, err := h.acceptSessionInputCommand(ctx, operation.TargetID, commandID, text, nil, nil, "", false, true, &sessionInputConstraints{approvalPolicy: target.ApprovalPolicy, promptRevision: target.PromptConfig.Revision, requestContext: caller.Origin})
+	constraints := operation.inputConstraints()
+	accepted, err := h.acceptSessionInputCommand(ctx, operation.TargetID, commandID, text, nil, nil, "", false, true, &constraints)
 	if err != nil {
 		if request.Name == "send_message" && errors.Is(err, sessionlog.ErrActiveTurn) {
 			// The worker definitively rejected direct admission. A replay may

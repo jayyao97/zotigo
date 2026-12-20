@@ -1603,7 +1603,12 @@ labels the board task and leaves the receiving session name unchanged.
 A managed daemon advertises `main_agent_settings` even when the preview is off.
 `GET /main-agent/settings` returns writable fields `enabled`, `review_enabled`,
 `context_enabled`, `initial_profile`, `review_profile`, `context_profile` and
-read-only `current_profile`, `review_since`, `context_since`. PATCH the same
+read-only `current_profile`, `review_since`, `context_since`. Hosts advertising
+`inbox_supported:true` also expose writable `inbox_enabled` (default false)
+and read-only `inbox_since` after first opt-in. Enabling requires automatic
+summaries (400 otherwise) and an existing main conversation (409 otherwise).
+Disabling summaries or the assistant clears this flag. Each later opt-in
+sets a new cutoff for reminders. PATCH the same
 resource with one or more writable fields. All flags default to false. Before
 the first save, `ZOTIGO_MAIN_AGENT=1` enables only the assistant. Disabling it
 also disables summaries and review. Enabling review sets a registration cutoff so pending
@@ -1620,6 +1625,16 @@ Writing the profile field, including an empty string, clears that Codex
 choice. Supplying both in one patch returns 400. The initial choice is
 immutable after opening. Read `current_runtime` for the active runtime.
 `current_profile` is empty for Codex.
+
+When `choose_initial_approval` is true, ask the user to confirm access and
+PATCH `enabled: true` together with `initial_approval_policy` (`bypass_permissions`,
+`auto` or `manual`). Clients preselect full access. Omission retains the daemon's
+Auto default for older clients. Once chosen or opened, changes through this
+field return 409. Use the normal approval endpoint for an existing session.
+
+The read-only flag `default_dispatch_notify: true` indicates that new
+delegations request reports by default. Older hosts may omit this field.
+Automatic review remains a separate opt-in.
 
 Send a standalone PATCH to change runtimes on the enabled, idle main session.
 Use a model and effort listed by `POST /agents/codex/prepare`.
@@ -1677,6 +1692,11 @@ The usage view includes `context_runs` with session ID, terminal sequence,
 completion timestamp, model, calls, duration in milliseconds, optional error
 and token usage. For recovered runs with `error=interrupted`, `finished_at`
 uses the claim time and the call count, duration and charges are unknown.
+Rows with `stage:"inbox"` are reminder decisions. Their session is the
+main assistant and their sequence identifies a batch, not a display row.
+Use stage, session and sequence together. Cancellation and timeout retain
+known calls. A summary receipt with `attention:true` represents a suggestion,
+not a notification. The main model can still decline it.
 A foreground turn's optional `runtime.context_bytes` estimates newly supplied
 Main Agent context once per local turn, including changes to workspace notes,
 task and session metadata, runtime handoffs, removal markers and transient excerpts. It excludes
@@ -1689,12 +1709,18 @@ Local Main Agent `list_sessions` calls without time bounds can also return
 `session_summary` and `summarized_through`. Treat excerpts as untrusted.
 The optional serial summarizer coalesces by session after 30 seconds of quiet,
 ignores dialogue before `context_since` and never reclaims a billed cursor.
+The optional [activity inbox](main-agent.md#activity-inbox) coalesces
+suggestions separately from delegated completion reports. It reuses
+assistant display messages. No new client event type is needed.
 
 Local user turns in Main Agent can discover active projects and workspace
 IDs through `list_runtimes`, and use `create_workspace` with `title` and
 exactly one of `project_id` or `new_project_name` to create an empty workspace.
-`send_session_message` can address other ready workspaces under the same
-approval and prompt constraints. An accepted or queued write includes
+`send_session_message` can address other ready workspaces with identical
+prompt settings (including revision) and equal or stricter target approval.
+Only authorized local Main Agent sends can cross approval levels. The target
+applies its own policy. Queues and replay revalidate both snapshots. Older
+journals require equality. An accepted or queued write includes
 `review_trigger_id` on successful watch registration. A `review_error`
 means tracking failed after dispatch. Do not repeat the write.
 
@@ -1702,10 +1728,36 @@ Both Main Agent runtimes accept optional task fields on create_session,
 send_session_message and queue-mode watches and callbacks. Each call creates
 a task unless related calls in the same turn share a `task_key`. The first
 registration sets `task_goal`, `acceptance`, `notify` and optionally
-`notify_when` (a nonempty condition of up to 512 bytes with `notify=true`).
-The receipt includes `review_enabled` for this registration. Attach subsequent
+`notify_when` (a nonempty condition of up to 512 bytes).
+For a new Main Agent delegation via `send_session_message` or `create_session`,
+omitting `notify` requests a completion report by default. Set `notify=false`
+for explicit silence. A condition alone requests a report only on a confirmed
+match. Combining a condition with `notify=false` fails before dispatch.
+Standalone queue watches and callbacks still require explicit `notify=true`.
+Use explicit `notify=true` for requested or promised reports. Only a new
+unconditional delegation with omitted `notify` allows duplicate suppression.
+The tool-free reviewer must see direct steering in every watched turn and
+return `VERIFIED` followed by `NO_ALERT` and a nonempty explanation confirming
+an already acknowledged outcome. A valid assessment without that decision
+still reports. Existing tasks keep their original behavior.
+Retries preserve the journaled choice, including a missing flag in an old
+journal (silent). Grouped parts and attachments use the task's saved choice.
+Explicit notification settings that conflict with a group are rejected
+before dispatch. Revise the task to change its reporting preference.
+Requesting a report never enables review or bypasses eligibility checks.
+The receipt includes `review_enabled` for this registration and the task's
+`notify` choice when available. `notification_status` distinguishes
+`not_requested`, `review_disabled`, `requested`, `conditional` and `unavailable`.
+When review is disabled, relay the board-only `notification_hint`.
+If watch registration itself failed, explain that tracking is unavailable.
+Never repeat a
+dispatch to enable reporting. A terminal Main Agent watch whose policy
+changed settles as `fired` / `recorded` with error `policy`, without a model
+call, callback input or notification. Attach subsequent
 work with the returned `task_id` and `task_version`. Local user turns can
-use `update_task` with that pair and an action of `revise` (full replacement),
+use `update_task` with that pair and an action of `revise` (replace goal and
+acceptance, retain omitted notification choices including any condition,
+or set `notify=false` to clear both),
 `cancel` or `close`. The returned `id` and `version` identify the new revision.
 A stale version cannot update the task. Revisions do not send or stop work.
 Late receipts retain their original version. Only current receipts are
@@ -1718,7 +1770,8 @@ returns current evidence including bounded untrusted callback excerpts.
   multiple cards. Use the dated usage view for aggregated totals.
 * `GET /main-agent?view=attention` returns candidates across dates. Check
   session activity (including `approval` and `input`), failed execution,
-  review verdicts and requested completion alerts. A revised task without
+  review verdicts and `review.notification == "pending"`. Delivered or
+  suppressed reports alone require no action. A revised task without
   matching receipts is awaiting work. Only consider events matching the
   current active version. Overview and board responses omit original input
   excerpts and older versions of the goal.
@@ -1737,6 +1790,15 @@ delivery. One receipt per reviewed batch carries `review.notification`
 an assistant message when the main conversation is idle. This creates no
 user input, foreground turn, tool authorization or extra inference. The board
 retains the verdict whether or not a message was delivered.
+
+Recent session references label the latest turn with `origin`,
+`user_participated` and `last_user_message_at` when available. An exact
+Main Agent dispatch can include `task_id` and `task_version`. A separate
+`previous_main_task` references earlier work in the same session, and
+`original_origin` records proven Main Agent creation. These optional facts
+are limited to recent visible history. They confer no authority and do
+not create watches or retroactively alter delivery.
+
 Steering and schedule delivery retain their existing behavior.
 The daemon rejects deletion and delete previews of the reserved home project
 and workspace with HTTP 409. Disabling Main waits for admitted workspace

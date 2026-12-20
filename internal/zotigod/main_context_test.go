@@ -302,7 +302,8 @@ func TestMainAgentLongTurnOrigin(t *testing.T) {
 			}
 			return stored
 		}
-		add(session.DisplayItem{ID: "message", Type: session.DisplayItemUserMessage, Command: cmd})
+		add(session.DisplayItem{ID: "session_tool:source:call", Type: session.DisplayItemUserMessage, Command: cmd})
+		steer := add(session.DisplayItem{ID: "local", Type: session.DisplayItemSteeringMessage, Command: &session.DisplayCommand{Type: wire.CommandSteering, Text: "direct follow-up"}, Turn: &session.DisplayTurn{ID: "end"}, Content: []session.DisplayContentPart{{Type: "text", Text: "direct follow-up"}}})
 		for range 70 {
 			add(session.DisplayItem{Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{{Type: "text", Text: "fragment"}}})
 		}
@@ -310,13 +311,26 @@ func TestMainAgentLongTurnOrigin(t *testing.T) {
 		v := workspace.SessionActivity{ID: o.SessionID, Sequence: terminal.Sequence}
 		for _, since := range []time.Time{{}, time.Now().Add(-time.Hour)} {
 			a, err := h.activityExcerpt(ctx, v, since)
-			if channel != (err != nil) || (!channel && len(a.Dialogue) == 0) {
+			if channel != (err != nil) || (!channel && (len(a.Dialogue) == 0 || a.Origin != "delegation" || !a.Direct || !a.LastUserMessageAt.Equal(steer.CreatedAt))) {
 				t.Fatalf("channel=%v dialogue=%v err=%v", channel, a.Dialogue, err)
 			}
 		}
 		evidence, err := h.reviewEvidence(ctx, workspace.Trigger{SessionID: m.SessionID, WatchSessionID: o.SessionID, Review: &workspace.TriggerReview{}}, &terminal)
-		if channel != (err != nil) || (!channel && len(evidence.Messages) != 4) {
+		if channel != (err != nil) || (!channel && (len(evidence.Messages) != 4 || !evidence.Direct || evidence.hasUserText)) {
 			t.Fatalf("channel=%v evidence=%v err=%v", channel, evidence, err)
+		}
+	}
+}
+
+func TestMainTurnOrigin(t *testing.T) {
+	end := &session.DisplayTurn{ID: "current"}
+	for _, source := range []string{protocol.RequestSourceSchedule, protocol.RequestSourceTrigger} {
+		var p turnParticipation
+		p.observe(session.DisplayItem{Type: session.DisplayItemUserMessage, Command: &session.DisplayCommand{RequestContext: &protocol.RequestContext{Source: source}}}, end)
+		p.observe(session.DisplayItem{Type: session.DisplayItemSteeringMessage, ID: "trigger:id", Turn: end}, end)
+		p.observe(session.DisplayItem{Type: session.DisplayItemSteeringMessage, ID: "other", Turn: &session.DisplayTurn{ID: "past"}}, end)
+		if p.Origin != source || p.Direct || !p.LastUserMessageAt.IsZero() {
+			t.Fatal(p)
 		}
 	}
 }

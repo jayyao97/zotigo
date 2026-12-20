@@ -6,6 +6,8 @@ import _ "embed"
 // which is copied to execution sessions and compared for delegated writes.
 const MainSessionID = "sess_main_agent"
 
+const dispatchReportHelp = "New tasks report completion in this chat by default after automatic review. Set notify=true for a promised report. Omission allows skipping a verified duplicate the user already acknowledged. Use notify=false for explicit silence or notify_when to report only if the condition is met. If review is unavailable, tell the user only the board updates."
+
 //go:embed main_agent.md
 var MainSystemPrompt string
 
@@ -22,10 +24,14 @@ func MainSessionTools() []RuntimeToolSpec {
 			for k, v := range taskFields() {
 				props[k] = v
 			}
+			if specs[i].Name == "create_session" || specs[i].Name == "send_session_message" {
+				props["notify"] = map[string]any{"type": "boolean", "default": true, "description": "New task only. Defaults to true for an in-chat completion report after review. Set true for a requested or promised report. Omission allows skipping verified duplicates acknowledged in that turn. Set false when the user explicitly wants silence. Omit when attaching to an existing task."}
+				props["notify_when"].(map[string]any)["description"] = "Preserve the user's condition. Only report if the reviewer confirms it. Omit notify or set it true. Never combine with notify=false."
+			}
 		}
 		switch specs[i].Name {
 		case "send_session_message":
-			specs[i].Description = "Send a message to an existing session with matching policy and prompt on this daemon. Keep task_key identical for a joint review. Accepted or queued means submitted. Recipients cannot delegate further."
+			specs[i].Description = "Send to an existing session on this daemon. The target must have matching prompt constraints and equal or stricter approval (full > auto > manual). Its own policy applies. Keep task_key identical for a joint review. Accepted or queued means submitted. Recipients cannot delegate further. " + dispatchReportHelp
 			// SessionToolSpecs shares a string schema across several parameters.
 			// Restrict this guidance to the Main Agent's destination field.
 			props := specs[i].Schema.(map[string]any)["properties"].(map[string]any)
@@ -34,7 +40,7 @@ func MainSessionTools() []RuntimeToolSpec {
 				"description": "Resolve the intended recipient from the request and relevant conversation. Ask if unclear."}
 			props["text"].(map[string]any)["description"] = "Required message delivered to this recipient. Include the assignment, constraints and evidence. Tracking fields are not delivered."
 		case "create_session":
-			specs[i].Description = "Start a session in the requested workspace. Defaults to caller runtime. Choose zotigo + profile or codex + model and optional reasoning_effort. fork_from copies history through a completed turn in the same workspace with matching policy and runtime. Submitted work cannot delegate."
+			specs[i].Description = "Start a session in the requested workspace. Defaults to caller runtime. Choose zotigo + profile or codex + model and optional reasoning_effort. fork_from copies history through a completed turn in the same workspace with matching policy and runtime. Submitted work cannot delegate. " + dispatchReportHelp
 		case "list_triggers":
 			specs[i].Schema.(map[string]any)["properties"].(map[string]any)["task_id"] = taskFields()["task_id"]
 			specs[i].Description = "Pending watches and callbacks. Include history for recent results or pass task_id alone for current criteria and untrusted receipts."
@@ -53,9 +59,11 @@ func MainSessionTools() []RuntimeToolSpec {
 	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 200}
 	fields := taskFields()
 	delete(fields, "task_key")
+	fields["notify"].(map[string]any)["description"] = "Omit to keep the task's choice. Set false to silence reports and clear the condition."
+	fields["notify_when"].(map[string]any)["description"] = "Only report if review confirms this condition. Omit to retain the existing condition while reports are enabled."
 	fields["action"] = map[string]any{"type": "string", "enum": []string{"revise", "cancel", "close"}}
 	specs = append(specs, RuntimeToolSpec{Namespace: "zotigo", Name: "update_task", Write: true,
-		Description: "On user request only. For revise, supply the full updated task_goal and explicitly restate the evidence required in acceptance. Omitted acceptance and notify are cleared. cancel or close ends tracking. Does not change execution.",
+		Description: "On user request only. For revise, supply the updated task_goal and restate acceptance. Omitted notification settings are retained, including conditions. Set notify=false to disable. cancel or close ends tracking. Does not change execution.",
 		Schema:      map[string]any{"type": "object", "properties": fields, "required": []string{"task_id", "task_version", "action"}, "additionalProperties": false}})
 	return append(specs, RuntimeToolSpec{
 		Namespace: "zotigo", Name: "create_workspace", Write: true,
@@ -74,7 +82,7 @@ func taskFields() map[string]any {
 		"task_version": map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
 		"task_goal":    text(2048, "Tracking only. Does not replace the message."),
 		"acceptance":   text(1024, "Required evidence. Restate current criteria on revision."),
-		"notify":       map[string]any{"type": "boolean", "description": "Set true on first registration or revision for an in-chat report requested by the user or promised to them. Requires automatic review."},
+		"notify":       map[string]any{"type": "boolean", "description": "For a new queue watch or callback, set true for an in-chat report after automatic review. Defaults to false."},
 		"notify_when":  text(512, "Only with notify=true. Preserve an explicit condition such as 'only if checks fail'. Omit for every outcome. Sent to the reviewer."),
 	}
 }
@@ -84,6 +92,7 @@ func SessionGuidance(id string) string {
 		return DelegationGuidance
 	}
 	return `Use list_runtimes for workspaces. Delegate with send_session_message or create_session, then return. review_trigger_id means already watched. Report review_error without resending. Respect denials and check existing receipts before retrying.
+` + dispatchReportHelp + `
 Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
 Callbacks and watches are one-shot and user-authorized only. Default queue records on the board with optional isolated review. Use steer only when feedback should affect the active turn or start a turn. Never schedule unsolicited work.`
 }
