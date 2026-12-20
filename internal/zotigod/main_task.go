@@ -18,6 +18,11 @@ type taskInput struct {
 	TaskGoal    string `json:"task_goal,omitempty"`
 	Acceptance  string `json:"acceptance,omitempty"`
 	Notify      bool   `json:"notify,omitempty"`
+	NotifyWhen  string `json:"notify_when,omitempty"`
+}
+
+func (in taskInput) validNotification() bool {
+	return in.NotifyWhen == "" || (in.Notify && len(in.NotifyWhen) <= 512 && strings.TrimSpace(in.NotifyWhen) != "")
 }
 
 func (h *handler) validateTask(ctx context.Context, c sessionToolCaller, in taskInput) error {
@@ -26,6 +31,9 @@ func (h *handler) validateTask(ctx context.Context, c sessionToolCaller, in task
 	}
 	if c.SessionID != workerbase.MainSessionID || requireLocalUserTurn(c) != nil || !h.mainEnabled() {
 		return errors.New("task tracking requires local Main Agent input")
+	}
+	if !in.validNotification() {
+		return errors.New("notify_when requires notify=true and a nonempty condition up to 512 bytes")
 	}
 	if len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 || len(in.TaskKey) > 100 || (in.TaskKey != "" && strings.TrimSpace(in.TaskKey) == "") {
 		return errors.New("invalid task goal, acceptance or key length")
@@ -60,7 +68,7 @@ func initTask(c sessionToolCaller, req wire.RuntimeToolRequest, in followUpInput
 	if goal == "" {
 		goal = reviewText(in.OnFire, 2048)
 	}
-	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
+	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: in.NotifyWhen, State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
 }
 
 // External callback bodies are only returned for an explicit lookup by the
@@ -84,16 +92,21 @@ func (h *handler) mainTaskDetails(ctx context.Context, sessionID, id string) (an
 			continue
 		}
 		item := map[string]any{"trigger_id": t.ID, "session_id": t.WatchSessionID, "state": t.State, "review_state": t.Review.State, "target_turn": t.Review.TargetTurn, "verdict": t.Review.Verdict, "summary": reviewText(t.Review.Summary, 1024)}
+		if t.Review.Notification != "" {
+			item["notification"] = t.Review.Notification
+		}
 		if t.Kind == "callback" && t.State == "fired" {
 			item["untrusted_callback"] = reviewText(t.CallbackText, 2048)
 		}
 		results = append(results, item)
 	}
-	return map[string]any{"task_id": id, "task_version": task.Version, "state": task.State, "goal": task.Goal, "acceptance": task.Acceptance, "notify": task.Notify, "items": results}, nil
+	return map[string]any{"task_id": id, "task_version": task.Version, "state": task.State, "goal": task.Goal, "acceptance": task.Acceptance, "notify": task.Notify, "notify_when": task.NotifyWhen, "items": results}, nil
 }
 
-func taskReceipt(tr workspace.Trigger, out map[string]any) map[string]any {
+func (h *handler) taskReceipt(tr workspace.Trigger, out map[string]any) map[string]any {
 	if r := tr.Review; r != nil && r.Version > 0 {
+		settings := h.mainSettings()
+		out["review_enabled"] = settings.ReviewEnabled && !r.CreatedAt.Before(settings.ReviewSince)
 		out["task_id"] = r.TaskID
 		out["task_version"] = r.Version
 	}
@@ -112,7 +125,7 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 	if err := decodeSessionToolArguments(req.Arguments, &in); err != nil {
 		return empty, err
 	}
-	if in.TaskID == "" || in.TaskVersion < 1 || in.TaskKey != "" || len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 {
+	if in.TaskID == "" || in.TaskVersion < 1 || in.TaskKey != "" || len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 || !in.validNotification() {
 		return empty, errors.New("invalid task revision")
 	}
 	state := "active"
@@ -128,7 +141,7 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 	default:
 		return empty, errors.New("choose revise, cancel or close")
 	}
-	next := workspace.MainTask{ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
+	next := workspace.MainTask{ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: in.NotifyWhen, Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
 	saved, err := h.catalog.ReviseMainTask(ctx, c.SessionID, next)
 	saved.Instruction, saved.Operation = "", ""
 	return saved, err

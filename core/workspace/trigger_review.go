@@ -12,11 +12,14 @@ import (
 // TriggerReview lives in the trigger receipt. Firing either queues a normal
 // input or makes the receipt itself ready for review, in the same transaction.
 type TriggerReview struct {
-	Runtime    string          `json:"runtime,omitempty"`
-	SourceTurn string          `json:"source_turn,omitempty"`
-	Version    int             `json:"version,omitempty"`
-	Verdict    string          `json:"verdict,omitempty"`
-	ChildUsage *protocol.Usage `json:"child_usage,omitempty"`
+	// Only one receipt per batch owns the report. An absent marker on
+	// historical receipts must never cause a notification on upgrade.
+	Notification string          `json:"notification,omitempty"`
+	Runtime      string          `json:"runtime,omitempty"`
+	SourceTurn   string          `json:"source_turn,omitempty"`
+	Version      int             `json:"version,omitempty"`
+	Verdict      string          `json:"verdict,omitempty"`
+	ChildUsage   *protocol.Usage `json:"child_usage,omitempty"`
 	// Every copy of a shared summary must retain all contributing sessions,
 	// even when trigger history has paged some siblings out. nil means unknown.
 	Sources             []string                   `json:"sources"`
@@ -152,4 +155,32 @@ func reviewOwner(t Trigger, from string) string {
 		return ""
 	}
 	return t.Review.SessionID
+}
+
+// NextReviewNotification reads the durable outbox without claiming it. The
+// display log uses the review session ID to reconcile an unacknowledged write.
+func (s *Store) NextReviewNotification(ctx context.Context, sessionID string) (*Trigger, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT payload,state FROM triggers
+		WHERE session_id=? AND state='fired' AND json_extract(payload,'$.review.notification')='pending'
+		ORDER BY json_extract(payload,'$.review.finished_at'),id LIMIT 1`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	batch, err := scanTriggers(rows)
+	if err != nil || len(batch) == 0 {
+		return nil, err
+	}
+	return &batch[0], nil
+}
+
+func (s *Store) FinishReviewNotification(ctx context.Context, t Trigger, delivered bool) error {
+	state := "suppressed"
+	if delivered {
+		state = "delivered"
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE triggers SET payload=json_set(payload,'$.review.notification',?)
+		WHERE id=? AND session_id=? AND state='fired' AND json_extract(payload,'$.review.session_id')=?
+		AND json_extract(payload,'$.review.notification')='pending'`, state, t.ID, t.SessionID, t.Review.SessionID)
+	return err
 }

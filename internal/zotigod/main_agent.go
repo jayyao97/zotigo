@@ -472,7 +472,7 @@ func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCalle
 		receipt["review_error"] = "Could not register the review. The original dispatch is still valid."
 		return
 	}
-	taskReceipt(value, receipt)
+	h.taskReceipt(value, receipt)
 	receipt["review_trigger_id"] = value.ID
 	if value.State == "pending" {
 		go h.reconcileSessionWatches(context.Background(), id)

@@ -16,7 +16,7 @@ func TestMainTaskFieldsAreScoped(t *testing.T) {
 					t.Errorf("destination guidance incorrectly scoped for %s", spec.Name)
 				}
 			}
-			for _, field := range []string{"task_id", "task_version", "task_goal", "acceptance", "notify"} {
+			for _, field := range []string{"task_id", "task_version", "task_goal", "acceptance", "notify", "notify_when"} {
 				value, ok := props[field].(map[string]any)
 				if !ok || value["description"] == nil {
 					t.Errorf("%s lacks guidance for %s", spec.Name, field)

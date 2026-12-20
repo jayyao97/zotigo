@@ -1701,7 +1701,9 @@ means tracking failed after dispatch. Do not repeat the write.
 Both Main Agent runtimes accept optional task fields on create_session,
 send_session_message and queue-mode watches and callbacks. Each call creates
 a task unless related calls in the same turn share a `task_key`. The first
-registration sets `task_goal`, `acceptance` and `notify`. Attach subsequent
+registration sets `task_goal`, `acceptance`, `notify` and optionally
+`notify_when` (a nonempty condition of up to 512 bytes with `notify=true`).
+The receipt includes `review_enabled` for this registration. Attach subsequent
 work with the returned `task_id` and `task_version`. Local user turns can
 use `update_task` with that pair and an action of `revise` (full replacement),
 `cancel` or `close`. The returned `id` and `version` identify the new revision.
@@ -1728,6 +1730,13 @@ Queue-mode watches and callbacks for this session persist review receipts
 instead of foreground inputs. The serial consumer waits three seconds from
 the oldest event and considers up to 16 receipts, grouping by task ID, version,
 workspace and policy. The tool-free review has a 90-second deadline.
+When `notify=true`, the review explanation doubles as the in-chat report.
+For conditional requests, only an explicit match from the reviewer permits
+delivery. One receipt per reviewed batch carries `review.notification`
+(`pending`, `delivered` or `suppressed`). The daemon appends the report as
+an assistant message when the main conversation is idle. This creates no
+user input, foreground turn, tool authorization or extra inference. The board
+retains the verdict whether or not a message was delivered.
 Steering and schedule delivery retain their existing behavior.
 The daemon rejects deletion and delete previews of the reserved home project
 and workspace with HTTP 409. Disabling Main waits for admitted workspace

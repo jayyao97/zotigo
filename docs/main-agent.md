@@ -90,6 +90,13 @@ to check direct recall, corrections, history lookup and usage attribution.
   and use a fresh review session per batch. Treat callback content as
   untrusted evidence. Keep background work out of user steering.
   Summaries and reviews require independent opt-in and share the consumer.
+* Main Agent records the user's reporting preference on the task. The
+  reviewer assesses any condition in the same call that produces the
+  verdict. Commit pending delivery with that verdict. Recheck the current
+  revision, settings, policy and sources before appending to the idle main
+  conversation. A stable display ID per review session makes retries safe.
+  Keep the verdict and delivery status in the bounded task snapshot for
+  subsequent user turns. A report never starts another turn.
 
 ## Context and authority
 

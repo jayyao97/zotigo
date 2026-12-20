@@ -117,7 +117,12 @@ func (h *handler) switchRuntime(ctx context.Context, id string, target runtimeSe
 	if _, busy := h.switching.LoadOrStore(id, true); busy {
 		return errors.New("runtime switch already in progress")
 	}
-	defer h.switching.Delete(id)
+	defer func() {
+		h.switching.Delete(id)
+		if id == workerbase.MainSessionID {
+			h.wakeMainAgent()
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if h.catalog == nil {

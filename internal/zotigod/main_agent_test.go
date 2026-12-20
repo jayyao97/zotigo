@@ -142,6 +142,10 @@ func TestMainAgentSettings(t *testing.T) {
 		if (tr.Review == nil) != (caller.SessionID == ordinary.SessionID) {
 			t.Fatal("wrong trigger type")
 		}
+		receipt := h.taskReceipt(tr, map[string]any{})
+		if enabled, ok := receipt["review_enabled"]; ok != (tr.Review != nil) || (ok && enabled != h.mainSettings().ReviewEnabled) {
+			t.Fatalf("wrong review availability in receipt: %v", receipt)
+		}
 		if inserted, err := h.enqueueTrigger(ctx, tr, "done"); err != nil || inserted != (tr.Review == nil) {
 			t.Fatalf("unexpected foreground dispatch %v %v", inserted, err)
 		}
