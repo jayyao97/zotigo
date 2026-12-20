@@ -2,6 +2,7 @@ package zotigod
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 
@@ -9,8 +10,10 @@ import (
 	"github.com/jayyao97/zotigo/core/protocol"
 	"github.com/jayyao97/zotigo/core/providers"
 	"github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/core/tools"
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/codexworker"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 func backgroundChoice(profile string, codex *codexSettingsRequest, fallback runtimeSelection) runtimeSelection {
@@ -26,6 +29,7 @@ func backgroundChoice(profile string, codex *codexSettingsRequest, fallback runt
 type mainInference struct {
 	runtimeSelection
 	provider providers.Provider
+	reader   workerbase.ReviewReader
 }
 
 func prepareMainInference(choice runtimeSelection, dir string) (mainInference, error) {
@@ -59,7 +63,7 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 			return result
 		}
 		defer func() { _ = os.RemoveAll(dir) }()
-		child, err := codexworker.NewTextThread(ctx, h.subagents.codex, dir, model.Model, model.ReasoningEffort, instructions)
+		child, err := codexworker.NewTextThread(ctx, h.subagents.codex, dir, model.Model, model.ReasoningEffort, instructions, model.reader)
 		if err != nil {
 			return result
 		}
@@ -75,10 +79,46 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 		}
 		return result
 	}
-	result.Calls = 1
-	stream, err := model.provider.StreamChat(ctx, []protocol.Message{protocol.NewSystemMessage(instructions), protocol.NewUserMessage(data)}, nil)
-	if err == nil {
-		consumeReview(ctx, stream, &result)
+	messages := []protocol.Message{protocol.NewSystemMessage(instructions), protocol.NewUserMessage(data)}
+	var available []tools.Tool
+	if model.reader != nil {
+		available = []tools.Tool{&workerbase.SessionRuntimeTool{Spec: workerbase.ReviewReadSpec()}}
 	}
-	return result
+	var total protocol.Usage
+	for {
+		result.Calls++
+		stream, err := model.provider.StreamChat(ctx, messages, available)
+		if err != nil {
+			result.Error = "provider"
+			return result
+		}
+		result.Usage = nil
+		request := consumeReview(ctx, stream, &result)
+		if result.Usage != nil {
+			total = total.Add(*result.Usage)
+		}
+		if total.TotalTokens > 0 {
+			result.Usage = &total
+		}
+		if len(request.Content) == 0 || len(available) == 0 {
+			return result
+		}
+		var replies []protocol.ToolResult
+		for _, part := range request.Content {
+			call := part.ToolCall
+			if call == nil {
+				continue
+			}
+			if call.Name != available[0].Name() || call.ID == "" {
+				result.Error = "tool"
+				return result
+			}
+			text, err := model.reader(ctx, json.RawMessage(call.Arguments))
+			if err != nil {
+				text = err.Error()
+			}
+			replies = append(replies, protocol.ToolResult{ToolCallID: call.ID, ToolName: call.Name, Type: protocol.ToolResultTypeText, Text: text, IsError: err != nil})
+		}
+		messages = append(messages, request, protocol.NewToolMessage(replies))
+	}
 }

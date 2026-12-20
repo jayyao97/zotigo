@@ -167,8 +167,12 @@ queue-mode results update the board without a model call or a review session.
 Enable automatic review separately for newly registered tasks. One consumer
 handles batches in fresh archived sessions. The selected review model
 (defaulting to the main conversation's global profile) receives
-the handoff, event and up to four recent dialogue excerpts from each watched
-session. These may include private text. Review sessions have no tools.
+the handoff, event and up to four dialogue excerpts from the watched turn.
+If an excerpt is truncated, the reviewer can use a restricted `read_session`
+to read that message in 32 KiB pages until it has the evidence it needs.
+Each page may incur additional model calls. The review deadline and model
+context window still apply. This text may be private. Other turns, tool
+payloads, reasoning and attachments are excluded. No other tools are available.
 Results appear in the task panel and are available via trigger history.
 Reviewing a response does not verify the underlying work.
 

@@ -23,6 +23,7 @@ type Child struct {
 	thread, effort string
 	readOnly       bool
 	textOnly       bool
+	reader         workerbase.ReviewReader
 	usage          protocol.Usage
 }
 
@@ -47,12 +48,22 @@ func ProbeRuntimeThread(ctx context.Context, host codexapp.HostProvider, cfg Con
 
 // NewTextThread is for bounded, isolated Main Agent inference. It has no
 // parent session, workspace tools, approval callback or persistent rollout.
-func NewTextThread(ctx context.Context, host codexapp.HostProvider, dir, model, effort, instructions string) (*Child, error) {
-	child, err := newEphemeralThread(ctx, host, effort, true, textThreadParams(dir, model, instructions))
+func NewTextThread(ctx context.Context, host codexapp.HostProvider, dir, model, effort, instructions string, reader workerbase.ReviewReader) (*Child, error) {
+	params := textThreadParams(dir, model, instructions)
+	if reader != nil {
+		spec := workerbase.ReviewReadSpec()
+		params["baseInstructions"] = instructions + "\nUse only the supplied evidence and its read_session references."
+		params["dynamicTools"] = []any{map[string]any{
+			"type": "namespace", "name": spec.Namespace, "description": "Read this review's evidence only.",
+			"tools": []any{map[string]any{"type": "function", "name": spec.Name, "description": spec.Description, "inputSchema": spec.Schema}},
+		}}
+	}
+	child, err := newEphemeralThread(ctx, host, effort, true, params)
 	if err != nil {
 		return nil, err
 	}
 	child.textOnly = true
+	child.reader = reader
 	return child, nil
 }
 
@@ -212,7 +223,7 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 				continue
 			}
 			if event.ID == id {
-				if c.textOnly && (msg.Method == "item/started" || msg.Method == "item/completed") && !textInferenceItem(event.Item.Type) {
+				if c.textOnly && (msg.Method == "item/started" || msg.Method == "item/completed") && !c.allowedTextItem(event.Item) {
 					interrupt()
 					return "", errors.New("unexpected activity during text inference")
 				}
@@ -249,7 +260,7 @@ func (c *Child) Run(ctx context.Context, message string, origin *protocol.Reques
 				return "", fmt.Errorf("subagent turn ended with Codex status %s", event.Turn.Status)
 			}
 			for _, item := range event.Turn.Items {
-				if c.textOnly && !textInferenceItem(item.Type) {
+				if c.textOnly && !c.allowedTextItem(item) {
 					return "", errors.New("unexpected activity during text inference")
 				}
 				if item.Type == "agentMessage" {
@@ -273,8 +284,30 @@ func textInferenceItem(kind string) bool {
 	}
 }
 
+func (c *Child) allowedTextItem(item ThreadItem) bool {
+	return textInferenceItem(item.Type) || c.reader != nil && item.Type == "dynamicToolCall" &&
+		item.Namespace != nil && *item.Namespace == "zotigo" && item.Tool == "read_session"
+}
+
 func (c *Child) handleChildRequest(ctx context.Context, turn string, msg codexapp.Message, approve workerbase.ChildApprover) error {
 	switch msg.Method {
+	case "item/tool/call":
+		var req struct {
+			ThreadID, TurnID, CallID, Namespace, Tool string
+			Arguments                                 json.RawMessage
+		}
+		if c.reader == nil || json.Unmarshal(msg.Params, &req) != nil || req.ThreadID != c.thread || req.TurnID != turn ||
+			req.CallID == "" || req.Namespace != "zotigo" || req.Tool != "read_session" {
+			return c.client.RespondError(msg.ID, -32602, "Tool unavailable for this turn")
+		}
+		text, err := c.reader(ctx, req.Arguments)
+		if err != nil {
+			text = err.Error()
+		}
+		return c.client.RespondResult(msg.ID, map[string]any{
+			"success":      err == nil,
+			"contentItems": []map[string]any{{"type": "inputText", "text": text}},
+		})
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval":
 	default:
 		return c.client.RespondError(msg.ID, -32601, "Subagent cannot request user input")
