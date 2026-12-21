@@ -88,7 +88,7 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		InitialCodex    *codexSettingsRequest `json:"initial_codex,omitempty"`
 		ContextCodex    *codexSettingsRequest `json:"context_codex,omitempty"`
 		ReviewCodex     *codexSettingsRequest `json:"review_codex,omitempty"`
-		Switch          *runtimeSelection     `json:"switch_runtime,omitempty"`
+		Switch          *switchRequest        `json:"switch_runtime,omitempty"`
 		ContextEnabled  *bool                 `json:"context_enabled"`
 		InboxEnabled    *bool                 `json:"inbox_enabled"`
 		ContextProfile  *string               `json:"context_profile"`
@@ -111,8 +111,8 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 				writeAPIError(w, 400, "switch runtime separately")
 				return
 			}
-			if err := h.switchRuntime(r.Context(), workerbase.MainSessionID, *change.Switch); err != nil {
-				writeAPIError(w, 409, err.Error())
+			if err := h.switchRuntime(r.Context(), workerbase.MainSessionID, change.Switch.runtimeSelection, change.Switch.Handoff); err != nil {
+				writeSwitchError(w, err)
 				return
 			}
 		}
@@ -267,6 +267,8 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		ChooseInitialApproval bool              `json:"choose_initial_approval"`
 		CurrentProfile        string            `json:"current_profile"`
 		RuntimeSelection      bool              `json:"runtime_selection"`
+		RuntimeHandoffChoice  bool              `json:"runtime_handoff_choice"`
+		TaskFollowupReview    bool              `json:"task_followup_review"`
 		Current               *runtimeSelection `json:"current_runtime,omitempty"`
-	}{mainSettings: settings, InboxSupported: true, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, Current: current})
+	}{mainSettings: settings, InboxSupported: true, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, RuntimeHandoffChoice: true, TaskFollowupReview: true, Current: current})
 }

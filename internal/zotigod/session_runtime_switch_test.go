@@ -138,7 +138,7 @@ func TestSwitchChecksExternalCodexHistory(t *testing.T) {
 	rpc := &codexSyncRPC{thread: codexworker.Thread{ID: "external", UpdatedAt: time.Now().Unix(), Turns: []codexworker.Turn{{ID: "first", Status: "inProgress"}}}}
 	h.codexSync = &codexSessionSyncer{host: &codexSyncHost{rpc: rpc}, items: h.items}
 	target := runtimeSelection{Agent: "zotigo", Profile: "local"}
-	if err := h.switchRuntime(ctx, id, target); err == nil {
+	if err := h.switchRuntime(ctx, id, target, nil); err == nil {
 		t.Fatal("switched away from an external turn")
 	}
 	rpc.thread.Turns[0].Status = "completed"
@@ -152,10 +152,10 @@ func TestSwitchChecksExternalCodexHistory(t *testing.T) {
 		}
 		return workspace.TriggerReview{Summary: `{"summary":"complete"}`}
 	}
-	if err := h.switchRuntime(ctx, id, target); err == nil || !strings.Contains(err.Error(), "session changed") {
+	if err := h.switchRuntime(ctx, id, target, nil); err == nil || !strings.Contains(err.Error(), "session changed") {
 		t.Fatalf("stale handoff: %v", err)
 	}
-	if err := h.switchRuntime(ctx, id, target); err != nil {
+	if err := h.switchRuntime(ctx, id, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := store.Get(ctx, id)

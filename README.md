@@ -175,6 +175,9 @@ optional memory files in its workspace and appends context changes to its
 history. It can consult recent dialogue across workspaces and dispatch work.
 It can distinguish your direct follow-ups from delegated turns. Following up in
 another session adds context without starting a new Main Agent conversation.
+If automatic review is enabled, new replies in a delegated session can
+update an unresolved task with fresh evidence. This can use extra tokens
+even when summaries and reminders are off.
 To receive occasional prompts about unresolved decisions, open the main
 conversation once and enable automatic summaries and **Highlight important
 updates in chat**. Each shortlisted batch can use one extra main-model call.
@@ -182,7 +185,7 @@ Confirm initial access on first enable. Existing sessions keep their own permiss
 Automatic summaries and reviews are separate opt-ins. With review enabled, newly delegated tasks
 report back in chat by default. Ask for silence or specify when to report. See [memory, setup and rollback](docs/configuration.md#main-agent-preview). Switch between Zotigo and Codex while the main conversation is idle. The assistant can look up earlier messages in the same conversation.
 
-Ordinary workspace sessions can also switch runtimes from the model picker. Short conversations transfer directly. Longer ones require a metered summary from the current model.
+Ordinary workspace sessions can also switch runtimes from the model picker. Short conversations transfer directly. For longer conversations you can summarize with the current or target model, or carry over excerpts and any existing summary without a new model call.
 
 Clients can use Settings → Archive management to restore projects, workspaces and sessions archived in the past 30 days on this daemon. The list window does not delete older data.
 

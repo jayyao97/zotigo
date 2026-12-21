@@ -24,6 +24,10 @@ type ReviewAttempt struct {
 // TriggerReview lives in the trigger receipt. Firing either queues a normal
 // input or makes the receipt itself ready for review, in the same transaction.
 type TriggerReview struct {
+	// Keep the original execution and review identities for attribution.
+	// BoardAt is the last applied update within the selected date window.
+	Followup *ReviewFollowup `json:"followup,omitempty"`
+	BoardAt  time.Time       `json:"-"`
 	// Only explicit interruptions may be picked up again. RecoveryOf is
 	// committed with the replacement claim, before it can incur a charge.
 	RetryPending   bool           `json:"retry_pending,omitempty"`
@@ -91,10 +95,24 @@ func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, unti
 		return "(substr(" + field + ",1,19) >= ?2 AND substr(" + field + ",1,19) < ?3)"
 	}
 	condition := within("json_extract(payload,'$.review.created_at')")
+	const seconds = "2006-01-02T15:04:05"
+	args := []any{sessionID, since.UTC().Format(seconds), until.UTC().Format(seconds)}
+	var board map[string]time.Time
 	if !usage {
+		var err error
+		board, err = s.followupBoard(ctx, sessionID, since, until)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := json.Marshal(board)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, string(ids))
 		// Include the entire chain for tasks registered or revised during the window.
 		condition = "(" + condition + ` OR json_extract(payload,'$.review.task_id') IN (
- SELECT id FROM main_tasks WHERE session_id=?1 AND version>1 AND ` + within("json_extract(payload,'$.created_at')") + `
+ SELECT key FROM json_each(?4)
+ UNION SELECT id FROM main_tasks WHERE session_id=?1 AND version>1 AND ` + within("json_extract(payload,'$.created_at')") + `
  UNION SELECT json_extract(payload,'$.review.task_id') FROM triggers
  WHERE session_id=?1 AND kind<>'schedule' AND json_extract(payload,'$.review.version') IS NOT NULL AND ` + condition + "))"
 	}
@@ -103,20 +121,30 @@ func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, unti
 			within("json_extract(payload,'$.review.previous.finished_at')") + " OR " +
 			within("coalesce(json_extract(payload,'$.review.execution_finished_at'), json_extract(payload,'$.review.fired_at'))")
 	}
-	const seconds = "2006-01-02T15:04:05"
 	rows, err := s.db.QueryContext(ctx, "SELECT payload,state FROM triggers WHERE session_id=?1 AND kind<>'schedule' AND ("+condition+")",
-		sessionID, since.UTC().Format(seconds), until.UTC().Format(seconds))
+		args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	receipts, err := scanTriggers(rows)
-	if err != nil || !usage {
+	if err != nil {
+		return nil, err
+	}
+	if !usage {
+		for _, t := range receipts {
+			if t.Review != nil {
+				t.Review.BoardAt = board[t.Review.TaskID]
+			}
+		}
 		return receipts, err
 	}
 	// Give existing usage clients one event per attempt. Only the current
 	// receipt carries execution costs, even across midnight or model changes.
-	var result []Trigger
+	result, err := s.followupUsage(ctx, sessionID, since, until)
+	if err != nil {
+		return nil, err
+	}
 	inside := func(stamp time.Time) bool { return !stamp.Before(since) && stamp.Before(until) }
 	for _, tr := range receipts {
 		r := tr.Review
@@ -128,6 +156,7 @@ func (s *Store) ReviewHistory(ctx context.Context, sessionID string, since, unti
 			}})
 		}
 		r.Previous = nil
+		r.Followup = nil
 		executed := r.ExecutionFinishedAt
 		if executed.IsZero() {
 			executed = r.FiredAt
@@ -263,8 +292,13 @@ func (s *Store) FinishReviewNotification(ctx context.Context, t Trigger, deliver
 	if delivered {
 		state = "delivered"
 	}
+	followup := ""
+	if t.Review.Followup != nil {
+		followup = t.Review.Followup.SessionID
+	}
 	_, err := s.db.ExecContext(ctx, `UPDATE triggers SET payload=json_set(payload,'$.review.notification',?)
 		WHERE id=? AND session_id=? AND state='fired' AND json_extract(payload,'$.review.session_id')=?
-		AND json_extract(payload,'$.review.notification')='pending'`, state, t.ID, t.SessionID, t.Review.SessionID)
+		AND coalesce(json_extract(payload,'$.review.followup.session_id'),'')=?
+		AND json_extract(payload,'$.review.notification')='pending'`, state, t.ID, t.SessionID, t.Review.SessionID, followup)
 	return err
 }

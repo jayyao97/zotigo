@@ -57,10 +57,28 @@ off. Finish active turns, approvals, queued inputs and terminal jobs first.
 Channel sessions and ordinary sessions with pending callbacks, watches or
 schedules cannot switch.
 
-Confirm the handoff and wait for it to finish. Up to eight visible messages
-(1,200 UTF-8 bytes each and 4,096 total) transfer directly. Otherwise the
-current model first summarizes a bounded selection of the conversation,
-which incurs usage. If that fails, the current runtime stays selected.
+Up to eight visible messages (1,200 UTF-8 bytes each and 4,096 total)
+transfer directly. For longer conversations, check both models and choose
+how to transfer context. Opening the preview makes no model call.
+
+For Main Agent, check which background features follow the switch and
+where they send excerpts from other conversations. A global profile can
+point to a different service from the workspace profile of the same name.
+If those settings change before the switch finishes, review a fresh preview.
+
+* **Current model** (default) generates a summary before the switch.
+* **Target model** receives the existing summary, if available, and a larger
+  selection of visible dialogue before the switch. Choose this only if you
+  agree to send that history to the destination service even if the switch fails.
+* **No new summary** carries only the available summary and limited excerpts.
+  Details may be missing. Looking up the original text later uses context.
+
+Either new summary uses extra tokens. A failed summary leaves the runtime
+and history intact. Choose a different method or retry and confirm again.
+There is no automatic fallback. You can request cancellation before the
+switch is saved. A request already sent may still be billed, and a retry
+may cost extra. If the connection drops, check the active model first.
+
 The session ID, history, tasks and usage remain. The new runtime starts
 with a fresh model context. Its next local input includes dialogue and any
 summary as reference material. It can retrieve earlier text with
@@ -98,8 +116,8 @@ assistant replies can still quote them in the conversation.
 Recent activity distinguishes who started the latest turn from whether you
 joined it. For example, you can steer a delegated turn or start a new one in
 the same session. When available, a previous assignment appears separately.
-A follow-up can concern different work. It does not reopen the assignment,
-trigger a new review or tell Main Agent that you saw the result.
+Continuing the conversation does not reopen closed work or acknowledge
+a result. Automatic task review can reassess unresolved assignments.
 
 **Update session summaries automatically** is optional. After 30 seconds of
 inactivity, the summary model receives the previous summary and a bounded
@@ -175,6 +193,22 @@ context window still apply. This text may be private. Other turns, tool
 payloads, reasoning and attachments are excluded. No other tools are available.
 Results appear in the task panel and are available via trigger history.
 Reviewing a response does not verify the underlying work.
+
+**Continuing in a delegated session.** With automatic review enabled, a
+direct exchange in the same session can update an unresolved assignment
+after 30 seconds of inactivity. The review model receives the original goal,
+handoff, current acceptance criteria, prior assessment and excerpts from up
+to six new exchanges. This can include unrelated user messages and assistant
+replies. Review can incur extra charges even with summaries and reminders
+off. Turn off automatic review to stop this processing.
+
+The reviewer has no tools for these checks. It can record partial progress
+or verification supported by a quoted reply. It cannot retry the assignment
+or reopen closed, cancelled or superseded work. Verification is separate
+from manual closure. Reports respect silence and conditions. A pending
+report settles before reassessment. Only evidence in the latest unread
+turn can trigger a follow-up report. Earlier results remain on the board.
+An interrupted follow-up check is not automatically retried.
 
 Managed updates wait for an active task review and leave queued reviews
 for the next daemon. On direct shutdown the reviewer gets up to four

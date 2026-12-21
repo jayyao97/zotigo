@@ -244,6 +244,7 @@ func (s *Store) MainSessionTracked(ctx context.Context, mainID, sessionID, turnI
  SELECT 1 FROM triggers tr
  WHERE tr.kind='session_watch' AND tr.session_id=? AND json_extract(tr.payload,'$.watch_session_id')=?
  AND (tr.state<>'fired' OR ?3='' OR coalesce(json_extract(tr.payload,'$.review.target_turn'),'') IN ('',?3)
+ OR json_extract(tr.payload,'$.review.followup.turn_id')=?3
  OR coalesce(json_extract(tr.payload,'$.review.state'),'') NOT IN ('recorded','reviewed','failed','interrupted')
  OR json_extract(tr.payload,'$.review.notification')='pending'
  OR NOT EXISTS (SELECT 1 FROM main_tasks t WHERE t.session_id=tr.session_id AND t.id=json_extract(tr.payload,'$.review.task_id')

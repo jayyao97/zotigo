@@ -30,9 +30,10 @@ func backgroundChoice(profile string, codex *codexSettingsRequest, fallback runt
 
 type mainInference struct {
 	runtimeSelection
-	provider providers.Provider
-	reader   workerbase.ReviewReader
-	review   []workspace.Trigger
+	provider    providers.Provider
+	reader      workerbase.ReviewReader
+	review      []workspace.Trigger
+	outputLimit int
 }
 
 func prepareMainInference(choice runtimeSelection, dir string) (mainInference, error) {
@@ -54,6 +55,9 @@ func prepareMainInference(choice runtimeSelection, dir string) (mainInference, e
 }
 
 func (h *handler) runMainInference(ctx context.Context, model mainInference, instructions, data string) workspace.TriggerReview {
+	if model.outputLimit == 0 {
+		model.outputLimit = 4096
+	}
 	result := workspace.TriggerReview{Model: model.Model, Runtime: model.Agent, Error: "provider"}
 	denied := func() workspace.TriggerReview {
 		result.Error = "policy"
@@ -90,7 +94,7 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 			result.Usage = &usage
 		}
 		if err == nil {
-			result.Summary = reviewText(strings.TrimSpace(text), 4096)
+			result.Summary = reviewText(strings.TrimSpace(text), model.outputLimit)
 			result.Error = ""
 		} else if errors.Is(err, io.ErrUnexpectedEOF) {
 			result.Error = "stream_interrupted"
@@ -113,13 +117,20 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 			return denied()
 		}
 		result.Calls++
-		stream, err := model.provider.StreamChat(ctx, messages, available)
+		attempt, cancel := context.WithCancel(ctx)
+		stream, err := model.provider.StreamChat(attempt, messages, available)
 		if err != nil {
+			cancel()
 			result.Error = "provider"
 			return result
 		}
 		result.Usage = nil
-		request := consumeReview(ctx, stream, &result)
+		request := consumeReviewLimit(ctx, stream, &result, model.outputLimit)
+		// Parsing can finish early on cancellation, malformed output or a
+		// terminal event. Release any producer still publishing to this stream.
+		cancel()
+		for range stream {
+		}
 		if result.Usage != nil {
 			total = total.Add(*result.Usage)
 		}
