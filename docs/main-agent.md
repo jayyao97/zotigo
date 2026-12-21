@@ -34,13 +34,20 @@ Zotigo session or full runtime snapshot.
 
 * Direct transfer requires at most eight visible dialogue entries of at most
   1,200 UTF-8 bytes each and 4,096 bytes in total. No inference is needed.
-* Otherwise the source model must generate a fresh summary. It receives
-  the previous summary if available and bounded dialogue (up to 8,192
-  bytes per recent entry, 1,200 per earlier entry, 48 KiB across earlier
-  entries, 256 entries total). This is a separate read-only model call,
-  charged to the source session. It leaves the active provider thread
-  untouched. An invalid summary, timeout or concurrent conversation change
-  cancels the switch. There is no fallback to a partial direct transfer.
+* For longer conversations, the default source model or an explicitly chosen
+  target model can generate a summary. Each receives the previous summary if
+  available and bounded dialogue (up to 8,192 bytes per recent entry, 1,200
+  per earlier entry, 48 KiB across earlier entries, 256 entries total). The
+  read-only call is metered on this session under the selected runtime and
+  model. It leaves the active provider thread untouched. An invalid summary,
+  timeout or concurrent conversation change cancels the switch. A target
+  summary discloses that input before commit, even if the switch later fails.
+* The explicit `existing_context` option sends no summary request and uses
+  only the previous summary if available, excerpts and the history bookmark.
+  It can miss details. The daemon never chooses this fallback on failure.
+* Preview and cancellation use the [session runtime API](zotigod-api.md).
+  The main settings PATCH and ordinary session POST share the same guard.
+  Reopening a preview requires confirmation before a new attempt.
 
 * The stable system prompt explains how to use the reference. The changing
   data travels in User Context, through a contextual user message for Zotigo

@@ -1582,11 +1582,52 @@ preparing the handoff and rechecks the thread before commit. Unavailable
 history or an unfinished external turn blocks the switch.
 
 The [handoff](main-agent.md#switching-runtimes) keeps the ID and display
-history. Short dialogue transfers directly. Otherwise the source model
-must produce a summary before commit. Allow 90 seconds plus network time.
-Malformed input returns 400. Conflicts, unavailable targets and failed
-compaction return 409. On transport failure read the session again before
-retrying. The runtime may already have changed.
+history. Short dialogue transfers directly. For older clients without a
+`handoff` object the current model summarizes longer dialogue.
+
+Hosts with the `runtime_handoff_choice` feature (also a boolean on Main Agent
+settings) accept `POST /sessions/{id}/runtime/preview` with the intended
+runtime selection, including for `sess_main_agent`. This local operation
+returns `mode` (`direct` or `summary`), `visible_messages`,
+`has_existing_summary`, `source`, `target`, `source_label`, `target_label`,
+`revision` and `operation_id`. It performs no model call or remote history
+synchronization. The visible count describes the local text history. The
+actual excerpt bounds are documented in the handoff reference above.
+
+For Main Agent, the preview also includes a `background` object with
+`summaries`, `reviews` and `reminders` booleans. If any are true, `label`
+identifies the effective background recipient. Show this snapshot when
+confirming the switch. A separately fetched settings response can be stale.
+The revision binds these followers and the resolved global profile as well
+as the foreground selection. A change invalidates confirmation with
+`handoff_changed` before admission or commit.
+
+After confirmation send the returned target with this additional field
+inside the selection (inside `switch_runtime` on a Main Agent PATCH).
+
+```json
+{"handoff":{"strategy":"source","revision":"<preview revision>","operation_id":"<preview operation>"}}
+```
+
+Only `direct` is valid in direct mode. Summary mode accepts `source`
+(default in the UI), `target` (larger excerpts sent to the destination
+before commit) or `existing_context` (no inference). An admitted attempt
+consumes all outstanding previews for this session before inference.
+Daemon restarts invalidate previews. New dialogue, including newly imported
+Codex turns, and changed profile configuration require a fresh confirmation.
+
+`POST /sessions/{id}/runtime/cancel` takes `{"operation_id":"..."}` and
+returns `{"cancelled":true}` when accepted before commit. Wait for the
+original request to settle. Cancellation cannot retract a provider request.
+Allow 90 seconds plus network time. Malformed requests return 400.
+Conflicts return 409. Error codes include `handoff_pending`,
+`handoff_changed`, `handoff_cancelled`, `handoff_blocked` (busy, watches,
+schedules, Codex history, destination, storage or session preconditions)
+and `handoff_failed` (summary unavailable, provider failure, timeout or
+invalid result). The daemon never retries the handoff or switches methods
+automatically. Native summary requests disable retries and redirects.
+Codex controls its own transport. Read the session after transport failure.
+The switch may have committed and retries can incur additional charges.
 
 ## Main Agent preview
 

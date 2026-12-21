@@ -99,32 +99,44 @@ func (h *handler) handleRuntimeSwitch(w http.ResponseWriter, r *http.Request, id
 		writeAPIError(w, 405, "method not allowed")
 		return
 	}
-	var target runtimeSelection
+	var target switchRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&target) != nil || dec.Decode(new(any)) != io.EOF || target.Agent == "" {
 		writeAPIError(w, 400, "invalid runtime selection")
 		return
 	}
-	if err := h.switchRuntime(r.Context(), id, target); err != nil {
-		writeAPIError(w, 409, err.Error())
+	if err := h.switchRuntime(r.Context(), id, target.runtimeSelection, target.Handoff); err != nil {
+		writeSwitchError(w, err)
 		return
 	}
 	h.writeCurrentSession(w, r, id)
 }
 
-func (h *handler) switchRuntime(ctx context.Context, id string, target runtimeSelection) error {
-	if _, busy := h.switching.LoadOrStore(id, true); busy {
-		return errors.New("runtime switch already in progress")
+func (h *handler) switchRuntime(ctx context.Context, id string, target runtimeSelection, choice *handoffChoice) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	op := &switchOperation{choice: choice, cancel: cancel}
+	if _, busy := h.switching.LoadOrStore(id, op); busy {
+		return errHandoffPending
 	}
 	defer func() {
+		op.mu.Lock()
+		op.committing = true
+		if op.cancelled {
+			err = handoffError{"handoff_cancelled", "runtime unchanged"}
+		} else if err != nil && choice != nil {
+			var known handoffError
+			if !errors.As(err, &known) {
+				err = handoffError{"handoff_blocked", "session"}
+			}
+		}
+		op.mu.Unlock()
 		h.switching.Delete(id)
 		if id == workerbase.MainSessionID {
 			h.wakeMainAgent()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
 	if h.catalog == nil {
 		return errors.New("workspace catalog unavailable")
 	}
@@ -137,9 +149,9 @@ func (h *handler) switchRuntime(ctx context.Context, id string, target runtimeSe
 		dir = ""
 	}
 	if err := h.resolveRuntime(ctx, &target, dir); err != nil {
-		return err
+		return op.blocked("destination", err)
 	}
-	return h.switchRuntimeChecked(ctx, id, target, nil)
+	return h.switchRuntimeChecked(ctx, id, target, op, nil)
 }
 
 type switchSnapshot struct {
@@ -152,7 +164,7 @@ type switchSnapshot struct {
 
 // Validate twice. Inference runs without any session or queue locks. Never
 // apply a summary if another client changed the conversation meanwhile.
-func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target runtimeSelection, ready *switchSnapshot) error {
+func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target runtimeSelection, op *switchOperation, ready *switchSnapshot) error {
 	store, ok := h.store.(*session.FileStore)
 	if !ok {
 		return errors.New("switching requires persistent session storage")
@@ -186,17 +198,17 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 			return errors.New("workspace unavailable")
 		}
 		if triggers, err := h.catalog.ListTriggers(ctx, id); err != nil || len(triggers) > 0 {
-			return errors.New("finish pending callbacks and watches before switching")
+			return op.blocked("watches", errors.New("finish pending callbacks and watches before switching"))
 		}
 		if schedules, err := h.catalog.ListSchedules(ctx, workspace.ScheduleFilter{SessionID: id}); err != nil || len(schedules) > 0 {
-			return errors.New("remove session schedules before switching")
+			return op.blocked("schedules", errors.New("remove session schedules before switching"))
 		}
 	}
 	if storedRuntime(current).Agent == target.Agent {
 		return errors.New("runtime already selected, refresh settings")
 	}
 	live, registered := h.registry.Get(id)
-	busy := errors.New("finish pending turns, approvals, queued input and background terminals before switching")
+	busy := op.blocked("busy", errors.New("finish pending turns, approvals, queued input and background terminals before switching"))
 	if registered && (live.Working || (live.State != SessionStateRunning && live.State != SessionStateCreated && live.State != SessionStateFailed)) {
 		return busy
 	}
@@ -206,7 +218,7 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 	}
 	if current.Agent == "codex" && current.ConversationID != "" {
 		if err := h.codexSync.syncForSwitch(ctx, store, current.Metadata); err != nil {
-			return errors.New("cannot verify idle Codex history, finish external turns and retry")
+			return op.blocked("codex_history", errors.New("cannot verify idle Codex history, finish external turns and retry"))
 		}
 	}
 	items, _, err := h.items.LoadItems(ctx, id)
@@ -216,7 +228,7 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 	// The destination worker rebuilds its command cursor from this same log.
 	// It must never replay an outstanding command from a different runtime.
 	if workerbase.RecoverAppliedCommandSequence(items) != workerbase.LatestCommandSequence(items) {
-		return errors.New("wait for pending commands to finish before switching")
+		return op.blocked("busy", errors.New("wait for pending commands to finish before switching"))
 	}
 	if _, _, pending := pendingApprovalPolicyIntent(items); pending {
 		return busy
@@ -231,11 +243,27 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 	if len(items) > 0 {
 		snapshot.through = items[len(items)-1].Sequence
 	}
+	plan, err := h.planHandoff(current, items, target)
+	if err != nil {
+		return err
+	}
+	if err := op.validate(h, current, items, plan); err != nil {
+		return err
+	}
 	if ready == nil {
+		strategy := "source"
+		if op.choice != nil {
+			strategy = op.choice.Strategy
+			if !h.handoffPreviews.CompareAndDelete(id, op.nonce) {
+				return errHandoffChanged
+			}
+		} else {
+			h.handoffPreviews.Delete(id)
+		}
 		unlock()
 		releaseQueue()
 		unlock = nil
-		// Validate the destination before charging for a source-model compact.
+		// Validate the destination before charging for a summary.
 		if target.Agent == "codex" && h.subagents.codex != nil {
 			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
@@ -245,22 +273,25 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 				ApprovalPolicy: string(current.ApprovalPolicy), SessionToolsVersion: current.Capabilities.SessionToolsVersion,
 			}
 			if err := codexworker.ProbeRuntimeThread(probe, h.subagents.codex, cfg); err != nil {
-				return errors.New("cannot prepare Codex thread")
+				return op.blocked("destination", errors.New("cannot prepare Codex thread"))
 			}
 		} else if target.Agent == "zotigo" {
-			if _, err := prepareMainInference(target, current.WorkingDirectory); err != nil {
-				return errors.New("cannot prepare Zotigo provider")
+			if _, err := plan.target.prepare(); err != nil {
+				return op.blocked("destination", errors.New("cannot prepare Zotigo provider"))
 			}
 		}
-		handoff, err := h.compactForSwitch(ctx, current, items)
+		handoff, err := h.compactForSwitch(ctx, current, items, plan, strategy)
 		if err != nil {
 			return err
 		}
 		snapshot.handoff = handoff
-		return h.switchRuntimeChecked(ctx, id, target, &snapshot)
+		return h.switchRuntimeChecked(ctx, id, target, op, &snapshot)
 	}
 	if ctx.Err() != nil || ready.metadata != snapshot.metadata || ready.version != snapshot.version || ready.workspace != snapshot.workspace || ready.through != snapshot.through {
 		return errors.New("session changed during compaction, switch cancelled")
+	}
+	if !op.beginCommit(ctx) {
+		return errHandoffChanged
 	}
 	if h.workers.Has(id) {
 		stopper, ok := h.launcher.(workerStopper)
@@ -280,7 +311,7 @@ func (h *handler) switchRuntimeChecked(ctx context.Context, id string, target ru
 	defer func() { _ = store.Unlock(context.Background(), id) }()
 	profile := target.storedProfile()
 	if err := store.SwitchRuntime(ctx, id, target.Agent, profile, target.Model, target.ReasoningEffort, ready.handoff); err != nil {
-		return errors.New("cannot save runtime switch")
+		return op.blocked("storage", errors.New("cannot save runtime switch"))
 	}
 	if registered {
 		meta := current.Metadata

@@ -29,6 +29,13 @@ func requestByteLimit(params map[string]any) (int, error) {
 
 type requestBudgetKey struct{}
 type requestGuardKey struct{}
+type singleRequestKey struct{}
+
+// WithSingleRequest limits a user-confirmed operation to one outbound request,
+// including redirects and retries issued below the provider abstraction.
+func WithSingleRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleRequestKey{}, new(atomic.Bool))
+}
 
 var ErrRequestDenied = errors.New("provider request no longer authorized")
 
@@ -59,7 +66,9 @@ func RequestBudgetHTTPClient() *http.Client {
 }
 
 func (t *requestBudgetTransport) RoundTrip(req *http.Request) (response *http.Response, err error) {
-	if allowed, ok := req.Context().Value(requestGuardKey{}).(func(context.Context) bool); ok && !allowed(req.Context()) {
+	allowed, _ := req.Context().Value(requestGuardKey{}).(func(context.Context) bool)
+	sent, _ := req.Context().Value(singleRequestKey{}).(*atomic.Bool)
+	if (allowed != nil && !allowed(req.Context())) || (sent != nil && sent.Swap(true)) {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}

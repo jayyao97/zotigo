@@ -113,13 +113,20 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 			return denied()
 		}
 		result.Calls++
-		stream, err := model.provider.StreamChat(ctx, messages, available)
+		attempt, cancel := context.WithCancel(ctx)
+		stream, err := model.provider.StreamChat(attempt, messages, available)
 		if err != nil {
+			cancel()
 			result.Error = "provider"
 			return result
 		}
 		result.Usage = nil
 		request := consumeReview(ctx, stream, &result)
+		// Parsing can finish early on cancellation, malformed output or a
+		// terminal event. Release any producer still publishing to this stream.
+		cancel()
+		for range stream {
+		}
 		if result.Usage != nil {
 			total = total.Add(*result.Usage)
 		}

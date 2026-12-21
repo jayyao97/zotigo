@@ -42,6 +42,9 @@ func WithRetries(factory FactoryFunc) FactoryFunc {
 }
 
 func (p *retryProvider) StreamChat(ctx context.Context, messages []protocol.Message, toolList []tools.Tool, opts ...StreamChatOption) (<-chan protocol.Event, error) {
+	if ctx.Value(singleRequestKey{}) != nil {
+		return p.Provider.StreamChat(ctx, messages, toolList, opts...)
+	}
 	out := make(chan protocol.Event)
 	go func() {
 		defer close(out)
