@@ -236,6 +236,33 @@ func TestTriggerExtensionReplacesCompletionTriggers(t *testing.T) {
 	}
 }
 
+func TestFollowupExtensionSkipsCompletedHistory(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	db := testDatabase(t, root)
+	if err := Migrate(ctx, db, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateExtensions(ctx, db, 13); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `INSERT INTO session_read_state(session_id,completed_sequence) VALUES('worker',123);
+		INSERT INTO triggers(id,session_id,kind,payload,expires_at,state) VALUES('watch','main','session_watch','{"watch_session_id":"worker","review":{"delegated":true}}',0,'fired')`)
+	if err := ensureExtensions(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var through uint64
+	if err := db.QueryRow("SELECT through FROM main_followup_runs WHERE trigger_id='watch' AND id=''").Scan(&through); err != nil || through != 123 {
+		t.Fatalf("upgrade cursor %d: %v", through, err)
+	}
+	if err := migrateExtensions(ctx, db, 13); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM triggers WHERE id='watch' AND state='fired'").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
+
 func TestInboxExtensionDoesNotQueueExistingSummaries(t *testing.T) {
 	ctx, root := t.Context(), t.TempDir()
 	db := testDatabase(t, root)

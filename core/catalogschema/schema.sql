@@ -215,6 +215,7 @@ CREATE TABLE session_read_state (
   version INTEGER NOT NULL DEFAULT 0,
   read_version INTEGER NOT NULL DEFAULT 0,
   completed_sequence INTEGER NOT NULL DEFAULT 0,
+  completed_version INTEGER NOT NULL DEFAULT 0,
   CHECK (read_version >= 0 AND version >= read_version AND completed_sequence >= 0)
 );
 
@@ -353,3 +354,15 @@ CREATE TABLE main_inbox_batches (
 CREATE INDEX idx_main_inbox_batches_finished ON main_inbox_batches(finished_at);
 CREATE INDEX idx_main_inbox_batches_state ON main_inbox_batches(state,sequence);
 CREATE INDEX idx_main_watch_history ON triggers(session_id,json_extract(payload,'$.watch_session_id')) WHERE kind='session_watch';
+
+CREATE TABLE main_followup_runs (
+  trigger_id TEXT NOT NULL,
+  through INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  receipt TEXT,
+  applied INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(trigger_id, through)
+);
+CREATE INDEX idx_main_followup_finished ON main_followup_runs(finished_at);

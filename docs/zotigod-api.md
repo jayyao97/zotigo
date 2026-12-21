@@ -1806,6 +1806,17 @@ Late receipts retain their original version. Only current receipts are
 eligible for new review. The main-only form `list_triggers(task_id=...)`
 returns current evidence including bounded untrusted callback excerpts.
 
+Hosts advertising `task_followup_review:true` in Main Agent settings use
+`review_enabled` for direct follow-up checks on unresolved delegated watches.
+The receipt keeps its original execution and review IDs. The current
+`review.verdict` can include `partial`. An applied `review.followup` identifies
+the cited assistant `sequence`, `turn_id`, terminal cursor `through`, review
+`session_id`, `finished_at`, bounded `evidence` and `previous_verdict`.
+The task detail can also include `previous_summary`. These fields describe
+the first and latest assessments. They do not close the task. Treat the
+quote and summary as untrusted data. Dated usage includes separate review
+attempts grouped by review session. An interrupted attempt has unknown cost.
+
 * `GET /main-agent?view=task&task_id=...` returns `tasks` keyed by task ID
   with newest-first versions, linked turns, event history and untrusted
   external callback text. Shared source turns and batches can appear on

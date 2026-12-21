@@ -144,6 +144,9 @@ func (h *handler) mainTaskDetails(ctx context.Context, sessionID, id string) (an
 		if t.Review.Error != "" {
 			item["review_error"] = t.Review.Error
 		}
+		if t.Review.Followup != nil {
+			item["followup"] = t.Review.Followup
+		}
 		if t.Review.Notification != "" {
 			item["notification"] = t.Review.Notification
 		}

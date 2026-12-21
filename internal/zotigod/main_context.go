@@ -20,7 +20,7 @@ import (
 const contextQuietPeriod = 30 * time.Second
 
 func (h *handler) mainPollInterval() time.Duration {
-	if h.mainSettings().ContextEnabled {
+	if settings := h.mainSettings(); settings.ContextEnabled || settings.ReviewEnabled {
 		return 10 * time.Second
 	}
 	return time.Minute
@@ -330,7 +330,7 @@ func visibleReview(t workspace.Trigger, active map[string]bool) bool {
 }
 
 func mainPriority(r *workspace.TriggerReview) int {
-	if r.Notification == "pending" || r.State == "failed" || r.State == "interrupted" || r.Outcome == "turn_failed" || r.Outcome == "turn_interrupted" || (r.Verdict != "" && r.Verdict != "verified") {
+	if r.Notification == "pending" || r.State == "failed" || r.State == "interrupted" || (r.Followup == nil && (r.Outcome == "turn_failed" || r.Outcome == "turn_interrupted")) || (r.Verdict != "" && r.Verdict != "verified") {
 		return 1
 	}
 	return 0
@@ -433,6 +433,9 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 				return mainPriority(a) > mainPriority(b)
 			}
 			activity := func(r *workspace.TriggerReview) time.Time {
+				if r.Followup != nil {
+					return r.Followup.FinishedAt
+				}
 				if !r.FinishedAt.IsZero() {
 					return r.FinishedAt
 				}
@@ -478,6 +481,11 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 						dispatches = append(dispatches, t)
 					}
 					status["verdict"], detail["verdict"] = t.Review.Verdict, t.Review.Verdict
+					if f := t.Review.Followup; f != nil {
+						status["followup_through"] = strconv.FormatUint(f.Through, 10)
+						detail["followup_turn"], detail["followup_evidence"] = f.TurnID, reviewText(f.Evidence, 200)
+						delete(detail, "outcome")
+					}
 					if t.Review.Notification != "" {
 						status["notification"], detail["notification"] = t.Review.Notification, t.Review.Notification
 					}

@@ -185,7 +185,8 @@ func (s *Store) InterruptContextRuns(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE main_context_runs SET finished_at=started_at,
  receipt=json_object('session_id',session_id,'sequence',sequence,'error','interrupted') WHERE finished_at IS NULL;
  UPDATE main_inbox_batches SET state='interrupted',finished_at=started_at,
- receipt=json_set(receipt,'$.sequence',sequence,'$.error','interrupted') WHERE state='running'`)
+ receipt=json_set(receipt,'$.sequence',sequence,'$.error','interrupted') WHERE state='running';
+ UPDATE main_followup_runs SET finished_at=started_at,receipt='{"error":"interrupted"}' WHERE finished_at IS NULL`)
 	return err
 }
 

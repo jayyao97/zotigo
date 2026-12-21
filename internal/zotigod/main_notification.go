@@ -72,6 +72,11 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 	}
 	r := t.Review
 	reportID := "main_report_" + r.SessionID
+	if f := r.Followup; f != nil {
+		// A later result has its own durable delivery, distinct from the
+		// original blocker. A shared decision can cover several tasks.
+		reportID = "main_report_" + f.SessionID + "_" + t.ID
+	}
 	finish := func(delivered bool) (bool, error) {
 		// Settings or permissions may have changed since a successful
 		// append lost its acknowledgement. Honor the existing message.
@@ -107,6 +112,9 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if !visibleReview(*t, active) {
+		return finish(false)
+	}
+	if f := r.Followup; f != nil && !h.catalog.FollowupUnread(ctx, t.WatchSessionID, f.Through) {
 		return finish(false)
 	}
 

@@ -268,6 +268,7 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		CurrentProfile        string            `json:"current_profile"`
 		RuntimeSelection      bool              `json:"runtime_selection"`
 		RuntimeHandoffChoice  bool              `json:"runtime_handoff_choice"`
+		TaskFollowupReview    bool              `json:"task_followup_review"`
 		Current               *runtimeSelection `json:"current_runtime,omitempty"`
-	}{mainSettings: settings, InboxSupported: true, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, RuntimeHandoffChoice: true, Current: current})
+	}{mainSettings: settings, InboxSupported: true, DefaultDispatchNotify: true, ChooseInitialApproval: session == nil && err == nil && !settings.Enabled && settings.InitialApproval == "", CurrentProfile: profile, RuntimeSelection: true, RuntimeHandoffChoice: true, TaskFollowupReview: true, Current: current})
 }

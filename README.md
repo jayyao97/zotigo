@@ -175,6 +175,9 @@ optional memory files in its workspace and appends context changes to its
 history. It can consult recent dialogue across workspaces and dispatch work.
 It can distinguish your direct follow-ups from delegated turns. Following up in
 another session adds context without starting a new Main Agent conversation.
+If automatic review is enabled, new replies in a delegated session can
+update an unresolved task with fresh evidence. This can use extra tokens
+even when summaries and reminders are off.
 To receive occasional prompts about unresolved decisions, open the main
 conversation once and enable automatic summaries and **Highlight important
 updates in chat**. Each shortlisted batch can use one extra main-model call.

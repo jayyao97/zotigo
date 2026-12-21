@@ -122,8 +122,8 @@ func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trig
  AND NOT EXISTS (SELECT 1 FROM main_tasks n WHERE n.session_id=t.session_id AND n.id=t.id AND n.version>t.version)
  AND (tr.state='pending' OR json_extract(tr.payload,'$.review.notification')='pending'
  OR json_extract(tr.payload,'$.review.state') IN ('failed','interrupted')
- OR json_extract(tr.payload,'$.review.verdict') IN ('blocked','needs_user','uncertain')
- OR json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted'))
+ OR json_extract(tr.payload,'$.review.verdict') IN ('blocked','needs_user','uncertain','partial')
+ OR (json_extract(tr.payload,'$.review.followup') IS NULL AND json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted')))
  UNION ALL
  SELECT tr.payload,tr.state FROM main_tasks t JOIN triggers tr ON tr.id=(
    SELECT x.id FROM triggers x WHERE x.session_id=t.session_id AND x.kind<>'schedule'

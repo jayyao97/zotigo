@@ -105,6 +105,29 @@ to check direct recall, corrections, history lookup and usage attribution.
   Keep the verdict and delivery status in the bounded task snapshot for
   subsequent user turns. A report never starts another turn.
 
+## Reassessment after direct replies
+
+An ordinary summary updates session context. An inbox decision can suggest
+a reminder. Neither writes a task verdict. With automatic review enabled,
+the review worker also examines later direct exchanges on bound delegated
+watches whose current active revision still needs evidence. The original
+watch fires once. Follow-up checks never enqueue work or call tools.
+
+After a 30-second quiet period, batch up to eight assignments sharing the
+same child and source scope. Supply one bounded conversation and per-watch
+eligible reply sequences. The reviewer decides relevance and sufficiency.
+Require a verbatim assistant quote and an explicit all-criteria decision
+for verification. Reject unsupported updates. Do not use a user's assertion
+as evidence. The daemon checks the active version, source visibility,
+permissions, quiet boundary and pending reports. A newer correction during
+inference invalidates publication and keeps the evidence for the next batch.
+
+A separate cursor prevents replay on restart or upgrade. Charge the review
+once per batch, even when no decision applies. Keep the original execution,
+first assessment and latest accepted evidence. A pending report takes
+precedence over reassessment. Use the follow-up review ID and watch ID to
+deduplicate new reports. Limit those reports to the latest unread completion.
+
 ## Activity inbox
 
 The goal is to keep foreground turns responsive while preserving direct

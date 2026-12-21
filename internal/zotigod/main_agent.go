@@ -295,6 +295,11 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		review := *t.Review
 		if view == "usage" {
 			review.Summary, t.OnFire = "", ""
+			review.Followup = nil
+		} else if review.Followup != nil && view != "task" {
+			f := *review.Followup
+			f.PreviousSummary = ""
+			review.Followup = &f
 		}
 		if view == "board" || view == "attention" {
 			review.Previous = nil
@@ -307,6 +312,7 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		if view == "attention" && len(versions[review.TaskID]) > 0 && !versions[review.TaskID][0].Current(&review) {
 			// A revision with no current receipts uses a historical ID only as a link.
 			event.Handoff, event.Target, event.Review.Summary, event.Review.Verdict = "", "", "", ""
+			event.Review.Followup = nil
 		}
 		if view == "task" {
 			taskSources[review.SourceTurn] = true
@@ -405,6 +411,10 @@ func boardTasks(versions map[string][]workspace.MainTask, triggers []workspace.T
 	for _, tr := range triggers {
 		if r := tr.Review; r != nil {
 			include(r.TaskID, r.CreatedAt)
+			include(r.TaskID, r.BoardAt)
+			if r.Followup != nil {
+				include(r.TaskID, r.Followup.FinishedAt)
+			}
 		}
 	}
 	out := make(map[string][]boardTask, len(versions))
