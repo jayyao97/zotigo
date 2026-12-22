@@ -1,6 +1,7 @@
 {
   "version": "0.0.5-dev.25",
   "update_protocol": 1,
+  "branch_updates": true,
   "api_epoch": 1,
   "data_epoch": 1
 }

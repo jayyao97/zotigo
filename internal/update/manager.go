@@ -19,15 +19,20 @@ type Release struct {
 }
 
 type Status struct {
-	Component string   `json:"component"`
-	Version   string   `json:"version"`
-	Commit    string   `json:"commit"`
-	Custom    bool     `json:"custom"`
-	Channel   string   `json:"channel"`
-	Target    *Release `json:"target,omitempty"`
-	CheckedAt string   `json:"checked_at,omitempty"`
-	Phase     string   `json:"phase"`
-	Error     string   `json:"error,omitempty"`
+	BranchUpdates bool     `json:"branch_updates,omitempty"`
+	Branches      []string `json:"branches,omitempty"`
+	CheckedRef    string   `json:"checked_ref,omitempty"`
+	DaemonCommit  string   `json:"daemon_commit,omitempty"`
+	BranchBuild   bool     `json:"branch_build,omitempty"`
+	Component     string   `json:"component"`
+	Version       string   `json:"version"`
+	Commit        string   `json:"commit"`
+	Custom        bool     `json:"custom"`
+	Channel       string   `json:"channel"`
+	Target        *Release `json:"target,omitempty"`
+	CheckedAt     string   `json:"checked_at,omitempty"`
+	Phase         string   `json:"phase"`
+	Error         string   `json:"error,omitempty"`
 }
 
 type Manager struct{ Prefix, Component string }
@@ -92,9 +97,9 @@ func (m *Manager) current(name string) string {
 func (m *Manager) directory() string { return filepath.Join(m.Prefix, "updates", m.Component) }
 func (m *Manager) repository() string {
 	if m.Component == "daemon" {
-		return "https://github.com/jayyao97/zotigo.git"
+		return daemonRepo
 	}
-	return "https://github.com/jayyao97/zotigo-ui.git"
+	return clientRepo
 }
 
 func (m *Manager) locked(fn func() error) error {
@@ -153,7 +158,7 @@ func (m *Manager) Status() (Status, error) {
 	if err := m.Recover(false); err != nil {
 		return Status{}, err
 	}
-	s := Status{Component: m.Component, Phase: "idle", Channel: "stable"}
+	s := Status{BranchUpdates: true, Component: m.Component, Phase: "idle", Channel: "stable"}
 	data, err := os.ReadFile(m.current("INSTALLATION"))
 	if err != nil {
 		return s, err
@@ -172,15 +177,19 @@ func (m *Manager) Status() (Status, error) {
 	if v, err := parseVersion(s.Version); err == nil && v.dev {
 		s.Channel = "development"
 	}
+	if marker, readErr := os.ReadFile(m.current("BRANCH_BUILD")); readErr == nil && string(marker) == s.Commit {
+		s.BranchBuild = true
+	}
 	data, err = os.ReadFile(filepath.Join(m.directory(), "status.json"))
 	if err == nil {
 		var saved Status
 		if err := json.Unmarshal(data, &saved); err != nil {
 			return s, fmt.Errorf("read update state: %w", err)
 		}
-		if !validChannel(saved.Channel) {
+		if !m.validSource(saved.Channel) {
 			return s, fmt.Errorf("invalid stored channel")
 		}
+		s.CheckedRef, s.DaemonCommit = saved.CheckedRef, saved.DaemonCommit
 		s.Channel, s.Target, s.CheckedAt, s.Phase, s.Error = saved.Channel, saved.Target, saved.CheckedAt, saved.Phase, saved.Error
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return s, err
@@ -199,7 +208,7 @@ func (m *Manager) Status() (Status, error) {
 func (m *Manager) SetChannel(channel string) (Status, error) {
 	var s Status
 	err := m.locked(func() error {
-		if !validChannel(channel) {
+		if !m.validSource(channel) {
 			return fmt.Errorf("invalid update channel")
 		}
 		var err error
@@ -210,6 +219,7 @@ func (m *Manager) SetChannel(channel string) (Status, error) {
 		if active(s.Phase) {
 			return fmt.Errorf("finish the current update before changing channel")
 		}
+		s.CheckedRef, s.DaemonCommit = "", ""
 		s.Channel, s.Target, s.CheckedAt, s.Phase, s.Error = channel, nil, "", "idle", ""
 		return m.save(s)
 	})
@@ -221,6 +231,12 @@ func active(phase string) bool {
 }
 
 func (m *Manager) Check(ctx context.Context) (Status, error) {
+	return m.CheckExpected(ctx, "")
+}
+
+// Only an explicit recheck of the displayed branch target may supersede a
+// prepared build. Background checks and old clients leave it ready to apply.
+func (m *Manager) CheckExpected(ctx context.Context, expected string) (Status, error) {
 	var s Status
 	err := m.locked(func() error {
 		var err error
@@ -228,11 +244,30 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 		if err != nil {
 			return err
 		}
-		if active(s.Phase) || s.Phase == "ready" {
+		if expected != "" && (validChannel(s.Channel) || !commitHash.MatchString(expected) || s.Target == nil || s.Target.Commit != expected) {
+			return fmt.Errorf("update target changed; check the selected commit again")
+		}
+		if active(s.Phase) || (s.Phase == "ready" && expected == "") {
 			return nil
 		}
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
+		if !validChannel(s.Channel) {
+			prepared := s.Phase == "ready"
+			if err = m.checkBranch(ctx, &s); err != nil {
+				s.Target = nil
+				s.CheckedAt, s.CheckedRef, s.DaemonCommit, s.Phase, s.Error = "", "", "", "failed", err.Error()
+				if saveErr := m.save(s); saveErr != nil {
+					return saveErr
+				}
+				return err
+			}
+			s.CheckedAt, s.Error, s.Phase = time.Now().UTC().Format(time.RFC3339), "", "idle"
+			if expected != "" && s.Target != nil && s.Target.Commit == expected && prepared {
+				s.Phase = "ready"
+			}
+			return m.save(s)
+		}
 		out, err := exec.CommandContext(ctx, "git", "ls-remote", "--tags", m.repository()).Output()
 		if err != nil {
 			return fmt.Errorf("check published releases: %w", err)
@@ -247,7 +282,7 @@ func (m *Manager) Check(ctx context.Context) (Status, error) {
 		}
 		target, _ := parseVersion(tag)
 		s.Target = nil
-		if s.Custom || compare(target, current) > 0 || (s.Channel == "stable" && current.dev) {
+		if s.Custom || commit != s.Commit && (s.BranchBuild || compare(target, current) > 0 || (s.Channel == "stable" && current.dev)) {
 			s.Target = &Release{Version: strings.TrimPrefix(tag, "v"), Commit: commit}
 		}
 		s.CheckedAt, s.Error = time.Now().UTC().Format(time.RFC3339), ""

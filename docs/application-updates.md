@@ -20,7 +20,7 @@ Publishers must maintain the following together:
 
 dev.34 keeps `data_epoch: 1` and can be upgraded to directly from the existing in-app update entry point in dev.31, with no bridge version, manual takeover of the updater, or SSH required. The base `schema_meta` and `catalog_migrations` stay at 15; completion callbacks and managed repositories are backward-compatible extensions whose progress is recorded separately in `catalog_extensions`. New structures and their progress are committed in the same transaction, so a failed extension does not mark the base schema recognized by older versions as an unreadable version.
 
-Publish the matching Daemon tag first, then the UI tag that requires the matching changes. This release's Daemon is `v0.0.4-dev.34`, and no UI change is required. For development testing, the UI installer's `--daemon-source` can point to a local checkout. A code commit by itself does not become a detectable update; a version tag must be published. Do not reuse or move published tags.
+Publish the matching Daemon tag first, then the UI tag that requires the matching changes. This release's Daemon is `v0.0.4-dev.34`, and no UI change is required. For development testing, the UI installer's `--daemon-source` can point to a local checkout. On the stable and development channels a code commit by itself does not become a detectable update; a version tag must be published. Do not reuse or move published tags.
 
 dev.32/33 were published with epoch 2/3. This fix assumes it has been confirmed that they were never actually installed, and no automatic conversion is provided for databases from those two versions. Adding the dev.34 tag is enough for it to become the highest version on the development channel; historical tags do not need to be deleted or rewritten. If actual schema 16/17 installations are discovered later, stop releasing and handle them separately; do not just change their install manifest.
 
@@ -35,6 +35,14 @@ The updater reads tags from the official repository and compares `vX.Y.Z` and `v
 The UI and each Daemon store their channel independently. The channel is first inferred from the installed version, and the saved choice is used afterwards. Switching channels only checks versions; when a development version switches back to an older stable version, that target is also shown, and you still need to click prepare and apply. Custom dirty builds show a separate marker, and they install only after the user explicitly selects a published version.
 
 The client checks in the background at startup and every four hours; the settings page rechecks stale results, and checking for updates manually rechecks immediately. Network failures are shown as errors and are not treated as "already up to date". Releases without a compatible manifest, or with a mismatched protocol, API, or data generation, can be detected, but installation is refused at prepare time and manual migration is required.
+
+### Install from a Git branch
+
+In **Settings → Versions and updates**, select the host, choose **Git branch**, select a trusted branch and check it. Checking reads metadata only. Updating runs unpublished code with your account and uses the current installation and data. No second app or daemon is created. Use only branches pushed to the official repositories. The updater and target manifest must support branch updates. Older installations need a one-time upgrade to a supporting release.
+
+On Desktop and Web, select the client branch first. By default the local daemon follows the full commit in that UI branch’s `daemon-version` when the default connection uses loopback and the daemon supports this channel. An explicitly selected independent daemon branch is preserved by default. Both repositories may use different branch names. If both components change, choose **Update all**. A mismatched check blocks the pair until you recheck. Preparation finishes for both before activation. The daemon updates first. If client activation fails, the updated daemon stays installed. Each remote daemon uses its own channel. Mobile updates only the connected daemon.
+
+Compare the displayed commit IDs even when version numbers match. A later push requires another check. If the branch is deleted, choose another channel. To return to a published build, select Stable or Development and apply the offered update, which may have the same or an earlier version. An identical clean commit needs no rebuild. Protocol, API and data compatibility checks still apply. Going back to an older release can remove the branch picker.
 
 ## Upgrade and recovery
 

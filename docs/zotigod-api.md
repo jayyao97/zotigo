@@ -1422,10 +1422,12 @@ worker credentials are not accepted.
 `affected_background_tasks`: `[{ "session_id", "session_title"?, "item_id" }]`, the
 Codex commands still running after their turn. Restarting the Daemon ends them.
 
-`POST /updates` accepts `{ "action": "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development", "interrupt_background_tasks"?: boolean }`.
+`POST /updates` accepts `{ "action": "branches" | "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development" | "branch:<name>" | "paired:<UI branch>", "expected_commit"?: string, "interrupt_background_tasks"?: boolean }`.
 While any background command is running, `apply` returns 409 with code
 `background_tasks_active` unless `interrupt_background_tasks` is `true`; re-read
 `GET /updates` for the current list to confirm. `prepare` is never blocked.
+When `branch_updates` is true, `branches` returns a transient `branches` array of supported official branch names. Use `branch:<name>` to follow a daemon branch or `paired:<name>` to follow an official UI branch's full daemon pin. Names use up to 200 ASCII letters, digits, underscores, slashes, dots and hyphens, starting with a letter, digit or underscore. Invalid ref components and HEAD are excluded. `checked_ref` is the resolved branch head. For a paired daemon, `daemon_commit` is the pinned daemon revision. `branch_build` identifies an installed branch build. Both `prepare` and `apply` on branch channels require `expected_commit` matching the checked target SHA, never a caller-selected build. A mismatch returns 409. No update is applied by changing a channel or checking it.
+
 The `channel` field is required only for the channel action. Changing it never installs a release.
 Prepare and apply return after submitting an independent update job; poll GET for its outcome.
 Cancel requests cancellation while waiting for idle, before activation begins.
