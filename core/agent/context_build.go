@@ -185,6 +185,7 @@ func (a *Agent) compressHistoryWithPromptLocked(
 	if err := a.conversation.replace(rebased, state); err != nil {
 		return compaction.CompressionResult{}, fmt.Errorf("record compressed history: %w", err)
 	}
+	a.imageTurn = nil
 	return result, nil
 }
 

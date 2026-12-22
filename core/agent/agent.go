@@ -29,6 +29,7 @@ type Agent struct {
 	cfg                 config.ProfileConfig
 	profileName         string
 	provider            providers.Provider
+	imageTurn           *providers.ImageTurn
 	executor            executor.Executor
 	tools               map[string]tools.Tool
 	policy              ApprovalPolicy
@@ -388,6 +389,7 @@ func (a *Agent) Restore(s Snapshot) {
 	a.pendingActions = s.PendingActions
 	a.deferredActions = s.DeferredActions
 	a.turnSafety = cloneTurnSafetyState(s.TurnSafety)
+	a.imageTurn = nil
 	if s.Turns == nil {
 		a.turns = make([]TurnAudit, 0)
 	} else {

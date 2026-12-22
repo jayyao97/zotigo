@@ -169,10 +169,7 @@ func jpegExif(data []byte) []byte {
 	return nil
 }
 
-// prepareMessages never mutates persisted history. Tool call/result envelopes,
-// signatures, text and source paths survive even when image pixels are omitted.
-func (c *imageCache) prepareMessages(ctx context.Context, messages []protocol.Message, level, budget int) ([]protocol.Message, int, error) {
-	out := append([]protocol.Message(nil), messages...)
+func initialImagePlan(messages []protocol.Message) imagePlan {
 	currentTurn := len(messages)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == protocol.RoleUser && !messages[i].IsContextualUser() {
@@ -180,12 +177,40 @@ func (c *imageCache) prepareMessages(ctx context.Context, messages []protocol.Me
 			break
 		}
 	}
+	return imagePlan{currentTurn: currentTurn}
+}
+
+// prepareMessages never mutates persisted history. Tool call/result envelopes,
+// signatures, text and source paths survive even when image pixels are omitted.
+func (c *imageCache) prepareMessages(ctx context.Context, messages []protocol.Message, plan imagePlan, budget int) ([]protocol.Message, int, error) {
+	out := append([]protocol.Message(nil), messages...)
+	currentTurn := plan.currentTurn
 	type imageSlot struct {
-		message int
-		cost    int
-		omit    func()
+		cost int
+		omit func()
 	}
-	var slots []imageSlot
+	// The historical images form a contiguous suffix. Never fill a gap with
+	// an older, smaller image when the budget changes or a retry downsizes it.
+	var history []imageSlot
+	omitted, total := 0, 0
+	add := func(i int, image **protocol.MediaPart, omit func()) error {
+		if i < currentTurn && omitted < plan.omitted {
+			omit()
+			omitted++
+			return nil
+		}
+		prepared, err := c.prepare(*image, plan.level)
+		if err != nil {
+			return err
+		}
+		*image = prepared
+		cost := imageWireBytes(prepared)
+		total += cost
+		if i < currentTurn {
+			history = append(history, imageSlot{cost, omit})
+		}
+		return nil
+	}
 	for i := range out {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
@@ -194,12 +219,10 @@ func (c *imageCache) prepareMessages(ctx context.Context, messages []protocol.Me
 		for j := range out[i].Content {
 			part := &out[i].Content[j]
 			if part.Type == protocol.ContentTypeImage {
-				prepared, err := c.prepare(part.Image, level)
+				err := add(i, &part.Image, func() { *part = protocol.ContentPart{Type: protocol.ContentTypeText, Text: omittedImage} })
 				if err != nil {
 					return nil, 0, fmt.Errorf("prepare message image: %w; resize or replace the source image", err)
 				}
-				part.Image = prepared
-				slots = append(slots, imageSlot{i, imageWireBytes(prepared), func() { *part = protocol.ContentPart{Type: protocol.ContentTypeText, Text: omittedImage} }})
 			}
 			if part.ToolResult != nil && part.ToolResult.Type == protocol.ToolResultTypeContent {
 				result := *part.ToolResult
@@ -210,35 +233,24 @@ func (c *imageCache) prepareMessages(ctx context.Context, messages []protocol.Me
 					if content.Type != protocol.ContentTypeImage {
 						continue
 					}
-					prepared, err := c.prepare(content.Image, level)
+					err := add(i, &content.Image, func() { *content = protocol.ToolResultContentPart{Type: protocol.ContentTypeText, Text: omittedImage} })
 					if err != nil {
 						return nil, 0, fmt.Errorf("prepare tool image: %w; resize or replace the source image", err)
 					}
-					content.Image = prepared
-					slots = append(slots, imageSlot{i, imageWireBytes(prepared), func() { *content = protocol.ToolResultContentPart{Type: protocol.ContentTypeText, Text: omittedImage} }})
 				}
 			}
 		}
 	}
-	remaining := budget
-	// Current-turn inputs must not silently disappear, including every image in
-	// the latest parallel tool batch. Let the wire guard reject if they cannot fit.
-	for _, slot := range slots {
-		if slot.message >= currentTurn {
-			remaining -= slot.cost
-		}
-	}
-	omitted := 0
-	for i := len(slots) - 1; i >= 0; i-- {
-		slot := slots[i]
-		if slot.message >= currentTurn {
-			continue
-		}
-		if slot.cost <= remaining {
-			remaining -= slot.cost
-		} else {
+	// Only evict under pressure, then leave a quarter of the image budget
+	// free for subsequent tool batches. Current inputs are never evicted.
+	if total > budget {
+		for _, slot := range history {
 			slot.omit()
 			omitted++
+			total -= slot.cost
+			if total <= budget-budget/4 {
+				break
+			}
 		}
 	}
 	return out, omitted, nil

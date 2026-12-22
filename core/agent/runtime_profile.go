@@ -203,6 +203,7 @@ func (a *Agent) applyRuntimeProfileLocked(profile RuntimeProfile) {
 	a.profileName = profile.Name
 	a.cfg = profile.Config
 	a.provider = profile.Provider
+	a.imageTurn = nil
 	a.configureCompressorSummarizer()
 	a.classifier = profile.Classifier
 	a.classifierProfileName = profile.ClassifierProfileName
