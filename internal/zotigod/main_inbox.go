@@ -343,7 +343,11 @@ func (h *handler) deliverInbox(ctx context.Context) (bool, error) {
 		}
 		return true, h.catalog.FinishInboxReport(ctx, report.ID, hasMainReport(items, reportID))
 	}
-	sent, err := h.appendMainReport(ctx, reportID, report.Message)
+	links := &session.DisplayReport{Kind: "inbox"}
+	for _, e := range report.Entries {
+		links.Sources = append(links.Sources, session.ReportSource{Session: e.ID, Through: e.Sequence})
+	}
+	sent, err := h.appendMainReport(ctx, reportID, report.Message, links)
 	if err != nil || !sent {
 		return false, err
 	}

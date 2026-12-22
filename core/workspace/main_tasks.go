@@ -139,6 +139,35 @@ func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trig
 	return scanTriggers(rows)
 }
 
+// RelatedTasks projects the latest assignment per task for one executor.
+// Only the goal and assignment metadata are returned to the caller.
+func (s *Store) RelatedTasks(ctx context.Context, mainID, target string) ([]MainTask, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT m.payload
+ FROM main_tasks m JOIN (
+ SELECT json_extract(payload,'$.review.task_id') AS task,max(json_extract(payload,'$.review.version')) AS revision
+ FROM triggers WHERE session_id=? AND kind='session_watch' AND json_extract(payload,'$.watch_session_id')=?
+ GROUP BY task
+ ) r ON m.id=r.task AND m.version=r.revision
+ WHERE m.session_id=? ORDER BY json_extract(m.payload,'$.created_at') DESC,m.id LIMIT 20`, mainID, target, mainID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []MainTask
+	for rows.Next() {
+		var m MainTask
+		var payload string
+		if err = rows.Scan(&payload); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(payload), &m); err != nil {
+			return nil, err
+		}
+		result = append(result, MainTask{ID: m.ID, Version: m.Version, Goal: m.Goal, SourceTurn: m.SourceTurn, State: m.State, CreatedAt: m.CreatedAt})
+	}
+	return result, rows.Err()
+}
+
 // TaskReceipts retrieves all generations, including superseded executions
 // whose cost must remain attributable to their original task.
 func (s *Store) TaskReceipts(ctx context.Context, sessionID, id string) ([]Trigger, error) {
@@ -190,4 +219,41 @@ func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainT
 		return MainTask{}, err
 	}
 	return next, tx.Commit()
+}
+
+// AttentionLink contains navigation metadata only. Never index prompts,
+// tool arguments, private summaries or channel messages for autocomplete.
+type AttentionLink struct {
+	Session   string `json:"session,omitempty"`
+	Task      string `json:"task,omitempty"`
+	Title     string `json:"title"`
+	Through   int64  `json:"through,omitempty"`
+	Unread    bool   `json:"unread,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+func (s *Store) AttentionLinks(ctx context.Context, mainID, term string, tasks bool) ([]AttentionLink, error) {
+	query := `SELECT s.id,'',coalesce(nullif(o.title,''),s.id),coalesce(r.completed_sequence,0),coalesce(r.version>r.read_version,0),coalesce(w.title,'')
+ FROM sessions s LEFT JOIN session_read_state r ON r.session_id=s.id ` + contextJoins + `
+ WHERE s.id<>? AND ` + contextEligible + ` AND instr(lower(coalesce(o.title,'')||' '||s.id||' '||w.title),lower(?))>0 ORDER BY o.activity_at DESC,s.id LIMIT 60`
+	if tasks {
+		query = `SELECT '',m.id,json_extract(m.payload,'$.goal'),0,0,'' FROM main_tasks m
+ WHERE m.session_id=? AND instr(lower(json_extract(m.payload,'$.goal')||' '||m.id),lower(?))>0
+ AND NOT EXISTS(SELECT 1 FROM main_tasks n WHERE n.session_id=m.session_id AND n.id=m.id AND n.version>m.version)
+ ORDER BY json_extract(m.payload,'$.created_at') DESC,m.id LIMIT 40`
+	}
+	rows, err := s.db.QueryContext(ctx, query, mainID, term)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var links []AttentionLink
+	for rows.Next() {
+		var l AttentionLink
+		if err = rows.Scan(&l.Session, &l.Task, &l.Title, &l.Through, &l.Unread, &l.Workspace); err != nil {
+			return nil, err
+		}
+		links = append(links, l)
+	}
+	return links, rows.Err()
 }

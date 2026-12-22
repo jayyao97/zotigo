@@ -746,7 +746,15 @@ func TestMainAgentDistinctMessagesToBusySession(t *testing.T) {
 		}
 	}()
 	for _, name := range []string{"review report", "check figures"} {
-		args, _ := json.Marshal(map[string]string{"session_id": target.SessionID, "text": name})
+		if name == "check figures" {
+			// A rejected item in the middle must not cancel an accepted sibling
+			// or prevent a later independent assignment in the same turn.
+			rejected := wire.RuntimeToolRequest{Name: "send_session_message", Namespace: "zotigo", CallID: "invalid", TurnID: main.TurnID, Arguments: json.RawMessage(`{"session_id":"sess_missing","text":"invalid"}`)}
+			if _, err := h.executeRuntimeTool(ctx, main.SessionID, main.Generation, rejected); err == nil {
+				t.Fatal("missing destination accepted")
+			}
+		}
+		args, _ := json.Marshal(map[string]string{"session_id": target.SessionID, "text": name, "task_key": name, "task_goal": name})
 		req := wire.RuntimeToolRequest{Name: "send_session_message", Namespace: "zotigo", CallID: name, TurnID: main.TurnID, Arguments: args}
 		for range 2 {
 			if _, err := h.executeRuntimeTool(ctx, main.SessionID, main.Generation, req); err != nil {
@@ -761,6 +769,13 @@ func TestMainAgentDistinctMessagesToBusySession(t *testing.T) {
 	watches, err := h.catalog.ListTriggers(ctx, main.SessionID)
 	if err != nil || len(watches) != 2 {
 		t.Fatalf("expected two watches, got %v, %v", watches, err)
+	}
+	if watches[0].Review.TaskID == watches[1].Review.TaskID {
+		t.Fatal("independent submissions shared a task")
+	}
+	links, err := h.catalog.RelatedTasks(ctx, main.SessionID, target.SessionID)
+	if err != nil || len(links) != 2 {
+		t.Fatal(links, err)
 	}
 }
 
