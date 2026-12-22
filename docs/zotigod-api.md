@@ -1841,7 +1841,14 @@ attempts grouped by review session. An interrupted attempt has unknown cost.
   multiple cards. Use the dated usage view for aggregated totals.
 * Hosts with `main_agent_links` support `GET /main-agent?view=related&session_id=...`
   for active local task destinations. The `tasks` dictionary contains the most
-  recent assigned revision of up to 20 goals ordered by revision creation.
+  recent revision assigned to this session per task, ordered by revision
+  creation descending then task ID. Optional query parameters are `filter`
+  (`open`, `ended`, default `all`), `limit` (1–20, default 20) and `offset`
+  (zero-based). `related_total` counts matching tasks before pagination.
+  Each revision has a session-specific `related_status`. Open includes
+  `progress` and `attention`. Ended includes `verified`, `recorded`, `closed`,
+  `cancelled`, `superseded` and `ended` (expired or cancelled watches).
+  Older hosts return only the first 20 without the count or status.
   This is an index, not the current verdict. Fetch the task view for history.
   The response omits instructions and evidence. Opening a preview never
   acknowledges the session or changes the watch.

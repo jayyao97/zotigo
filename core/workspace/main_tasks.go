@@ -139,33 +139,72 @@ func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trig
 	return scanTriggers(rows)
 }
 
-// RelatedTasks projects the latest assignment per task for one executor.
-// Only the goal and assignment metadata are returned to the caller.
-func (s *Store) RelatedTasks(ctx context.Context, mainID, target string) ([]MainTask, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT m.payload
- FROM main_tasks m JOIN (
- SELECT json_extract(payload,'$.review.task_id') AS task,max(json_extract(payload,'$.review.version')) AS revision
- FROM triggers WHERE session_id=? AND kind='session_watch' AND json_extract(payload,'$.watch_session_id')=?
- GROUP BY task
- ) r ON m.id=r.task AND m.version=r.revision
- WHERE m.session_id=? ORDER BY json_extract(m.payload,'$.created_at') DESC,m.id LIMIT 20`, mainID, target, mainID)
+// RelatedTask describes the assignment to this executor. A later revision
+// assigned elsewhere must not replace its goal or keep the old assignment open.
+type RelatedTask struct {
+	MainTask
+	Status string `json:"related_status"`
+}
+
+// RelatedTasks groups before filtering and paging. A completed receipt cannot
+// hide unfinished work on the same revision. Read totals and rows together so
+// an empty page after a status change still returns the correct count.
+func (s *Store) RelatedTasks(ctx context.Context, mainID, target, filter string, limit, offset int) ([]RelatedTask, int, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH receipts AS (
+ SELECT state, json_extract(payload,'$.review') AS r
+ FROM triggers WHERE session_id=?1 AND kind='session_watch' AND json_extract(payload,'$.watch_session_id')=?2
+ ), assignments AS (
+ SELECT json_extract(r,'$.task_id') AS task,json_extract(r,'$.version') AS revision,
+ max(CASE
+ WHEN state IN ('cancelled','expired') OR json_extract(r,'$.state') IN ('cancelled','expired') THEN 0
+ WHEN json_extract(r,'$.state') IN ('failed','interrupted')
+   OR json_extract(r,'$.verdict') IN ('needs_user','partial','blocked','uncertain')
+   OR (json_extract(r,'$.followup') IS NULL AND json_extract(r,'$.outcome') IN ('turn_failed','turn_interrupted')) THEN 4
+ WHEN state='pending' THEN 3
+ WHEN json_extract(r,'$.state')='recorded' THEN 2
+ WHEN json_extract(r,'$.state')='reviewed' AND json_extract(r,'$.verdict')='verified' THEN 1
+ ELSE 3 END) AS priority
+ FROM receipts GROUP BY task, revision
+ ), latest AS (
+ SELECT *, row_number() OVER (PARTITION BY task ORDER BY revision DESC) AS rank FROM assignments
+ ), classified AS (
+ SELECT m.id,m.payload,json_extract(m.payload,'$.created_at') AS created,
+ CASE WHEN json_extract(current.payload,'$.state') IN ('closed','cancelled') THEN json_extract(current.payload,'$.state')
+ WHEN current.version>m.version THEN 'superseded'
+ WHEN priority=4 THEN 'attention' WHEN priority=3 THEN 'progress'
+ WHEN priority=2 THEN 'recorded' WHEN priority=1 THEN 'verified' ELSE 'ended' END AS status
+ FROM latest l JOIN main_tasks m ON m.session_id=?1 AND m.id=l.task AND m.version=l.revision
+ JOIN main_tasks current ON current.session_id=m.session_id AND current.id=m.id
+ AND current.version=(SELECT max(version) FROM main_tasks WHERE session_id=m.session_id AND id=m.id)
+ WHERE l.rank=1
+ ), filtered AS (
+ SELECT * FROM classified WHERE ?3='all' OR (?3='open')=(status IN ('progress','attention'))
+ ), page AS (
+ SELECT * FROM filtered ORDER BY created DESC,id LIMIT ?4 OFFSET ?5
+ )
+ SELECT total,coalesce(page.payload,''),coalesce(page.status,'')
+ FROM (SELECT count(*) AS total FROM filtered) LEFT JOIN page ON true ORDER BY page.created DESC,page.id`, mainID, target, filter, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
-	var result []MainTask
+	var result []RelatedTask
+	var total int
 	for rows.Next() {
+		var payload, status string
+		if err = rows.Scan(&total, &payload, &status); err != nil {
+			return nil, 0, err
+		}
+		if payload == "" {
+			continue
+		}
 		var m MainTask
-		var payload string
-		if err = rows.Scan(&payload); err != nil {
-			return nil, err
-		}
 		if err = json.Unmarshal([]byte(payload), &m); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		result = append(result, MainTask{ID: m.ID, Version: m.Version, Goal: m.Goal, SourceTurn: m.SourceTurn, State: m.State, CreatedAt: m.CreatedAt})
+		result = append(result, RelatedTask{MainTask: MainTask{ID: m.ID, Version: m.Version, Goal: m.Goal, SourceTurn: m.SourceTurn, State: m.State, CreatedAt: m.CreatedAt}, Status: status})
 	}
-	return result, rows.Err()
+	return result, total, rows.Err()
 }
 
 // TaskReceipts retrieves all generations, including superseded executions
