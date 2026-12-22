@@ -51,6 +51,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		defer func() { _ = stream.Close() }()
 
 		acc := openai.ChatCompletionAccumulator{}
+		var rejectedToolDelta bool
 
 		contentStarted := false
 		hasOutput := false
@@ -65,7 +66,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 				debug.Logf("openai stream first_chunk model=%s ttft=%s", p.model, firstChunkAt.Sub(start).Round(time.Millisecond))
 			}
 			chunk := stream.Current()
-			acc.AddChunk(chunk)
+			accepted := acc.AddChunk(chunk)
 
 			// The final chunk (with empty choices) carries full usage including
 			// PromptTokensDetails. The SDK accumulator doesn't accumulate nested
@@ -104,8 +105,11 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 
 				// 3. Tool Call Delta
 				if len(delta.ToolCalls) > 0 {
+					if !accepted {
+						rejectedToolDelta = true
+					}
 					for _, tc := range delta.ToolCalls {
-						idx := int(tc.Index)
+						idx := max(0, int(tc.Index))
 						ch <- protocol.Event{
 							Type:  protocol.EventTypeToolCallDelta,
 							Index: idx,
@@ -118,26 +122,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 					}
 				}
 
-				// 4. Accumulated Full Objects (End Events)
-				// Must be handled BEFORE FinishReason
-				if tool, ok := acc.JustFinishedToolCall(); ok {
-					hasOutput = true
-					idx := int(tool.Index)
-
-					ptc := &protocol.ToolCall{
-						Index:     idx,
-						ID:        tool.ID,
-						Name:      tool.Name,
-						Arguments: tool.Arguments,
-					}
-
-					ch <- protocol.Event{
-						Type:     protocol.EventTypeToolCallEnd,
-						Index:    idx,
-						ToolCall: ptc,
-					}
-				}
-
+				// 4. Content End
 				if content, ok := acc.JustFinishedContent(); ok {
 					if contentStarted {
 						ch <- protocol.Event{
@@ -181,6 +166,39 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 			event.Usage = chatUsage(lastUsage)
 			ch <- event
 			return
+		}
+
+		// The SDK's JustFinishedToolCall depends on delta type transitions.
+		// Even empty content can mask a tool delta, and parallel calls can
+		// interleave. Publish the accumulated calls once, in index order,
+		// only after a successful terminal frame and a clean stream.
+		if finishReason == "tool_calls" || finishReason == "stop" {
+			var calls []openai.ChatCompletionMessageToolCallUnion
+			if len(acc.Choices) > 0 {
+				calls = acc.Choices[0].Message.ToolCalls
+			}
+			if rejectedToolDelta || (finishReason == "tool_calls" && len(calls) == 0) {
+				ch <- streamErrorEvent(errors.New("chat stream missing tool call data"), chatUsage(lastUsage))
+				return
+			}
+			for _, call := range calls {
+				if call.ID == "" || call.Function.Name == "" {
+					ch <- streamErrorEvent(errors.New("chat stream missing tool call ID or function name"), chatUsage(lastUsage))
+					return
+				}
+			}
+			for idx, call := range calls {
+				ch <- protocol.Event{
+					Type:  protocol.EventTypeToolCallEnd,
+					Index: idx,
+					ToolCall: &protocol.ToolCall{
+						Index:     idx,
+						ID:        call.ID,
+						Name:      call.Function.Name,
+						Arguments: call.Function.Arguments,
+					},
+				}
+			}
 		}
 
 		// Emit finish event after stream ends with usage from the final chunk
