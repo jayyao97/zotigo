@@ -7,12 +7,39 @@ on:
   pull_request:
     branches: [master]
 
+# Supersede only earlier runs of the same PR. Each push has its own group.
+concurrency:
+  group: zotigo-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  platforms:
+    name: Select platform checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      installers: ${{ steps.select.outputs.installers }}
+      windows: ${{ steps.select.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The PR merge commit and its parents cover the whole PR.
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B scripts/ci_platforms_test.py
+      - id: select
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci_platforms.py >> "$GITHUB_OUTPUT"
+
   installer:
+    needs: platforms
+    if: needs.platforms.outputs.installers != '[]'
     name: source installer (${{ matrix.os }})
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.platforms.outputs.installers) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +143,8 @@ jobs:
         run: go test ./... -count=1 -race -timeout 5m
 
   windows-hooks:
+    needs: platforms
+    if: needs.platforms.outputs.windows == 'true'
     name: windows hook process containment
     runs-on: windows-latest
     timeout-minutes: 10
