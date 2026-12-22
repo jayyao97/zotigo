@@ -94,6 +94,8 @@ Desktop 和 Web 也可以在 **设置 → 模型配置**（**Settings → Models
 
 ## 模型 profile
 
+OpenAI Chat Completions 和 Responses 在首个 token 前和输出过程中都会忽略 `: keepalive` 等 SSE 注释心跳。无效 JSON 数据和服务商错误仍会正常报错。
+
 ```yaml
 default_profile: gpt-5.6-sol
 profiles:

@@ -15,7 +15,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/larksuite/oapi-sdk-go/v3 v3.12.0
-	github.com/openai/openai-go/v3 v3.8.1
+	github.com/openai/openai-go/v3 v3.43.0
 	github.com/pkoukk/tiktoken-go v0.1.8
 	github.com/spf13/viper v1.19.0
 	go.lsp.dev/jsonrpc2 v0.10.0

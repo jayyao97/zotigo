@@ -251,6 +251,8 @@ sessions, dispatched work and ordinary schedules remain.
 
 ## Model profiles
 
+OpenAI Chat Completions and Responses ignore SSE comment heartbeats such as `: keepalive` before and between tokens. Malformed JSON data and provider errors still surface.
+
 ```yaml
 default_profile: gpt-5.6-sol
 profiles:

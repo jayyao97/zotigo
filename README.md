@@ -40,7 +40,8 @@ Desktop, Web and iOS clients live in
 ## Features
 
 - Model providers: OpenAI, Anthropic, Google Gemini and DeepSeek, switchable per
-  session. Sessions can also run on the Codex app-server with your Codex login.
+  session. OpenAI streams accept SSE comment heartbeats from proxies.
+  Sessions can also run on the Codex app-server with your Codex login.
   Tool history shows native Codex subagent calls and their completion or interruption.
   Web searches, page visits and other Codex activities appear in the same timeline.
   New activity types get a generic card with limited details. These cards do not

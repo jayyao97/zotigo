@@ -1,12 +1,15 @@
 package openai
 
 import (
+	"errors"
+	"os"
 	"strings"
 
 	"github.com/jayyao97/zotigo/core/config"
 	"github.com/jayyao97/zotigo/core/providers"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 const ProviderName = "openai"
@@ -31,28 +34,46 @@ func New(cfg config.ProfileConfig) (providers.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts := []option.RequestOption{option.WithHTTPClient(providers.RequestBudgetHTTPClient()), option.WithMaxRetries(0)}
+	// Construct the two services directly. NewClient also imports arbitrary
+	// OPENAI_CUSTOM_HEADERS, which can carry credentials for a different endpoint.
+	opts := []option.RequestOption{option.WithEnvironmentProduction(), option.WithHTTPClient(providers.RequestBudgetHTTPClient()), option.WithMaxRetries(0)}
+	if cfg.APIKey == "" {
+		cfg.APIKey = os.Getenv("OPENAI_API_KEY")
+	}
+	if cfg.BaseURL == "" {
+		if baseURL, set := os.LookupEnv("OPENAI_BASE_URL"); set {
+			if strings.TrimSpace(baseURL) == "" {
+				return nil, errors.New("OPENAI_BASE_URL is empty")
+			}
+			cfg.BaseURL = baseURL
+		}
+	}
 	if cfg.APIKey != "" {
 		opts = append(opts, option.WithAPIKey(cfg.APIKey))
 	}
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))
 	}
+	if org := os.Getenv("OPENAI_ORG_ID"); org != "" {
+		opts = append(opts, option.WithOrganization(org))
+	}
+	if project := os.Getenv("OPENAI_PROJECT_ID"); project != "" {
+		opts = append(opts, option.WithProject(project))
+	}
 
-	client := openai.NewClient(opts...)
 	mode := resolveOpenAIMode(cfg)
 
 	switch mode {
 	case "response":
 		return &ResponseProvider{
-			client:          &client,
+			client:          responses.NewResponseService(opts...),
 			model:           cfg.Model,
 			reasoningEffort: cfg.ThinkingLevel,
 			maxOutputTokens: maxOutputTokens,
 		}, nil
 	default:
 		return &ChatProvider{
-			client:          &client,
+			client:          openai.NewChatCompletionService(opts...),
 			model:           cfg.Model,
 			reasoningEffort: cfg.ThinkingLevel,
 			maxOutputTokens: maxOutputTokens,
