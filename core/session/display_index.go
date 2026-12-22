@@ -26,7 +26,10 @@ type DisplayTimeWindow struct{ Since, Until *time.Time }
 // display writes are append-only; importers must not reuse old file offsets.
 func (s *FileStore) InvalidateDisplayIndex(ctx context.Context, id string) error {
 	_, err := s.index.db.ExecContext(ctx, `DELETE FROM display_index_files WHERE session_id=?`, id)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.invalidateMessageSearch(ctx, id)
 }
 
 // RebuildDisplayIndex catches up derived offsets without loading complete logs

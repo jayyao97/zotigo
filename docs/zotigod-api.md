@@ -1321,6 +1321,47 @@ For inline video previews, `/files/open` accepts optional `includeVideo: true`. 
 
 Input is limited to 8,000 Unicode characters and a 64 KiB request body. Translation has a 30-second deadline and a 128 KiB output bound. Invalid input or missing profile returns 400, unknown session 404, provider failure 502, and deadline expiry 504. Provider failures include a safe error category and the resolved profile/model, without forwarding upstream response bodies. Source text is treated as untrusted translation material. The endpoint uses the daemon's existing authentication.
 
+### Search across the current host
+
+When health advertises `unified_search`, send `POST /search` with a JSON body.
+For example, `{"query":"图片预算"}` searches all scopes. Use
+`{"query":"图片预算","types":["message"],"group_by":"message","limit":12}`
+to list each matching message separately.
+
+- `query` is required. Trimmed length is 1–256 Unicode characters. Message
+  search requires 2–64 characters. A combined query outside that range still
+  searches names. Message matching uses literal text including Markdown.
+- `types` is an optional array of `project`, `workspace`, `session` (title)
+  and `message` (body). Omit it or send an empty array for all four.
+- `group_by` defaults to `session` for combined searches. Searching bodies
+  without session titles defaults to `message`, one hit per matching message.
+  To collapse these hits, pass `session`. Grouping by `message` requires
+  message search and excludes title search.
+- `limit` defaults to 12 with a maximum of 50. Pass the returned `next_cursor`
+  as `cursor` with the same filters. Stop when it is absent. The cursor is
+  opaque. A page may be short after checking results against the source log.
+  Invalid requests return 400. Search has a two-second deadline and returns
+  503 if unavailable.
+
+The normal data envelope contains `projects`, `workspaces`, `hits`, `partial`,
+and optional `next_cursor`. Locations have `id`, `title` and optional project
+name. All matching locations are included on the first page only. Each hit
+has `session`, `title` and optional `project` and `workspace` names. Title-only
+hits can open the session directly. Message hits include `sequence`, `snippet`,
+`sender` (user or assistant), and `created_at` when known. Use the session and
+sequence with the item window endpoint to preview the original.
+
+Combined results rank exact title, title prefix, title plus body, title substring,
+then body only. Title matches use session activity time, body-only matches use
+the matching message time. Session ID and sequence break ties. There is no
+date cutoff. Search excludes archived, deleted-workspace, channel and review
+sessions, disabled Main Agent, subagent messages, reasoning and tool payloads.
+In the combined view, terms can span project, workspace and session title
+when at least one term matches the title. Grouping uses the latest visible
+matching message. SQLite FTS5 indexes adjacent character pairs for short Chinese queries.
+When `partial` is true the message index may be incomplete. Retry only while
+the search remains open. Search never builds the index or calls a model.
+
 ### Search a session without loading its history
 
 `GET /sessions/{id}/search?q=<literal text>` searches persisted conversational

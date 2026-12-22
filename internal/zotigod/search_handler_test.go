@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/internal/zotigod/sessionlog"
 )
 
 func TestSessionSearchAndBoundedWindow(t *testing.T) {
@@ -81,5 +83,48 @@ func TestSessionSearchAndBoundedWindow(t *testing.T) {
 	h.handleSessionSearch(w, httptest.NewRequest("GET", "/?q=needle", nil), sess.ID)
 	if w.Code != 503 || w.Header().Get("Retry-After") != "2" {
 		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestHostMessageSearchAPI(t *testing.T) {
+	store, err := session.NewFileStore(newTestStoreRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	sess, err := createTestSession(store, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.AppendDisplayItem(t.Context(), sess.ID, session.DisplayItem{Type: session.DisplayItemAssistantMessage, Content: []session.DisplayContentPart{{Type: "text", Text: "调整图片预算"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler(newSessionRegistry(), sessionlog.StoredItemSource{Store: store}, handlerOptions{store: store})
+	search := func(q string, expected int) session.SearchResult {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/search", strings.NewReader(fmt.Sprintf(`{"query":%q,"types":["message"]}`, q))))
+		if w.Code != expected {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		var response struct {
+			Data session.SearchResult `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Data
+	}
+	search("图", 400)
+	search(strings.Repeat("图", 65), 400)
+	if result := search("图片", 200); !result.Partial || len(result.Hits) != 0 {
+		t.Fatal(result)
+	}
+	if err := store.RefreshMessageSearch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if result := search("  图片  ", 200); result.Partial || len(result.Hits) != 1 || result.Hits[0].Session != sess.ID || result.Hits[0].Sequence != item.Sequence || result.Hits[0].Snippet != "调整图片预算" {
+		t.Fatal(result)
 	}
 }

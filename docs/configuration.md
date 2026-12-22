@@ -438,11 +438,17 @@ context window. Override it for an endpoint with `params.max_request_bytes`
 Images from user messages and tool results are prepared on a request-only copy.
 Previews are at most 2048 pixels per side and 1 MiB each. Small PNGs stay
 lossless; larger previews may become JPEG. Prepared images are cached, up to
-32 MiB per provider instance. When older images exceed half of the body budget,
-they are replaced with text placeholders that keep the message and tool-result
-structure and any source path. Images from the current user turn are kept.
-Persisted history and the original files are not changed, so this also applies
-when resuming older sessions.
+32 MiB per provider instance. Half the body budget is a soft limit for images.
+When images exceed it, Zotigo replaces the oldest images in batches with
+text placeholders, aiming to leave a quarter of the image budget free for
+later calls. It keeps current-turn images, tool-result structure and source
+paths. Persisted history and original files stay unchanged.
+
+Within one running agent turn, later requests keep the last successful image
+quality and do not restore omitted images, even on a smaller retry. This
+reduces changes to the prompt prefix. Further budget pressure may still
+require another batch of omissions or lower quality. A new turn, profile
+change, history compaction or session restore starts a fresh calculation.
 
 The final request body, including tools, system text and base64 data, is checked
 before sending. An HTTP 413 triggers at most two retries with smaller images, and
@@ -508,6 +514,14 @@ Standalone sessions use the parent's working directory as the root. The
 child's working directory has no effect on this location. `wait_subagent` returns
 `report_path`. If saving fails, it returns `report_error` and the report
 remains available for paging until another round starts or the child closes.
+
+## Cross-session message search
+
+The daemon maintains a derived SQLite FTS5 file, `message-search-v1.sqlite`,
+next to `catalog.sqlite`. It uses the existing conversation text projection
+and checks for changes every 30 seconds. Initial indexing takes additional
+time and disk space. Search stays on the selected host and uses no model
+tokens. Treat this index and its SQLite side files as sensitive session data.
 
 ## Observability
 
