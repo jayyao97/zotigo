@@ -21,6 +21,7 @@ const (
 )
 
 type itemResponse struct {
+	Report             *zotigosession.DisplayReport       `json:"report,omitempty"`
 	ContextUsage       *zotigosession.DisplayContextUsage `json:"context_usage,omitempty"`
 	Retry              *protocol.RequestRetry             `json:"retry,omitempty"`
 	BeforeInputID      string                             `json:"before_input_id,omitempty"`
@@ -242,6 +243,7 @@ func buildItemsResponse(items []zotigosession.DisplayItem, query zotigosession.D
 
 func publicDisplayItem(item zotigosession.DisplayItem) itemResponse {
 	return itemResponse{
+		Report:             item.Report,
 		ContextUsage:       item.ContextUsage,
 		Retry:              item.Retry,
 		BeforeInputID:      item.BeforeInputID,

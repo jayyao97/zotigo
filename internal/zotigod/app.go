@@ -414,6 +414,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handler.handleHealth)
 	if handler.mainWake != nil {
+		mux.HandleFunc("GET /attention", handler.handleAttention)
 		mux.HandleFunc("GET /main-agent/settings", handler.handleMainSettings)
 		mux.HandleFunc("PATCH /main-agent/settings", handler.handleMainSettings)
 		mux.HandleFunc("GET /main-agent", handler.handleMainAgent)
@@ -594,9 +595,9 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	features := daemonFeatures
 	if h.mainWake != nil {
-		features = append(features, "main_agent_settings")
+		features = append(features, "main_agent_settings", "attention")
 		if h.mainEnabled() {
-			features = append(features, "main_agent")
+			features = append(features, "main_agent", "main_agent_links")
 		}
 	}
 	version, commit := buildinfo.Current()

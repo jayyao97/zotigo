@@ -118,7 +118,9 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 		return finish(false)
 	}
 
-	sent, err := h.appendMainReport(ctx, reportID, r.Summary)
+	report := reviewReport(*t)
+	report.Title = boundedToolText(strings.Join(strings.Fields(task.Goal), " "), 100)
+	sent, err := h.appendMainReport(ctx, reportID, r.Summary, report)
 	if err != nil || !sent {
 		return false, err
 	}
@@ -131,11 +133,32 @@ func hasMainReport(items []session.DisplayItem, reportID string) bool {
 	})
 }
 
+func reviewReport(t workspace.Trigger) *session.DisplayReport {
+	r := t.Review
+	report := &session.DisplayReport{Kind: "task", TaskID: r.TaskID, Version: r.Version}
+	seen := map[string]bool{}
+	for _, id := range append([]string{t.WatchSessionID}, r.Sources...) {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		link := session.ReportSource{Session: id}
+		if id == t.WatchSessionID {
+			link.Through = r.TargetSequence
+			if f := r.Followup; f != nil {
+				link.Sequence, link.Through = f.Sequence, 0
+			}
+		}
+		report.Sources = append(report.Sources, link)
+	}
+	return report
+}
+
 // Caller holds the main session operation lock.
-func (h *handler) appendMainReport(ctx context.Context, reportID, text string) (bool, error) {
+func (h *handler) appendMainReport(ctx context.Context, reportID, text string, report *session.DisplayReport) (bool, error) {
 	// The display file and the catalog have separate commits. If the daemon
 	// stopped between them, reconcile under the same lock as the append.
-	item := session.DisplayItem{ID: reportID, Type: session.DisplayItemAssistantMessage, Role: "assistant", Content: []session.DisplayContentPart{{Type: "text", Text: text}}}
+	item := session.DisplayItem{Report: report, ID: reportID, Type: session.DisplayItemAssistantMessage, Role: "assistant", Content: []session.DisplayContentPart{{Type: "text", Text: text}}}
 	alreadySent := errors.New("main report already delivered")
 	_, err := h.items.AppendItemIf(ctx, workerbase.MainSessionID, item, func(items []session.DisplayItem) error {
 		if hasMainReport(items, reportID) {

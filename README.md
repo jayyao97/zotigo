@@ -175,6 +175,11 @@ in a compatible Desktop or Web client to enable one
 persistent assistant for this daemon. It uses its own system prompt, can read
 optional memory files in its workspace and appends context changes to its
 history. It can consult recent dialogue across workspaces and dispatch work.
+Compatible clients separate proactive reports from normal replies and can
+link to the original conversation and task without another model call.
+A single request may contain several assignments. The assistant separates
+independent recipients and constraints and checks each submission. Activity
+can surface live approvals and replies even with Main Agent disabled.
 It can distinguish your direct follow-ups from delegated turns. Following up in
 another session adds context without starting a new Main Agent conversation.
 If automatic review is enabled, new replies in a delegated session can

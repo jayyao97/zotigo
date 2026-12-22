@@ -1762,6 +1762,17 @@ The optional [activity inbox](main-agent.md#activity-inbox) coalesces
 suggestions separately from delegated completion reports. It reuses
 assistant display messages. No new client event type is needed.
 
+On newer daemons, proactive assistant items may include a display-only
+`report` with `kind` (`task` or `inbox`), optional `title`, `task_id`,
+`version` and a list of `sources`. Each source has a local `session`.
+`sequence` identifies quoted follow-up evidence. `through` is a terminal
+boundary for nearby dialogue, never an exact quote. Both are optional.
+On older items, the main session ID plus a `main_report_` or `main_inbox_`
+item prefix can supply a heading only. The display log remains authoritative.
+Local Markdown anchors use `#session-<id>`, `#session-<id>/<sequence>`
+and `#task-<id>`. Resolve them only on user activation in the current host.
+No link establishes a task association, grants access or submits a command.
+
 Local user turns in Main Agent can discover active projects and workspace
 IDs through `list_runtimes`, and use `create_workspace` with `title` and
 exactly one of `project_id` or `new_project_name` to create an empty workspace.
@@ -1828,6 +1839,12 @@ attempts grouped by review session. An interrupted attempt has unknown cost.
   with newest-first versions, linked turns, event history and untrusted
   external callback text. Shared source turns and batches can appear on
   multiple cards. Use the dated usage view for aggregated totals.
+* Hosts with `main_agent_links` support `GET /main-agent?view=related&session_id=...`
+  for active local task destinations. The `tasks` dictionary contains the most
+  recent assigned revision of up to 20 goals ordered by revision creation.
+  This is an index, not the current verdict. Fetch the task view for history.
+  The response omits instructions and evidence. Opening a preview never
+  acknowledges the session or changes the watch.
 * `GET /main-agent?view=attention` returns candidates across dates. Check
   session activity (including `approval` and `input`), failed execution,
   review verdicts and `review.notification == "pending"`. Delivered or
@@ -2424,3 +2441,29 @@ transition is a multiple of 15 minutes, so each bucket belongs to exactly one
 local day. `/usage/sessions` aggregates the turns inside the requested range,
 so short ranges are cheap. Older daemons return 404. Both tables are a
 compatible catalog extension that previous binaries ignore.
+
+## Attention and references
+
+Hosts advertising `attention` support authenticated, read-only `GET /attention`.
+The result has two arrays, `links` and `pending`. The endpoint neither starts a
+turn nor changes the read cursor, approval, review or notification state.
+
+* Links describe up to 60 active-project workspace sessions in recent activity
+  order and up to 40 latest task versions when Main Agent is enabled. Each has
+  a title and either a session ID in `session` or a task ID in `task`. Session
+  links may carry `workspace`, the terminal sequence `through` and `unread`.
+  The optional `q` parameter (up to 512 bytes) filters titles and identifiers
+  before limiting and skips pending request collection. Clients should use
+  the existing paged Activity API for the full unread view.
+* Pending entries are independent of the date window. Live working sessions
+  are checked against the last 256 display events, including requests whose
+  turn started earlier. When a working session's display index is rebuilding,
+  the response sets `partial` to true and omits live requests from that
+  session until a later refresh. Other entries remain available. An approval or blocking
+  input is keyed by session, kind and request sequence. A delivered
+  needs_user decision carries the current task, version and opaque evidence
+  key. The UI may dismiss this exact decision without changing the task.
+  Silent or undelivered reviews do not generate a decision here.
+* The index omits channel sessions, private review sessions and archived
+  sources. Personal bookmarks and snooze deadlines belong to the client.
+  Neither link selection nor dismissal authorizes an action.

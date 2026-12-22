@@ -91,6 +91,28 @@ func TestMainReviewReportsAfterRestart(t *testing.T) {
 	if err != nil || len(items) != 3 || items[2].Type != session.DisplayItemAssistantMessage || projectHistoryItem(items[2], false).Text != "移动端已重新安装，版本核对通过。" || calls.Load() != 1 {
 		t.Fatalf("items=%+v calls=%d err=%v", items, calls.Load(), err)
 	}
+	report := publicDisplayItem(items[2]).Report
+	if report == nil || report.Title != main.Instruction || report.Kind != "task" || report.TaskID != batch[0].Review.TaskID || report.Version != 1 || len(report.Sources) != 1 || report.Sources[0].Session != child.SessionID || report.Sources[0].Through == 0 {
+		t.Fatalf("missing report links: %+v", report)
+	}
+	for target, want := range map[string]bool{child.SessionID: true, "other": false} {
+		w := httptest.NewRecorder()
+		h.handleMainAgent(w, httptest.NewRequest("GET", "/main-agent?view=related&session_id="+target, nil))
+		if !want {
+			if w.Code != 404 {
+				t.Fatal("exposed unrelated session", w.Code)
+			}
+			continue
+		}
+		var data struct {
+			Data struct {
+				Tasks map[string][]workspace.MainTask
+			}
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &data) != nil || (len(data.Data.Tasks[report.TaskID]) == 1) != want || strings.Contains(w.Body.String(), "instruction") {
+			t.Fatalf("related: %d %s", w.Code, w.Body.String())
+		}
+	}
 	// The SSE wake precedes the acknowledgement in the catalog.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -107,6 +129,14 @@ func TestMainReviewReportsAfterRestart(t *testing.T) {
 	h.attachMainContext(ctx, main.SessionID, &req)
 	if snapshot := referenceText(req); !strings.Contains(snapshot, "移动端已重新安装") || !strings.Contains(snapshot, `"notification":"delivered"`) {
 		t.Fatalf("next turn missed the delivered assessment: %s", snapshot)
+	}
+}
+
+func TestReviewReportKeepsBatchSourcesAndExactEvidence(t *testing.T) {
+	r := &workspace.TriggerReview{TaskID: "task_example", Version: 2, Sources: []string{"a", "b", "b"}, TargetSequence: 4, Followup: &workspace.ReviewFollowup{Sequence: 8}}
+	report := reviewReport(workspace.Trigger{Review: r, WatchSessionID: "a"})
+	if len(report.Sources) != 2 || report.Sources[0] != (session.ReportSource{Session: "a", Sequence: 8}) || report.Sources[1] != (session.ReportSource{Session: "b"}) {
+		t.Fatal(report)
 	}
 }
 

@@ -235,7 +235,24 @@ type DisplayContextCompaction struct {
 	MessagesAfter    int `json:"messages_after"`
 }
 
+// DisplayReport contains navigation hints, never an instruction or an access grant.
+type DisplayReport struct {
+	Title   string         `json:"title,omitempty"`
+	Kind    string         `json:"kind"`
+	TaskID  string         `json:"task_id,omitempty"`
+	Version int            `json:"version,omitempty"`
+	Sources []ReportSource `json:"sources,omitempty"`
+}
+
+type ReportSource struct {
+	Session string `json:"session"`
+	// Through is a terminal boundary. Sequence identifies exact quoted evidence.
+	Through  uint64 `json:"through,omitempty"`
+	Sequence uint64 `json:"sequence,omitempty"`
+}
+
 type DisplayItem struct {
+	Report *DisplayReport `json:"report,omitempty"`
 	// Legacy Codex imports could date old messages at the instant of import.
 	// New writers preserve historical dates, including during index rebuilds.
 	ActivityTimeKnown bool `json:"activity_time_known,omitempty"`

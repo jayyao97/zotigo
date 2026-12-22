@@ -230,6 +230,33 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 	var triggers []workspace.Trigger
 	var err error
 	taskSources := map[string]bool{}
+	if view == "related" {
+		target := query.Get("session_id")
+		if target == "" || target == id || len(target) > 256 {
+			writeAPIError(w, 400, "invalid target")
+			return
+		}
+		active, err := h.catalog.ContextSources(ctx, id, []string{target})
+		if err != nil {
+			writeAPIError(w, 500, "cannot check related session")
+			return
+		}
+		if !active[target] {
+			writeAPIError(w, 404, "session unavailable")
+			return
+		}
+		tasks, err := h.catalog.RelatedTasks(ctx, id, target)
+		if err != nil {
+			writeAPIError(w, 500, "cannot load related tasks")
+			return
+		}
+		related := map[string][]workspace.MainTask{}
+		for _, task := range tasks {
+			related[task.ID] = []workspace.MainTask{task}
+		}
+		writeAPIJSON(w, 200, map[string]any{"view": view, "session_id": id, "tasks": related, "events": []mainEvent{}, "turns": []any{}})
+		return
+	}
 	if view == "attention" {
 		triggers, err = h.catalog.AttentionReceipts(ctx, id)
 	} else if view == "task" {
@@ -433,12 +460,15 @@ func boardTasks(versions map[string][]workspace.MainTask, triggers []workspace.T
 // behind another input, so this is always labelled as session activity.
 func (h *handler) mainWorkerActivity(ctx context.Context, id string) string {
 	if store, ok := h.store.(*session.FileStore); ok {
-		page, _, err := store.ReadDisplayPage(ctx, id, session.DisplayPageQuery{ContentKind: session.DisplayContentEvent, Limit: 64}, session.DisplayTimeWindow{})
+		page, _, err := store.ReadDisplayPage(ctx, id, session.DisplayPageQuery{ContentKind: session.DisplayContentEvent, Limit: liveRequestEventLimit}, session.DisplayTimeWindow{})
 		if err == nil {
-			if sessionlog.HasPendingApproval(page.Items) {
-				return "approval"
+			pending := sessionlog.LivePendingRequests(page)
+			for _, p := range pending {
+				if p.Kind == "approval" {
+					return "approval"
+				}
 			}
-			if sessionlog.HasPendingHumanRequest(page.Items) {
+			if len(pending) > 0 {
 				return "input"
 			}
 		}
@@ -491,6 +521,7 @@ func (h *handler) trackMainDispatch(ctx context.Context, caller sessionToolCalle
 		return
 	}
 	h.taskReceipt(ctx, value, receipt)
+	receipt["title"] = boundedToolText(value.Title, 120)
 	receipt["review_trigger_id"] = value.ID
 	if value.State == "pending" {
 		go h.reconcileSessionWatches(context.Background(), id)

@@ -49,14 +49,33 @@ func HasPendingApproval(items []zotigosession.DisplayItem) bool {
 }
 
 func HasPendingHumanRequest(items []zotigosession.DisplayItem) bool {
+	return len(pendingRequests(items, false)) > 0
+}
+
+type PendingRequest struct {
+	Kind     string
+	Sequence uint64
+}
+
+// LivePendingRequests is for display only. A bounded event tail may contain
+// a pending request even when the start of its working turn is off the page.
+// Admission and recovery must still use the full-history open-turn check.
+func LivePendingRequests(page zotigosession.DisplayPage) []PendingRequest {
+	return pendingRequests(page.Items, page.PrevCursor != "")
+}
+
+func pendingRequests(items []zotigosession.DisplayItem, truncated bool) []PendingRequest {
 	turnID := LastOpenTurnID(items)
-	if turnID == "" {
-		return false
+	if turnID == "" && !truncated {
+		return nil
 	}
 	start := 0
 	for index, item := range items {
 		switch item.Type {
 		case zotigosession.DisplayItemTurnCompleted, zotigosession.DisplayItemTurnFailed, zotigosession.DisplayItemTurnInterrupted:
+			if turnID == "" {
+				return nil
+			}
 			start = index + 1
 		}
 	}
@@ -68,8 +87,8 @@ func HasPendingHumanRequest(items []zotigosession.DisplayItem) bool {
 			break
 		}
 	}
-	pendingApprovals := make(map[string]struct{})
-	pendingInteractions := make(map[string]struct{})
+	pendingApprovals := make(map[string]uint64)
+	pendingInteractions := make(map[string]uint64)
 	for _, item := range items[start:] {
 		if item.Approval != nil {
 			key := item.Approval.ID
@@ -78,7 +97,7 @@ func HasPendingHumanRequest(items []zotigosession.DisplayItem) bool {
 			}
 			switch item.Type {
 			case zotigosession.DisplayItemApprovalRequest:
-				pendingApprovals[key] = struct{}{}
+				pendingApprovals[key] = item.Sequence
 			case zotigosession.DisplayItemApprovalDecision:
 				delete(pendingApprovals, key)
 			}
@@ -88,12 +107,19 @@ func HasPendingHumanRequest(items []zotigosession.DisplayItem) bool {
 		}
 		switch item.Type {
 		case zotigosession.DisplayItemInteractionRequest:
-			pendingInteractions[item.Interaction.ID] = struct{}{}
+			pendingInteractions[item.Interaction.ID] = item.Sequence
 		case zotigosession.DisplayItemInteractionResponse:
 			delete(pendingInteractions, item.Interaction.ID)
 		}
 	}
-	return len(pendingApprovals) > 0 || len(pendingInteractions) > 0
+	var out []PendingRequest
+	for _, n := range pendingApprovals {
+		out = append(out, PendingRequest{"approval", n})
+	}
+	for _, n := range pendingInteractions {
+		out = append(out, PendingRequest{"input", n})
+	}
+	return out
 }
 
 func ApprovalFromItems(sessionID string, approvalID string, items []zotigosession.DisplayItem) (ApprovalRequest, bool) {
