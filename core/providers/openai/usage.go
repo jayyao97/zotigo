@@ -2,8 +2,13 @@ package openai
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/jayyao97/zotigo/core/protocol"
+	"github.com/jayyao97/zotigo/core/providers"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/packages/ssestream"
+	"github.com/openai/openai-go/v3/responses"
 )
 
 // openAIUsage maps an OpenAI-shaped usage record onto protocol.Usage.
@@ -42,4 +47,35 @@ func cacheWriteTokens(detailsJSON string) int {
 		}
 	}
 	return 0
+}
+
+// The SDK intercepts a top-level error before decoding the chunk. Recover
+// any accompanying usage so the retry policy can recognize a billed request.
+// Always surface the original error, even when the usage cannot be parsed.
+func streamErrorEvent(err error, previous *protocol.Usage) protocol.Event {
+	event := protocol.NewErrorEvent(providers.WrapIfContextLength(err))
+	event.Usage = previous
+	var failure *ssestream.StreamError
+	if errors.As(err, &failure) {
+		event.Usage = errorFrameUsage(failure.Event.Data, previous)
+	}
+	return event
+}
+
+func errorFrameUsage(data []byte, previous *protocol.Usage) *protocol.Usage {
+	var frame struct {
+		Usage json.RawMessage `json:"usage"`
+	}
+	if json.Unmarshal(data, &frame) != nil || len(frame.Usage) == 0 {
+		return previous
+	}
+	var chat openai.CompletionUsage
+	var response responses.ResponseUsage
+	if json.Unmarshal(frame.Usage, &response) == nil && (response.InputTokens > 0 || response.OutputTokens > 0) {
+		return responseUsage(&response)
+	}
+	if json.Unmarshal(frame.Usage, &chat) == nil && (chat.PromptTokens > 0 || chat.CompletionTokens > 0 || chat.TotalTokens > 0) {
+		return chatUsage(&chat)
+	}
+	return previous
 }

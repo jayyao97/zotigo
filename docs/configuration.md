@@ -251,6 +251,8 @@ sessions, dispatched work and ordinary schedules remain.
 
 ## Model profiles
 
+OpenAI Chat Completions and Responses ignore SSE comment heartbeats such as `: keepalive` before and between tokens. Malformed JSON data and provider errors still surface.
+
 ```yaml
 default_profile: gpt-5.6-sol
 profiles:
@@ -292,6 +294,7 @@ and the [Claude model overview](https://platform.claude.com/docs/en/about-claude
 
 | Field | Meaning |
 | --- | --- |
+| `display_name` | Optional label shown in model pickers. A blank label uses the profile key. Editing it keeps the default and existing sessions linked to the same key. |
 | `provider` | `openai`, `anthropic`, `gemini` or `deepseek`. OpenAI models whose IDs start with `gpt-5`, `o1`, `o3` or `o4` use the Responses API; other OpenAI models use Chat Completions. DeepSeek uses the Anthropic driver with base URL `https://api.deepseek.com/anthropic`. |
 | `model` | Provider model ID. |
 | `api_key` | Provider API key. |

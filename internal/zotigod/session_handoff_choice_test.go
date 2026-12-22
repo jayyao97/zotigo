@@ -396,3 +396,20 @@ func TestHandoffShortDirectOnly(t *testing.T) {
 		t.Fatal(stored.RuntimeHandoff)
 	}
 }
+
+func TestHandoffRevisionIgnoresProfileLabel(t *testing.T) {
+	profile := &config.ProfileConfig{Provider: "openai", Model: "one"}
+	plan := handoffPlan{globalProfile: profile}
+	plan.source.profile, plan.target.profile = profile, profile
+	current := &session.Session{}
+	revision := func() string { return plan.revision(current, nil, "nonce", "operation") }
+	before := revision()
+	profile.DisplayName = "Work"
+	if before == "" || revision() != before {
+		t.Fatal("label changed handoff revision")
+	}
+	profile.Model = "two"
+	if revision() == before {
+		t.Fatal("model change did not invalidate handoff")
+	}
+}

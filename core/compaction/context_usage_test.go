@@ -12,6 +12,7 @@ func TestContextProfileKeyOnlyTracksRequestShape(t *testing.T) {
 	profile := config.ProfileConfig{Provider: "openai", Model: "model", BaseURL: "https://example.test", ThinkingLevel: "high"}
 	key := ContextProfileKey(profile)
 	changed := profile
+	changed.DisplayName = "Friendly label"
 	changed.APIKey = "a different credential"
 	changed.ContextWindow = 512000
 	changed.Params = map[string]any{"timeout": 90, "temperature": 0.5}

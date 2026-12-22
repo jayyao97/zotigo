@@ -12,7 +12,6 @@ import (
 	"github.com/jayyao97/zotigo/core/protocol"
 	"github.com/jayyao97/zotigo/core/providers"
 	"github.com/jayyao97/zotigo/core/tools"
-	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
@@ -31,7 +30,7 @@ import (
 // ContentTypeReasoning events, text deltas become normal content, and
 // function-call-arguments delta/done feed our ToolCall stream.
 type ResponseProvider struct {
-	client          *openai.Client
+	client          responses.ResponseService
 	model           string
 	reasoningEffort string // "", "low", "medium", "high" — default for calls
 	maxOutputTokens int64
@@ -57,7 +56,7 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 	debug.Logf("openai-response stream start model=%s messages=%d tools=%d reasoning=%s",
 		p.model, len(messages), len(toolsList), effort)
 
-	stream := p.client.Responses.NewStreaming(ctx, params)
+	stream := p.client.NewStreaming(ctx, params)
 
 	ch := make(chan protocol.Event)
 	go func() {
@@ -86,7 +85,7 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 
 		finishReason := protocol.FinishReasonUnknown
 		var firstChunkAt time.Time
-		var finalUsage *responses.ResponseUsage
+		var finalUsage *protocol.Usage
 
 	streamEvents:
 		for stream.Next() {
@@ -96,6 +95,9 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 					p.model, firstChunkAt.Sub(start).Round(time.Millisecond))
 			}
 			evt := stream.Current()
+			if u := &evt.Response.Usage; u.TotalTokens > 0 || u.InputTokens > 0 || u.OutputTokens > 0 {
+				finalUsage = responseUsage(u)
+			}
 
 			switch evt.Type {
 
@@ -272,18 +274,15 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 
 			case "response.completed":
 				finishReason = mapResponseCompletedReason(&evt.Response)
-				if evt.Response.Usage.TotalTokens > 0 {
-					u := evt.Response.Usage
-					finalUsage = &u
-				}
 				// The terminal event includes final usage. Do not ask the SDK to
 				// parse proxy trailers after a completed response.
 				break streamEvents
 
 			case "response.incomplete":
 				finishReason = protocol.FinishReasonLength
-				u := evt.Response.Usage
-				finalUsage = &u
+				if finalUsage == nil {
+					finalUsage = responseUsage(&evt.Response.Usage)
+				}
 				break streamEvents
 
 			case "response.failed", "error":
@@ -302,7 +301,10 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 				// failures: for gpt-5/o-series the Responses API surfaces
 				// these via response.failed events, not via stream.Err()
 				// at the bottom of the loop.
-				ch <- protocol.NewErrorEvent(providers.WrapIfContextLength(&responseStreamError{Msg: msg, Code: code}))
+				event := protocol.NewErrorEvent(providers.WrapIfContextLength(&responseStreamError{Msg: msg, Code: code}))
+				// Metered failures must not be retried, even before the first delta.
+				event.Usage = errorFrameUsage([]byte(evt.RawJSON()), finalUsage)
+				ch <- event
 				return
 			}
 		}
@@ -310,13 +312,14 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 		if err := stream.Err(); err != nil {
 			debug.Logf("openai-response stream err model=%s duration=%s err=%v",
 				p.model, time.Since(start).Round(time.Millisecond), err)
-			ch <- protocol.NewErrorEvent(providers.WrapIfContextLength(err))
+			ch <- streamErrorEvent(err, finalUsage)
 			return
 		}
 
 		if finishReason == protocol.FinishReasonUnknown {
 			event := protocol.NewErrorEvent(fmt.Errorf("response stream ended before a terminal event"))
 			event.MissingTerminal = true
+			event.Usage = finalUsage
 			ch <- event
 			return
 		}
@@ -342,20 +345,23 @@ func (p *ResponseProvider) StreamChat(ctx context.Context, messages []protocol.M
 		}
 
 		finishEvt := protocol.NewFinishEvent(finishReason)
-		if finalUsage != nil {
-			finishEvt.Usage = openAIUsage(finalUsage.InputTokens, finalUsage.InputTokensDetails.CachedTokens,
-				finalUsage.OutputTokens, finalUsage.TotalTokens, finalUsage.InputTokensDetails.RawJSON())
-			if details := finalUsage.OutputTokensDetails; details.JSON.ReasoningTokens.Valid() {
-				count := int(details.ReasoningTokens)
-				finishEvt.Usage.ReasoningTokens = &count
-			}
-		}
+		finishEvt.Usage = finalUsage
 		debug.Logf("openai-response stream end model=%s duration=%s finish=%s",
 			p.model, time.Since(start).Round(time.Millisecond), finishReason)
 		ch <- finishEvt
 	}()
 
 	return ch, nil
+}
+
+func responseUsage(u *responses.ResponseUsage) *protocol.Usage {
+	usage := openAIUsage(u.InputTokens, u.InputTokensDetails.CachedTokens,
+		u.OutputTokens, u.TotalTokens, u.InputTokensDetails.RawJSON())
+	if details := u.OutputTokensDetails; details.JSON.ReasoningTokens.Valid() {
+		count := int(details.ReasoningTokens)
+		usage.ReasoningTokens = &count
+	}
+	return usage
 }
 
 // mapResponseCompletedReason inspects the terminal Response to classify

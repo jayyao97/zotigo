@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gofrs/flock"
 	"gopkg.in/yaml.v3"
@@ -23,16 +25,17 @@ var ErrSearchAPIKeyRequired = errors.New("search requires an API key")
 // ModelSettingsProfile is a redacted projection of fields editable by clients.
 // Provider-specific fields not represented here remain untouched in YAML.
 type ModelSettingsProfile struct {
-	Name                   string `json:"name"`
-	Provider               string `json:"provider"`
-	Model                  string `json:"model"`
-	BaseURL                string `json:"base_url"`
-	ThinkingLevel          string `json:"thinking_level"`
-	ContextWindow          int    `json:"context_window"`
-	MaxOutputTokens        *int64 `json:"max_output_tokens"`
-	Mode                   string `json:"mode"`
-	HasAPIKey              bool   `json:"has_api_key"`
-	DefaultMaxOutputTokens *int64 `json:"default_max_output_tokens,omitempty"`
+	DisplayName            *string `json:"display_name,omitempty"` // omitted on writes by older clients
+	Name                   string  `json:"name"`
+	Provider               string  `json:"provider"`
+	Model                  string  `json:"model"`
+	BaseURL                string  `json:"base_url"`
+	ThinkingLevel          string  `json:"thinking_level"`
+	ContextWindow          int     `json:"context_window"`
+	MaxOutputTokens        *int64  `json:"max_output_tokens"`
+	Mode                   string  `json:"mode"`
+	HasAPIKey              bool    `json:"has_api_key"`
+	DefaultMaxOutputTokens *int64  `json:"default_max_output_tokens,omitempty"`
 }
 
 type ModelSettingsDefaults struct {
@@ -53,11 +56,12 @@ type SearchSettingsChange struct {
 }
 
 type ModelSettings struct {
-	Search         SearchSettings         `json:"web_search"`
-	Defaults       ModelSettingsDefaults  `json:"defaults"`
-	Revision       string                 `json:"revision"`
-	DefaultProfile string                 `json:"default_profile"`
-	Profiles       []ModelSettingsProfile `json:"profiles"`
+	SupportsDisplayName bool                   `json:"supports_display_name"`
+	Search              SearchSettings         `json:"web_search"`
+	Defaults            ModelSettingsDefaults  `json:"defaults"`
+	Revision            string                 `json:"revision"`
+	DefaultProfile      string                 `json:"default_profile"`
+	Profiles            []ModelSettingsProfile `json:"profiles"`
 }
 
 type ModelSettingsChange struct {
@@ -248,6 +252,9 @@ func validateModelEdit(before, after []byte, change ModelSettingsChange) error {
 					for _, key := range []string{"provider", "model", "base_url", "thinking_level", "context_window", "max_output_tokens"} {
 						delete(profile, key)
 					}
+					if change.Profile.DisplayName != nil {
+						delete(profile, "display_name")
+					}
 					if change.APIKey != nil {
 						delete(profile, "api_key")
 					}
@@ -290,7 +297,7 @@ func projectModelSettings(document *yaml.Node, data []byte) (ModelSettings, erro
 	if err := document.Decode(&cfg); err != nil {
 		return ModelSettings{}, errors.New("invalid model configuration")
 	}
-	out := ModelSettings{Search: SearchSettings{Provider: cfg.Tools.Web.SearchProvider, HasTavilyKey: cfg.Tools.Web.TavilyAPIKey != "", HasDeepSeekKey: cfg.Tools.Web.DeepSeekAPIKey != ""}, Defaults: ModelSettingsDefaults{ContextWindow: DefaultContextWindow, MaxOutputTokens: DefaultMaxOutputTokens}, Revision: modelSettingsRevision(data), DefaultProfile: cfg.DefaultProfile, Profiles: []ModelSettingsProfile{}}
+	out := ModelSettings{SupportsDisplayName: true, Search: SearchSettings{Provider: cfg.Tools.Web.SearchProvider, HasTavilyKey: cfg.Tools.Web.TavilyAPIKey != "", HasDeepSeekKey: cfg.Tools.Web.DeepSeekAPIKey != ""}, Defaults: ModelSettingsDefaults{ContextWindow: DefaultContextWindow, MaxOutputTokens: DefaultMaxOutputTokens}, Revision: modelSettingsRevision(data), DefaultProfile: cfg.DefaultProfile, Profiles: []ModelSettingsProfile{}}
 	for name, p := range cfg.Profiles {
 		mode, _ := p.Params["mode"].(string)
 		fallback := p
@@ -299,7 +306,8 @@ func projectModelSettings(document *yaml.Node, data []byte) (ModelSettings, erro
 		if value, err := fallback.EffectiveMaxOutputTokens(); err == nil {
 			defaultOutput = &value
 		}
-		out.Profiles = append(out.Profiles, ModelSettingsProfile{Name: name, Provider: p.Provider, Model: p.Model, BaseURL: p.BaseURL, ThinkingLevel: p.ThinkingLevel, ContextWindow: p.ContextWindow, MaxOutputTokens: p.MaxOutputTokens, Mode: mode, HasAPIKey: p.APIKey != "", DefaultMaxOutputTokens: defaultOutput})
+		label := p.ProfileLabel(name)
+		out.Profiles = append(out.Profiles, ModelSettingsProfile{Name: name, DisplayName: &label, Provider: p.Provider, Model: p.Model, BaseURL: p.BaseURL, ThinkingLevel: p.ThinkingLevel, ContextWindow: p.ContextWindow, MaxOutputTokens: p.MaxOutputTokens, Mode: mode, HasAPIKey: p.APIKey != "", DefaultMaxOutputTokens: defaultOutput})
 	}
 	sort.Slice(out.Profiles, func(i, j int) bool { return out.Profiles[i].Name < out.Profiles[j].Name })
 	return out, nil
@@ -351,6 +359,9 @@ func (m *Manager) ModelTestProfile(change ModelSettingsChange) (ProfileConfig, e
 }
 
 func ValidateModelSettingsProfile(p ModelSettingsProfile) error {
+	if p.DisplayName != nil && (utf8.RuneCountInString(*p.DisplayName) > 128 || strings.IndexFunc(*p.DisplayName, unicode.IsControl) >= 0) {
+		return errors.New("display name must be at most 128 characters without control characters")
+	}
 	if !modelProfileName.MatchString(p.Name) {
 		return errors.New("profile name must use lowercase letters, digits, dots, hyphens or underscores (1-64 characters)")
 	}
@@ -504,6 +515,14 @@ func (m *Manager) UpdateModelSettings(change ModelSettingsChange) (ModelSettings
 		}
 		p := change.Profile
 		previous := cfg.Profiles[name]
+		displayName := previous.DisplayName
+		if p.DisplayName != nil {
+			displayName = strings.TrimSpace(*p.DisplayName)
+			// Do not materialize the default label when editing unrelated settings.
+			if displayName == name {
+				displayName = ""
+			}
+		}
 		apiKey := previous.APIKey
 		if change.APIKey != nil {
 			apiKey = *change.APIKey
@@ -514,6 +533,7 @@ func (m *Manager) UpdateModelSettings(change ModelSettingsChange) (ModelSettings
 			key             string
 			value, previous any
 		}{
+			{"display_name", displayName, previous.DisplayName},
 			{"provider", p.Provider, previous.Provider},
 			{"model", p.Model, previous.Model},
 			{"api_key", apiKey, previous.APIKey},

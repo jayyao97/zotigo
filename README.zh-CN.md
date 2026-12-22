@@ -37,7 +37,7 @@ Zotigo 是一个用 Go 编写的编码 Agent。本地会话服务 `zotigod` 负�
 
 ## 功能
 
-- 模型提供商：OpenAI、Anthropic、Google Gemini 和 DeepSeek，可按会话切换。
+- 模型提供商：OpenAI、Anthropic、Google Gemini 和 DeepSeek，可按会话切换。OpenAI 流式响应支持代理发送的 SSE 注释心跳。
   会话也可以使用你的 Codex 登录，运行在 Codex app-server 上。
   工具历史会显示 Codex 原生子代理的调用及其完成或中断状态。
   网页搜索、打开网页等 Codex 活动也会显示在同一条时间线上。
@@ -95,6 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/jayyao97/zotigo/master/install.sh |
 default_profile: sonnet
 profiles:
   sonnet:
+    display_name: Sonnet       # 可选，默认为配置键 sonnet
     provider: anthropic        # openai | anthropic | gemini | deepseek
     model: claude-sonnet-5
     api_key: sk-ant-...

@@ -147,3 +147,55 @@ func TestModelConnectionDrainsProviderOnSuccessAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestModelDisplayName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := newTestHandler()
+	request := func(method, url, body string, status int) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, url, strings.NewReader(body)))
+		if rec.Code != status {
+			t.Fatalf("%s %s: %d %s", method, url, rec.Code, rec.Body.String())
+		}
+		var reply struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply.Data
+	}
+	const path = "/config/models"
+	current := request("GET", path, "", 200)
+	if current["supports_display_name"] != true {
+		t.Fatal("empty catalog must advertise display name support")
+	}
+	update := func(action, model, extra string, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"revision":%q,"action":%q,"profile":{"name":"main","model":%q,"provider":"anthropic"%s}}`, current["revision"], action, model, extra)
+		result := request("PUT", path, body, status)
+		if status == 200 {
+			current = result
+		}
+	}
+	check := func(label, model string) {
+		t.Helper()
+		for _, data := range []map[string]any{current, request("GET", "/config/profiles?scope=global", "", 200)} {
+			profiles := data["profiles"].([]any)
+			p := profiles[0].(map[string]any)
+			if len(profiles) != 1 || data["default_profile"] != "main" || p["name"] != "main" || p["display_name"] != label || p["model"] != model {
+				t.Fatalf("wrong profile: %v", data)
+			}
+		}
+	}
+	update("create", "old", "", 200)
+	check("main", "old")
+	update("save", "old", `,"display_name":"  工作模型  "`, 200)
+	check("工作模型", "old")
+	update("save", "new", "", 200) // Older clients omit the field.
+	check("工作模型", "new")
+	update("save", "new", `,"display_name":"bad\nname"`, 400)
+	update("save", "new", `,"display_name":""`, 200)
+	check("main", "new")
+}

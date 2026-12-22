@@ -61,10 +61,11 @@ func (c LangfuseConfig) IsEnabled() bool {
 // ProfileConfig defines a specific configuration for an AI model usage.
 // It maps a user-defined name (e.g., "code-buddy") to a provider implementation (e.g., "openai").
 type ProfileConfig struct {
-	Provider string `mapstructure:"provider" yaml:"provider"` // e.g. "openai", "anthropic"
-	Model    string `mapstructure:"model" yaml:"model"`       // e.g. "gpt-5.6-sol"
-	APIKey   string `mapstructure:"api_key" yaml:"api_key"`
-	BaseURL  string `mapstructure:"base_url,omitempty" yaml:"base_url,omitempty"`
+	DisplayName string `mapstructure:"display_name,omitempty" yaml:"display_name,omitempty" json:"-"` // Display metadata is excluded from runtime revisions.
+	Provider    string `mapstructure:"provider" yaml:"provider"`                                      // e.g. "openai", "anthropic"
+	Model       string `mapstructure:"model" yaml:"model"`                                            // e.g. "gpt-5.6-sol"
+	APIKey      string `mapstructure:"api_key" yaml:"api_key"`
+	BaseURL     string `mapstructure:"base_url,omitempty" yaml:"base_url,omitempty"`
 
 	// ThinkingLevel selects the provider's thinking/reasoning mode.
 	// Values: "" (provider default), "disabled" (Anthropic only),
@@ -92,6 +93,14 @@ type ProfileConfig struct {
 
 	// Additional provider-specific params can be added here or in a generic map
 	Params map[string]any `mapstructure:"params,omitempty" yaml:"params,omitempty"`
+}
+
+// ProfileLabel is for presentation only. References always use the profile map key.
+func (c ProfileConfig) ProfileLabel(name string) string {
+	if label := strings.TrimSpace(c.DisplayName); label != "" {
+		return label
+	}
+	return name
 }
 
 // EffectiveMaxOutputTokens resolves the native runtime output limit. Gemini's

@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jayyao97/zotigo/core/debug"
@@ -14,7 +15,7 @@ import (
 )
 
 type ChatProvider struct {
-	client          *openai.Client
+	client          openai.ChatCompletionService
 	model           string
 	reasoningEffort string // "", "low", "medium", "high" — default for calls
 	maxOutputTokens int64
@@ -41,7 +42,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 	start := time.Now()
 	debug.Logf("openai stream start model=%s messages=%d tools=%d reasoning=%s", p.model, len(messages), len(toolsList), effort)
 
-	stream := p.client.Chat.Completions.NewStreaming(ctx, params)
+	stream := p.client.NewStreaming(ctx, params)
 
 	ch := make(chan protocol.Event)
 
@@ -52,6 +53,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		acc := openai.ChatCompletionAccumulator{}
 
 		contentStarted := false
+		hasOutput := false
 		contentIndex := 0
 		var finishReason string
 		var lastUsage *openai.CompletionUsage
@@ -68,7 +70,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 			// The final chunk (with empty choices) carries full usage including
 			// PromptTokensDetails. The SDK accumulator doesn't accumulate nested
 			// detail fields, so we capture the raw usage from the last chunk.
-			if chunk.Usage.TotalTokens > 0 {
+			if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
 				u := chunk.Usage
 				lastUsage = &u
 			}
@@ -91,6 +93,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 
 				// 2. Content Delta
 				if delta.Content != "" {
+					hasOutput = true
 					contentStarted = true
 					ch <- protocol.Event{
 						Type:             protocol.EventTypeContentDelta,
@@ -118,6 +121,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 				// 4. Accumulated Full Objects (End Events)
 				// Must be handled BEFORE FinishReason
 				if tool, ok := acc.JustFinishedToolCall(); ok {
+					hasOutput = true
 					idx := int(tool.Index)
 
 					ptc := &protocol.ToolCall{
@@ -165,7 +169,17 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 
 		if err := stream.Err(); err != nil {
 			debug.Logf("openai stream error model=%s duration=%s err=%v", p.model, time.Since(start).Round(time.Millisecond), err)
-			ch <- protocol.NewErrorEvent(providers.WrapIfContextLength(err))
+			ch <- streamErrorEvent(err, chatUsage(lastUsage))
+			return
+		}
+
+		// A comment-only stream has no model result. A synthetic empty finish
+		// could trigger another generation in the caller.
+		if !hasOutput && finishReason == "" {
+			event := protocol.NewErrorEvent(errors.New("chat stream ended before a terminal event"))
+			event.MissingTerminal = true
+			event.Usage = chatUsage(lastUsage)
+			ch <- event
 			return
 		}
 
@@ -173,14 +187,7 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 		reason := mapFinishReason(finishReason)
 		finishEvt := protocol.NewFinishEvent(reason)
 		finishEvt.MissingTerminal = finishReason == ""
-		if lastUsage != nil {
-			finishEvt.Usage = openAIUsage(lastUsage.PromptTokens, lastUsage.PromptTokensDetails.CachedTokens,
-				lastUsage.CompletionTokens, lastUsage.TotalTokens, lastUsage.PromptTokensDetails.RawJSON())
-			if details := lastUsage.CompletionTokensDetails; details.JSON.ReasoningTokens.Valid() {
-				count := int(details.ReasoningTokens)
-				finishEvt.Usage.ReasoningTokens = &count
-			}
-		}
+		finishEvt.Usage = chatUsage(lastUsage)
 		debug.Logf(
 			"openai stream end model=%s duration=%s finish=%s usage_in=%d usage_out=%d usage_total=%d",
 			p.model,
@@ -209,6 +216,19 @@ func (p *ChatProvider) StreamChat(ctx context.Context, messages []protocol.Messa
 	}()
 
 	return ch, nil
+}
+
+func chatUsage(u *openai.CompletionUsage) *protocol.Usage {
+	if u == nil {
+		return nil
+	}
+	usage := openAIUsage(u.PromptTokens, u.PromptTokensDetails.CachedTokens,
+		u.CompletionTokens, u.TotalTokens, u.PromptTokensDetails.RawJSON())
+	if details := u.CompletionTokensDetails; details.JSON.ReasoningTokens.Valid() {
+		count := int(details.ReasoningTokens)
+		usage.ReasoningTokens = &count
+	}
+	return usage
 }
 
 // reasoningDeltaKeys enumerates the non-standard JSON keys different
