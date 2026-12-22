@@ -17,7 +17,7 @@ type turnUsageRecorder interface {
 // the live turn end only, never while history is replayed, so old sessions
 // are not backfilled. Statistics must not affect the turn, so failures are
 // logged rather than returned.
-func RecordTurnUsage(store zotigosession.Store, sessionID, runtime, turnID, status, model string, requestContext *protocol.RequestContext, usage protocol.Usage) {
+func RecordTurnUsage(store zotigosession.Store, sessionID, runtime, turnID, status, model, profile string, requestContext *protocol.RequestContext, usage protocol.Usage, parts ...zotigosession.ProfileUsage) {
 	recorder, ok := store.(turnUsageRecorder)
 	if !ok || turnID == "" {
 		return
@@ -26,7 +26,7 @@ func RecordTurnUsage(store zotigosession.Store, sessionID, runtime, turnID, stat
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := recorder.RecordTurnUsage(ctx, zotigosession.TurnUsageRecord{
-		SessionID: sessionID, TurnID: turnID, Runtime: runtime, Model: model, Status: status,
+		SessionID: sessionID, TurnID: turnID, Runtime: runtime, Model: model, ProfileName: profile, Parts: parts, Status: status,
 		Channel: zotigosession.IsChannelRequest(requestContext), CompletedAt: time.Now().UTC(), Usage: usage,
 	})
 	if err != nil {

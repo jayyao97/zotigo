@@ -322,3 +322,27 @@ func TestAutoTitleExtensionKeepsExistingTitles(t *testing.T) {
 		t.Fatalf("title after downgrade = %q %v", title, err)
 	}
 }
+
+func TestProfileExtensionLeavesOldUsageUntouched(t *testing.T) {
+	ctx := context.Background()
+	db := testDatabase(t, t.TempDir())
+	if err := Migrate(ctx, db, 15); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateExtensions(ctx, db, 14); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, `INSERT INTO turn_usage VALUES ('s','t','zotigo','shared','completed',0,0,7,0,0,0,7);
+ INSERT INTO turn_usage_buckets VALUES(0,'shared','zotigo',0,1,7,0,0,0,7);
+ CREATE TRIGGER no_touch BEFORE UPDATE ON turn_usage BEGIN SELECT RAISE(ABORT,'unexpected rewrite'); END;`)
+	if err := ensureExtensions(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM turn_usage_profiles)+(SELECT COUNT(*) FROM turn_usage_profile_buckets)+COUNT(profile_name) FROM turn_usage`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected attribution %d %v", count, err)
+	}
+	if err := migrateExtensions(ctx, db, 14); err != nil {
+		t.Fatal(err)
+	}
+}

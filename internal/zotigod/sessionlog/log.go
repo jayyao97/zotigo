@@ -31,6 +31,7 @@ type Log struct {
 	turnUsage       protocol.Usage
 	hasChildren     bool
 	childUsage      protocol.Usage
+	childProfiles   []zotigosession.ProfileUsage
 	runUsage        protocol.Usage
 	terminalID      string
 	terminal        string
@@ -73,6 +74,7 @@ func (l *Log) startTurn(ctx context.Context, runtime *zotigosession.DisplayRunti
 	l.turnUsage = protocol.Usage{}
 	l.hasChildren = false
 	l.childUsage = protocol.Usage{}
+	l.childProfiles = nil
 	l.runUsage = protocol.Usage{}
 	l.turnID = fmt.Sprintf("turn_%d", l.turnStarted.UnixNano())
 	l.terminalID = ""
@@ -786,12 +788,18 @@ func (l *Log) HasToolCallWaiter(toolCallID string) bool {
 // ManagedChildUsage counts the last usage snapshot for each child round,
 // regardless of how often the parent polled or paged its report.
 func ManagedChildUsage(source ItemSource, sessionID, turnID string) protocol.Usage {
+	total, _ := ManagedChildBreakdown(source, sessionID, turnID)
+	return total
+}
+
+func ManagedChildBreakdown(source ItemSource, sessionID, turnID string) (protocol.Usage, []zotigosession.ProfileUsage) {
+	var parts []zotigosession.ProfileUsage
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	items, _, err := source.LoadItems(ctx, sessionID)
 	if err != nil {
 		log.Printf("load subagent usage session=%s turn=%s: %v", sessionID, turnID, err)
-		return protocol.Usage{}
+		return protocol.Usage{}, nil
 	}
 	seen := make(map[string]bool)
 	var usage protocol.Usage
@@ -799,29 +807,30 @@ func ManagedChildUsage(source ItemSource, sessionID, turnID string) protocol.Usa
 		item := items[i]
 		if item.Type == zotigosession.DisplayItemTurnStarted {
 			if item.Turn != nil && item.Turn.ID == turnID {
-				return usage.Normalized()
+				return usage.Normalized(), parts
 			}
 			break
 		}
 		if child := item.Subagent; child != nil && child.Usage != nil && !seen[child.ToolCallID] {
 			seen[child.ToolCallID] = true
 			usage = usage.Add(*child.Usage)
+			parts = append(parts, zotigosession.ProfileUsage{Runtime: child.AgentType, Model: child.Model, ProfileName: child.ProfileName, Usage: *child.Usage})
 		}
 	}
-	return protocol.Usage{}
+	return protocol.Usage{}, nil
 }
 
 func (l *Log) finalUsageLocked() protocol.Usage {
 	if l.hasChildren {
-		l.childUsage = ManagedChildUsage(l.Items, l.sessionID, l.turnID)
+		l.childUsage, l.childProfiles = ManagedChildBreakdown(l.Items, l.sessionID, l.turnID)
 	}
 	return l.turnUsage.Add(l.runUsage).Add(l.childUsage).Normalized()
 }
 
-func (l *Log) ManagedUsage() protocol.Usage {
+func (l *Log) ManagedUsage() (protocol.Usage, []zotigosession.ProfileUsage) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.childUsage
+	return l.childUsage, l.childProfiles
 }
 
 // RecordGeneration tracks observed costs without copying prompts or results.

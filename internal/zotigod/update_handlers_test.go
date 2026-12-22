@@ -119,3 +119,32 @@ func TestUpdateDrainWaitsForDetachedChildAndUnreadReport(t *testing.T) {
 	g.mu.Unlock()
 	check("true")
 }
+
+func TestUpdateBranchChannelAndStaleCandidate(t *testing.T) {
+	manager := testUpdater(t)
+	state := filepath.Join(manager.Prefix, "updates", "daemon", "status.json")
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{updater: manager}
+	post := func(body string, code int, contains string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.handleUpdates(rec, httptest.NewRequest("POST", "/updates", strings.NewReader(body)))
+		if rec.Code != code || !strings.Contains(rec.Body.String(), contains) {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	post(`{"action":"channel","channel":"branch:topic/setup"}`, 200, `"branch_updates":true`)
+	post(`{"action":"channel","channel":"branch:../../other"}`, 409, "invalid update channel")
+	current, err := manager.Status()
+	if err != nil || current.Channel != "branch:topic/setup" || current.Target != nil {
+		t.Fatalf("unexpected mutation %+v %v", current, err)
+	}
+	if err = os.WriteFile(state, []byte(`{"channel":"branch:topic/setup","phase":"idle","target":{"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":"1.0.0"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	post(`{"action":"prepare"}`, 409, "target changed")
+	post(`{"action":"prepare","expected_commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`, 409, "target changed")
+	post(`{"action":"channel","channel":"development"}`, 200, `"channel":"development"`)
+}

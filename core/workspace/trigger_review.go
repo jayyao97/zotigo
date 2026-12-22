@@ -24,6 +24,7 @@ type ReviewAttempt struct {
 // TriggerReview lives in the trigger receipt. Firing either queues a normal
 // input or makes the receipt itself ready for review, in the same transaction.
 type TriggerReview struct {
+	ProfileName string `json:"-"` // Live attribution only, never recovered from a receipt.
 	// Keep the original execution and review identities for attribution.
 	// BoardAt is the last applied update within the selected date window.
 	Followup *ReviewFollowup `json:"followup,omitempty"`

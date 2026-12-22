@@ -773,8 +773,8 @@ func TestMainAgentDistinctMessagesToBusySession(t *testing.T) {
 	if watches[0].Review.TaskID == watches[1].Review.TaskID {
 		t.Fatal("independent submissions shared a task")
 	}
-	links, err := h.catalog.RelatedTasks(ctx, main.SessionID, target.SessionID)
-	if err != nil || len(links) != 2 {
+	links, total, err := h.catalog.RelatedTasks(ctx, main.SessionID, target.SessionID, "open", 5, 0)
+	if err != nil || total != 2 || len(links) != 2 {
 		t.Fatal(links, err)
 	}
 }

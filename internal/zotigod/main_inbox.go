@@ -215,7 +215,7 @@ func (h *handler) processInbox(ctx context.Context, now time.Time) (bool, error)
 		if result.Error != "" {
 			status = "failed"
 		}
-		workerbase.RecordTurnUsage(h.store, main.ID, result.Runtime, id, status, result.Model, nil, *result.Usage)
+		workerbase.RecordTurnUsage(h.store, main.ID, result.Runtime, id, status, result.Model, result.ProfileName, nil, *result.Usage)
 	}
 	return true, err
 }

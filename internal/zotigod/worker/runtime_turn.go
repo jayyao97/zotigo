@@ -181,6 +181,10 @@ func (r *Runtime) startMessageTurnWithContext(ctx context.Context, commandID str
 		_ = r.notifyWorking(ctx)
 	}
 	usageBefore := r.agent.CumulativeUsage()
+	var parts []zotigosession.ProfileUsage
+	turnCtx = r.agent.WithProviderUsage(turnCtx, func(name string, usage protocol.Usage) {
+		parts = append(parts, zotigosession.ProfileUsage{Runtime: "zotigo", ProfileName: name, Usage: usage})
+	})
 	workerbase.DispatchTurnStartHook(r.hooks, r.sessionID, "zotigo", r.workDir, turnID, model)
 	workerbase.DispatchUserPromptSubmitHook(r.hooks, r.sessionID, "zotigo", r.workDir, turnID, command.Text)
 	go func() {
@@ -208,9 +212,10 @@ func (r *Runtime) startMessageTurnWithContext(ctx context.Context, commandID str
 			if !terminal {
 				r.fail(fmt.Errorf("terminal display state missing for turn %s", turnID))
 			} else {
-				turnUsage := workerbase.TurnUsageDelta(usageBefore, snapshot.CumulativeUsage).Add(r.display.ManagedUsage())
+				childUsage, children := r.display.ManagedUsage()
+				turnUsage := workerbase.TurnUsageDelta(usageBefore, snapshot.CumulativeUsage).Add(childUsage)
 				workerbase.DispatchTurnEndHook(r.hooks, r.sessionID, "zotigo", r.workDir, turnID, status, model, turnUsage)
-				workerbase.RecordTurnUsage(r.store, r.sessionID, "zotigo", turnID, status, model, command.RequestContext, turnUsage)
+				workerbase.RecordTurnUsage(r.store, r.sessionID, "zotigo", turnID, status, model, "", command.RequestContext, turnUsage, append(parts, children...)...)
 			}
 		}
 		sequence := r.turnSequence()

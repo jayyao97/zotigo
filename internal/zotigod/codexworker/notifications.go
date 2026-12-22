@@ -314,7 +314,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 		if err := r.finishPendingTools(ctx); err != nil {
 			return err
 		}
-		r.addChildUsage()
+		parts := r.addChildUsage()
 		usage := r.turnUsage.Normalized()
 		var usagePointer *protocol.Usage
 		if usage != (protocol.Usage{}) {
@@ -333,7 +333,7 @@ func (r *Runtime) HandleNotification(ctx context.Context, message codexapp.Messa
 			r.mainState = nil
 		}
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, r.activeTurnID, status, r.turnModel, r.turnUsage)
-		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", r.activeTurnID, status, r.turnModel, r.activeRequestContext, r.turnUsage)
+		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", r.activeTurnID, status, r.turnModel, "", r.activeRequestContext, r.turnUsage, parts...)
 		if len(r.subagentCalls.active) != 0 {
 			if r.lateSubagents == nil {
 				r.lateSubagents = make(map[string]subagentCalls)

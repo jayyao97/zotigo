@@ -264,9 +264,10 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 					if evt.Usage != nil {
 						// Failed requests have no assistant history entry, but their
 						// reported usage still belongs in turn events and hook snapshots.
-						runUsage = runUsage.Add(*evt.Usage).Normalized()
+						a.observeProviderUsage(ctx, profileName, evt.Usage)
+						runUsage = runUsage.Add(evt.Usage.Normalized()).Normalized()
 						a.mu.Lock()
-						a.cumulativeUsage = a.cumulativeUsage.Add(*evt.Usage).Normalized()
+						a.cumulativeUsage = a.cumulativeUsage.Add(evt.Usage.Normalized()).Normalized()
 						a.mu.Unlock()
 					}
 					if errors.Is(evt.Error, providers.ErrContextLengthExceeded) &&
@@ -463,6 +464,9 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 			steeringPending := len(a.pendingTurnUser) > 0
 			contextUsage = a.contextUsageLocked(contextInput)
 			a.mu.Unlock()
+			if err == nil {
+				a.observeProviderUsage(ctx, profileName, providerUsage)
+			}
 			if err != nil {
 				turnErr = fmt.Errorf("record assistant history: %w", err)
 				outCh <- withUsage(protocol.NewErrorEvent(turnErr))
@@ -694,4 +698,21 @@ func (a *Agent) tryReactiveRecover(ctx context.Context, err error, retries *int,
 		},
 	}
 	return true
+}
+
+type providerUsageKey struct{ agent *Agent }
+
+// WithProviderUsage scopes the observer to this agent and logical turn, including
+// approval resumes. A child using the same context cannot charge its parent.
+func (a *Agent) WithProviderUsage(ctx context.Context, observe func(string, protocol.Usage)) context.Context {
+	return context.WithValue(ctx, providerUsageKey{a}, observe)
+}
+
+func (a *Agent) observeProviderUsage(ctx context.Context, name string, u *protocol.Usage) {
+	if u == nil {
+		return
+	}
+	if observe, _ := ctx.Value(providerUsageKey{a}).(func(string, protocol.Usage)); observe != nil {
+		observe(name, u.Normalized())
+	}
 }

@@ -1422,10 +1422,12 @@ worker credentials are not accepted.
 `affected_background_tasks`: `[{ "session_id", "session_title"?, "item_id" }]`, the
 Codex commands still running after their turn. Restarting the Daemon ends them.
 
-`POST /updates` accepts `{ "action": "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development", "interrupt_background_tasks"?: boolean }`.
+`POST /updates` accepts `{ "action": "branches" | "check" | "channel" | "prepare" | "apply" | "cancel", "channel"?: "stable" | "development" | "branch:<name>" | "paired:<UI branch>", "expected_commit"?: string, "interrupt_background_tasks"?: boolean }`.
 While any background command is running, `apply` returns 409 with code
 `background_tasks_active` unless `interrupt_background_tasks` is `true`; re-read
 `GET /updates` for the current list to confirm. `prepare` is never blocked.
+When `branch_updates` is true, `branches` returns a transient `branches` array of supported official branch names. Use `branch:<name>` to follow a daemon branch or `paired:<name>` to follow an official UI branch's full daemon pin. Names use up to 200 ASCII letters, digits, underscores, slashes, dots and hyphens, starting with a letter, digit or underscore. Invalid ref components and HEAD are excluded. `checked_ref` is the resolved branch head. For a paired daemon, `daemon_commit` is the pinned daemon revision. `branch_build` identifies an installed branch build. Both `prepare` and `apply` on branch channels require `expected_commit` matching the checked target SHA, never a caller-selected build. A mismatch returns 409. No update is applied by changing a channel or checking it.
+
 The `channel` field is required only for the channel action. Changing it never installs a release.
 Prepare and apply return after submitting an independent update job; poll GET for its outcome.
 Cancel requests cancellation while waiting for idle, before activation begins.
@@ -1841,7 +1843,14 @@ attempts grouped by review session. An interrupted attempt has unknown cost.
   multiple cards. Use the dated usage view for aggregated totals.
 * Hosts with `main_agent_links` support `GET /main-agent?view=related&session_id=...`
   for active local task destinations. The `tasks` dictionary contains the most
-  recent assigned revision of up to 20 goals ordered by revision creation.
+  recent revision assigned to this session per task, ordered by revision
+  creation descending then task ID. Optional query parameters are `filter`
+  (`open`, `ended`, default `all`), `limit` (1–20, default 20) and `offset`
+  (zero-based). `related_total` counts matching tasks before pagination.
+  Each revision has a session-specific `related_status`. Open includes
+  `progress` and `attention`. Ended includes `verified`, `recorded`, `closed`,
+  `cancelled`, `superseded` and `ended` (expired or cancelled watches).
+  Older hosts return only the first 20 without the count or status.
   This is an index, not the current verdict. Fetch the task view for history.
   The response omits instructions and evidence. Opening a preview never
   acknowledges the session or changes the watch.
@@ -2390,7 +2399,7 @@ Both endpoints take the same filters:
 
 Every breakdown has `total`, `input` (uncached), `cache_read`, `cache_write`,
 `output`, `turns` and `cache_input`. `total` is all four token counts.
-`cache_input` is the full input (`input + cache_read + cache_write`) of models
+Outside `by_profile`, `cache_input` is the full input (`input + cache_read + cache_write`) of models
 with any cache read in the queried range; the cache hit rate is
 `cache_read / cache_input`. Models whose provider never reported a cache read
 contribute nothing to it, so a missing report does not read as a 0% hit rate.
@@ -2405,6 +2414,7 @@ When `cache_input` is 0, the hit rate is unavailable.
   "range": {"total": 109, "input": 13, "cache_read": 90, "cache_write": 0, "output": 6, "turns": 2, "cache_input": 103},
   "all_time": {"...": "same fields, ignoring from/to"},
   "by_model": [{"model": "claude-opus-5-5", "runtime": "zotigo", "...": "breakdown"}],
+  "by_profile": [{"runtime": "zotigo", "profile_name": "studio", "display_name": "Studio", "...": "breakdown"}],
   "days": [{"date": "2026-11-20", "...": "breakdown"}],
   "peak_day": {"date": "2026-11-20", "total": 109},
   "current_streak_days": 3,
@@ -2417,6 +2427,32 @@ total descending and has one row per model and runtime; a row's `cache_input`
 follows the same per-model rule, so the rows add up to `range.cache_input`.
 `all_time` and both streaks keep the `model` and `channel` filters. The
 current streak includes today when it has usage and otherwise ends yesterday.
+
+`by_profile` is an optional second breakdown of the same filtered range, in
+descending token order. Older daemons omit the array.
+
+- For `zotigo`, group by `profile_name` even when several profiles use the same
+  model. Resolve `display_name` from the current host configuration at read
+  time and fall back to the key. Show the key alongside duplicate labels.
+- For `codex`, group by the recorded `model` and show a Codex badge.
+  The profile name stays empty. A missing model has its own unknown-model
+  row. Reasoning effort does not split the same model into separate rows.
+- Runtime `unknown` covers usage with no reliable attribution, including
+  historical Zotigo usage. Do not infer a profile from a model name.
+
+The model filter and model breakdown retain the original turn's model and
+runtime. Within those turns the profile breakdown uses actual metered calls,
+including profile switches and managed children. A shared turn counts once
+under its first attributed share. Token counts and turns in each breakdown
+reconcile to the range. Never add the two breakdowns together.
+
+Each profile row calculates its own `cache_input` from all input, including
+cache reads and writes, if the row has positive cache reads during the period.
+Otherwise its hit rate is unavailable. The stored counts cannot distinguish
+explicit zero hits from unreported reads. This derived denominator need not
+sum to the model-based `range.cache_input`. Attribution is
+written only for new usage. No log replay or historical assignment runs on
+migration, startup, background processing or queries.
 
 `GET /usage/sessions` ranks sessions by `total` within the range, ties by
 session ID, with `limit` 1–200 (default 50) and an opaque `cursor`:

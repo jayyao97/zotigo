@@ -57,8 +57,9 @@ func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Action  string `json:"action"`
-		Channel string `json:"channel"`
+		Action         string `json:"action"`
+		Channel        string `json:"channel"`
+		ExpectedCommit string `json:"expected_commit"`
 		// InterruptBackgroundTasks acknowledges that running background
 		// commands will end when the daemon restarts.
 		InterruptBackgroundTasks bool `json:"interrupt_background_tasks"`
@@ -70,19 +71,21 @@ func (h *handler) handleUpdates(w http.ResponseWriter, r *http.Request) {
 	var result update.Status
 	var err error
 	switch request.Action {
+	case "branches":
+		result, err = h.updater.Branches(r.Context())
 	case "check":
-		result, err = h.updater.Check(r.Context())
+		result, err = h.updater.CheckExpected(r.Context(), request.ExpectedCommit)
 	case "channel":
 		result, err = h.updater.SetChannel(request.Channel)
 	case "prepare":
-		result, err = h.updater.Start(request.Action)
+		result, err = h.updater.StartExpected(request.Action, request.ExpectedCommit)
 	case "apply":
 		if tasks := h.backgroundTasks(r.Context()); len(tasks) > 0 && !request.InterruptBackgroundTasks {
 			// The caller re-reads GET /updates for the current list to confirm.
 			writeAPIErrorCode(w, http.StatusConflict, "background_tasks_active", "running background commands will end when the daemon restarts; confirm interrupt_background_tasks to update anyway")
 			return
 		}
-		result, err = h.updater.Start(request.Action)
+		result, err = h.updater.StartExpected(request.Action, request.ExpectedCommit)
 	case "cancel":
 		result, err = h.updater.CancelWaiting()
 	default:

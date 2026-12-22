@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -245,16 +246,31 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, 404, "session unavailable")
 			return
 		}
-		tasks, err := h.catalog.RelatedTasks(ctx, id, target)
+		filter := query.Get("filter")
+		if filter == "" {
+			filter = "all"
+		}
+		limit, offset := 20, 0
+		if query.Has("limit") {
+			limit, err = strconv.Atoi(query.Get("limit"))
+		}
+		if err == nil && query.Has("offset") {
+			offset, err = strconv.Atoi(query.Get("offset"))
+		}
+		if err != nil || limit < 1 || limit > 20 || offset < 0 || (filter != "all" && filter != "open" && filter != "ended") {
+			writeAPIError(w, 400, "invalid related task filter or page")
+			return
+		}
+		tasks, total, err := h.catalog.RelatedTasks(ctx, id, target, filter, limit, offset)
 		if err != nil {
 			writeAPIError(w, 500, "cannot load related tasks")
 			return
 		}
-		related := map[string][]workspace.MainTask{}
+		related := map[string][]workspace.RelatedTask{}
 		for _, task := range tasks {
-			related[task.ID] = []workspace.MainTask{task}
+			related[task.ID] = []workspace.RelatedTask{task}
 		}
-		writeAPIJSON(w, 200, map[string]any{"view": view, "session_id": id, "tasks": related, "events": []mainEvent{}, "turns": []any{}})
+		writeAPIJSON(w, 200, map[string]any{"view": view, "session_id": id, "tasks": related, "related_total": total, "events": []mainEvent{}, "turns": []any{}})
 		return
 	}
 	if view == "attention" {

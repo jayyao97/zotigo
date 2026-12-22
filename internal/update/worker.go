@@ -17,10 +17,11 @@ import (
 )
 
 type Manifest struct {
-	Version  string `json:"version"`
-	Protocol int    `json:"update_protocol"`
-	API      int    `json:"api_epoch"`
-	Data     int    `json:"data_epoch"`
+	BranchUpdates bool   `json:"branch_updates,omitempty"`
+	Version       string `json:"version"`
+	Protocol      int    `json:"update_protocol"`
+	API           int    `json:"api_epoch"`
+	Data          int    `json:"data_epoch"`
 }
 
 func readManifest(name string) (Manifest, error) {
@@ -29,10 +30,15 @@ func readManifest(name string) (Manifest, error) {
 	if err != nil {
 		return m, err
 	}
-	if err = json.Unmarshal(data, &m); err != nil {
+	return parseManifest(data)
+}
+
+func parseManifest(data []byte) (Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
 		return m, err
 	}
-	if _, err = parseVersion(m.Version); err != nil {
+	if _, err := parseVersion(m.Version); err != nil {
 		return m, err
 	}
 	if m.Protocol != 1 || m.API < 1 || m.Data < 1 {
@@ -44,6 +50,10 @@ func readManifest(name string) (Manifest, error) {
 // Start moves the worker out of the daemon service's control group. A detached
 // child alone is insufficient: systemd would kill it when stopping the daemon.
 func (m *Manager) Start(action string) (Status, error) {
+	return m.StartExpected(action, "")
+}
+
+func (m *Manager) StartExpected(action, expected string) (Status, error) {
 	var s Status
 	err := m.locked(func() error {
 		var err error
@@ -62,6 +72,9 @@ func (m *Manager) Start(action string) (Status, error) {
 		}
 		if action == "apply" && s.Phase != "ready" {
 			return fmt.Errorf("prepare the update first")
+		}
+		if (expected != "" || !validChannel(s.Channel)) && (!commitHash.MatchString(expected) || s.Target == nil || s.Target.Commit != expected) {
+			return fmt.Errorf("update target changed; check the selected commit again")
 		}
 		if _, err := readManifest(m.current("UPDATE.json")); err != nil {
 			return fmt.Errorf("install an update-capable release first: %w", err)
@@ -190,7 +203,7 @@ func run(ctx context.Context, log io.Writer, dir, command string, args ...string
 }
 
 func (m *Manager) prepare(ctx context.Context, s *Status, log io.Writer) error {
-	if s.Target == nil {
+	if s.Target == nil || !commitHash.MatchString(s.Target.Commit) {
 		return fmt.Errorf("no selected release")
 	}
 	checkout, err := os.MkdirTemp(m.directory(), "source-")
@@ -225,6 +238,12 @@ func (m *Manager) prepare(ctx context.Context, s *Status, log io.Writer) error {
 	}
 	cmd := exec.CommandContext(ctx, "sh", filepath.Join(checkout, "install.sh"), "--source", checkout, "--component", m.Component, "--prefix", m.Prefix, "--no-service")
 	cmd.Env = append(os.Environ(), "ZOTIGO_PREPARE_UPDATE=1")
+	if !validChannel(s.Channel) {
+		if !target.BranchUpdates {
+			return fmt.Errorf("branch updater required")
+		}
+		cmd.Env = append(cmd.Env, "ZOTIGO_PREPARE_BRANCH=1")
+	}
 	cmd.Stdout, cmd.Stderr = log, log
 	if err = cmd.Run(); err != nil {
 		return fmt.Errorf("prepare release: %w (see update.log)", err)
@@ -235,6 +254,14 @@ func (m *Manager) prepare(ctx context.Context, s *Status, log io.Writer) error {
 	}
 	if built != target {
 		return fmt.Errorf("prepared manifest differs from the selected release")
+	}
+	if !validChannel(s.Channel) {
+		if err = verifyBranchBuild(prepared, s.Target); err != nil {
+			return err
+		}
+		if err = os.WriteFile(filepath.Join(prepared, "BRANCH_BUILD"), []byte(s.Target.Commit), 0600); err != nil {
+			return err
+		}
 	}
 	s.Phase = "ready"
 	return m.save(*s)
@@ -253,6 +280,11 @@ func (m *Manager) apply(ctx context.Context, s *Status, log io.Writer) error {
 	}
 	if s.Target == nil || prepared.Version != s.Target.Version || prepared.API != current.API || prepared.Data != current.Data {
 		return fmt.Errorf("prepared release is incompatible")
+	}
+	if !validChannel(s.Channel) {
+		if err = verifyBranchBuild(filepath.Join(m.Prefix, m.Component, "prepared"), s.Target); err != nil {
+			return err
+		}
 	}
 	// assert_stopped scans executable paths and argv. Run outside the component
 	// directory so the updater cannot mistake its own shell for a live app.

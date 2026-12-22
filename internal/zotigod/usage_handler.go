@@ -13,6 +13,7 @@ import (
 	// Clients choose any IANA zone; do not depend on the host's zoneinfo.
 	_ "time/tzdata"
 
+	"github.com/jayyao97/zotigo/core/config"
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 )
 
@@ -32,6 +33,33 @@ type usageStore interface {
 type usageActivityResponse struct {
 	QueryVersion int `json:"usage_query_version"`
 	zotigosession.UsageActivity
+	ByProfile []usageProfileResponse `json:"by_profile"`
+}
+
+type usageProfileResponse struct {
+	zotigosession.UsageProfile
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// Resolve current labels only for profiles in the result. Never persist them.
+func usageProfiles(rows []zotigosession.UsageProfile) []usageProfileResponse {
+	result := make([]usageProfileResponse, 0, len(rows))
+	var profiles map[string]config.ProfileConfig
+	loaded := false
+	for _, row := range rows {
+		item := usageProfileResponse{UsageProfile: row}
+		if row.ProfileName != "" {
+			if !loaded {
+				if cfg, err := config.NewManager().LoadForDir(""); err == nil {
+					profiles = cfg.Profiles
+				}
+				loaded = true
+			}
+			item.DisplayName = profiles[row.ProfileName].ProfileLabel(row.ProfileName)
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 type usageSessionsResponse struct {
@@ -51,7 +79,7 @@ func (h *handler) handleUsageActivity(w http.ResponseWriter, r *http.Request) {
 		writeUsageError(w, err)
 		return
 	}
-	writeAPIJSON(w, http.StatusOK, usageActivityResponse{QueryVersion: usageQueryVersion, UsageActivity: activity})
+	writeAPIJSON(w, http.StatusOK, usageActivityResponse{QueryVersion: usageQueryVersion, UsageActivity: activity, ByProfile: usageProfiles(activity.ByProfile)})
 }
 
 func (h *handler) handleUsageSessions(w http.ResponseWriter, r *http.Request) {

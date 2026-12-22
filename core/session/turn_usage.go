@@ -17,6 +17,8 @@ import (
 // TurnUsageRecord is the provider-reported usage of one finished turn.
 // Subagent usage is already part of the parent turn's usage.
 type TurnUsageRecord struct {
+	ProfileName string
+	Parts       []ProfileUsage
 	SessionID   string
 	TurnID      string
 	Runtime     string
@@ -107,6 +109,9 @@ func (s *FileStore) RecordTurnUsage(ctx context.Context, record TurnUsageRecord)
 		usage.InputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens, usage.OutputTokens, usage.TotalTokens); err != nil {
 		return fmt.Errorf("record turn usage: %w", err)
 	}
+	if err := recordProfiles(ctx, tx, record, usage); err != nil {
+		return fmt.Errorf("record usage profiles: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("record turn usage: %w", err)
 	}
@@ -136,10 +141,9 @@ type UsageFilter struct {
 	Now time.Time
 }
 
-// UsageTotals is a token breakdown. CacheInput is the full input of models
-// that had any cache read in the queried range, the denominator of the cache
-// hit rate. Models whose provider never reported cache reads are excluded so
-// they do not read as a 0% hit rate.
+// UsageTotals is a token breakdown. CacheInput is the hit-rate denominator.
+// Only groups with positive cache reads in the range contribute their full
+// input. ByProfile groups independently of the model-based totals.
 type UsageTotals struct {
 	Total      int64 `json:"total"`
 	Input      int64 `json:"input"`
@@ -167,14 +171,15 @@ type UsagePeakDay struct {
 }
 
 type UsageActivity struct {
-	TrackingSince     *time.Time    `json:"tracking_since"`
-	Range             UsageTotals   `json:"range"`
-	AllTime           UsageTotals   `json:"all_time"`
-	ByModel           []UsageModel  `json:"by_model"`
-	Days              []UsageDay    `json:"days"`
-	PeakDay           *UsagePeakDay `json:"peak_day"`
-	CurrentStreakDays int           `json:"current_streak_days"`
-	LongestStreakDays int           `json:"longest_streak_days"`
+	TrackingSince     *time.Time     `json:"tracking_since"`
+	Range             UsageTotals    `json:"range"`
+	AllTime           UsageTotals    `json:"all_time"`
+	ByModel           []UsageModel   `json:"by_model"`
+	ByProfile         []UsageProfile `json:"by_profile"`
+	Days              []UsageDay     `json:"days"`
+	PeakDay           *UsagePeakDay  `json:"peak_day"`
+	CurrentStreakDays int            `json:"current_streak_days"`
+	LongestStreakDays int            `json:"longest_streak_days"`
 }
 
 type UsageSession struct {
@@ -198,6 +203,7 @@ var ErrInvalidUsageCursor = errors.New("invalid usage cursor")
 // transition is a multiple of 15 minutes, so each rollup bucket falls inside
 // exactly one local day in any zone.
 type usageBucket struct {
+	profile   profileKey
 	sessionID string
 	bucket    int64
 	model     string
@@ -284,12 +290,21 @@ func (s *FileStore) scanUsage(ctx context.Context, query string, args []any, sca
 // activityBuckets reads the rollup over all history; callers split the range.
 func (s *FileStore) activityBuckets(ctx context.Context, filter UsageFilter, visit func(usageBucket)) error {
 	var query strings.Builder
-	query.WriteString(`SELECT bucket, model, runtime, turns, input_tokens, cache_read_tokens, cache_write_tokens,
+	query.WriteString(`SELECT bucket, model, runtime, '', '', turns, input_tokens, cache_read_tokens, cache_write_tokens,
 		output_tokens, total_tokens FROM turn_usage_buckets WHERE 1=1`)
 	args := usageFilterSQL(filter, &query, nil)
+	// Both projections share one SQLite read snapshot even if another turn finishes mid-query.
+	from, to := filter.bounds()
+	query.WriteString(` UNION ALL SELECT bucket, model, runtime, profile_runtime, source_key, turns, input_tokens,
+ cache_read_tokens, cache_write_tokens, output_tokens, total_tokens FROM turn_usage_profile_buckets
+ WHERE bucket >= ? AND bucket <= ?`)
+	// Include adjacent buckets for zones with a repeated local midnight.
+	// The same local date predicate as the model rollup decides membership.
+	const dayBuckets = 24 * 4
+	args = usageFilterSQL(filter, &query, append(args, from/usageBucketNanos-dayBuckets, to/usageBucketNanos+dayBuckets))
 	return s.scanUsage(ctx, query.String(), args, func(rows *sql.Rows) (usageBucket, error) {
 		var bucket usageBucket
-		err := rows.Scan(&bucket.bucket, &bucket.model, &bucket.runtime, &bucket.tokens.Turns, &bucket.tokens.Input,
+		err := rows.Scan(&bucket.bucket, &bucket.model, &bucket.runtime, &bucket.profile.runtime, &bucket.profile.name, &bucket.tokens.Turns, &bucket.tokens.Input,
 			&bucket.tokens.CacheRead, &bucket.tokens.CacheWrite, &bucket.tokens.Output, &bucket.tokens.Total)
 		return bucket, err
 	}, visit)
@@ -335,6 +350,13 @@ func (s *FileStore) UsageActivity(ctx context.Context, filter UsageFilter) (Usag
 	rangeByDayModel := map[dayModel]UsageTotals{}
 	rangeInput := map[dayModel]int64{}
 	rangeByModel := map[modelKey]UsageTotals{}
+	profiles := map[profileKey]UsageTotals{}
+	addShare := func(profile profileKey, tokens UsageTotals) {
+		part := profiles[profile]
+		part.add(tokens)
+		profiles[profile] = part
+	}
+	residual := map[modelKey]UsageTotals{}
 	rangeCacheRead := map[string]int64{}
 	allInput := map[string]int64{}
 	allCacheRead := map[string]int64{}
@@ -346,6 +368,16 @@ func (s *FileStore) UsageActivity(ctx context.Context, filter UsageFilter) (Usag
 	err := s.activityBuckets(ctx, filter, func(bucket usageBucket) {
 		start := bucket.bucket * usageBucketNanos
 		day := time.Unix(0, start).In(filter.Location).Format(time.DateOnly)
+		if bucket.profile.runtime != "" {
+			if day >= from && day <= to {
+				addShare(bucket.profile, bucket.tokens)
+				key := modelKey{bucket.model, bucket.runtime}
+				remainder := residual[key]
+				remainder.subtract(bucket.tokens)
+				residual[key] = remainder
+			}
+			return
+		}
 		activeDays[day] = true
 		allTime.add(bucket.tokens)
 		allInput[bucket.model] += bucket.fullInput()
@@ -396,12 +428,22 @@ func (s *FileStore) UsageActivity(ctx context.Context, filter UsageFilter) (Usag
 		}
 	}
 	for key, totals := range rangeByModel {
+		remainder := residual[key]
+		remainder.add(totals)
+		if remainder != (UsageTotals{}) {
+			fallback := profileKey{runtime: "unknown"}
+			if key.runtime == "codex" {
+				fallback = profileKey{runtime: "codex", name: key.model}
+			}
+			addShare(fallback, remainder)
+		}
 		// Same rule as the range: a model counts when any of its runtimes read the cache.
 		if rangeCacheRead[key.model] > 0 {
 			totals.CacheInput = totals.Input + totals.CacheRead + totals.CacheWrite
 		}
 		activity.ByModel = append(activity.ByModel, UsageModel{Model: key.model, Runtime: key.runtime, UsageTotals: totals})
 	}
+	activity.ByProfile = profileRows(profiles)
 	sort.Slice(activity.ByModel, func(i, j int) bool {
 		left, right := activity.ByModel[i], activity.ByModel[j]
 		if left.Total != right.Total {
