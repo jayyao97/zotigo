@@ -2399,7 +2399,7 @@ Both endpoints take the same filters:
 
 Every breakdown has `total`, `input` (uncached), `cache_read`, `cache_write`,
 `output`, `turns` and `cache_input`. `total` is all four token counts.
-`cache_input` is the full input (`input + cache_read + cache_write`) of models
+Outside `by_profile`, `cache_input` is the full input (`input + cache_read + cache_write`) of models
 with any cache read in the queried range; the cache hit rate is
 `cache_read / cache_input`. Models whose provider never reported a cache read
 contribute nothing to it, so a missing report does not read as a 0% hit rate.
@@ -2414,6 +2414,7 @@ When `cache_input` is 0, the hit rate is unavailable.
   "range": {"total": 109, "input": 13, "cache_read": 90, "cache_write": 0, "output": 6, "turns": 2, "cache_input": 103},
   "all_time": {"...": "same fields, ignoring from/to"},
   "by_model": [{"model": "claude-opus-5-5", "runtime": "zotigo", "...": "breakdown"}],
+  "by_profile": [{"runtime": "zotigo", "profile_name": "studio", "display_name": "Studio", "...": "breakdown"}],
   "days": [{"date": "2026-11-20", "...": "breakdown"}],
   "peak_day": {"date": "2026-11-20", "total": 109},
   "current_streak_days": 3,
@@ -2426,6 +2427,32 @@ total descending and has one row per model and runtime; a row's `cache_input`
 follows the same per-model rule, so the rows add up to `range.cache_input`.
 `all_time` and both streaks keep the `model` and `channel` filters. The
 current streak includes today when it has usage and otherwise ends yesterday.
+
+`by_profile` is an optional second breakdown of the same filtered range, in
+descending token order. Older daemons omit the array.
+
+- For `zotigo`, group by `profile_name` even when several profiles use the same
+  model. Resolve `display_name` from the current host configuration at read
+  time and fall back to the key. Show the key alongside duplicate labels.
+- For `codex`, group by the recorded `model` and show a Codex badge.
+  The profile name stays empty. A missing model has its own unknown-model
+  row. Reasoning effort does not split the same model into separate rows.
+- Runtime `unknown` covers usage with no reliable attribution, including
+  historical Zotigo usage. Do not infer a profile from a model name.
+
+The model filter and model breakdown retain the original turn's model and
+runtime. Within those turns the profile breakdown uses actual metered calls,
+including profile switches and managed children. A shared turn counts once
+under its first attributed share. Token counts and turns in each breakdown
+reconcile to the range. Never add the two breakdowns together.
+
+Each profile row calculates its own `cache_input` from all input, including
+cache reads and writes, if the row has positive cache reads during the period.
+Otherwise its hit rate is unavailable. The stored counts cannot distinguish
+explicit zero hits from unreported reads. This derived denominator need not
+sum to the model-based `range.cache_input`. Attribution is
+written only for new usage. No log replay or historical assignment runs on
+migration, startup, background processing or queries.
 
 `GET /usage/sessions` ranks sessions by `total` within the range, ties by
 session ID, with `limit` 1–200 (default 50) and an opaque `cursor`:

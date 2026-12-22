@@ -250,7 +250,7 @@ func (r *Runtime) Close() error {
 	if !r.turnStarted.IsZero() {
 		duration = time.Since(r.turnStarted).Milliseconds()
 	}
-	r.addChildUsage()
+	parts := r.addChildUsage()
 	runtime := r.turnRuntime
 	appendErr := r.Append(zotigosession.DisplayItem{
 		Type: zotigosession.DisplayItemTurnInterrupted, Error: "codex worker disconnected",
@@ -258,7 +258,7 @@ func (r *Runtime) Close() error {
 	})
 	if appendErr == nil {
 		workerbase.DispatchTurnEndHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, turnID, "interrupted", r.turnModel, r.turnUsage)
-		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", turnID, "interrupted", r.turnModel, r.activeRequestContext, r.turnUsage)
+		workerbase.RecordTurnUsage(r.store, r.cfg.SessionID, "codex", turnID, "interrupted", r.turnModel, "", r.activeRequestContext, r.turnUsage, parts...)
 	}
 	r.activeTurnID = ""
 	r.activeRequestContext = nil
@@ -285,9 +285,13 @@ func (r *Runtime) Append(item zotigosession.DisplayItem) error {
 	return nil
 }
 
-func (r *Runtime) addChildUsage() {
+func (r *Runtime) addChildUsage() []zotigosession.ProfileUsage {
 	if r.childTurn != "" && r.childTurn == r.activeTurnID {
-		r.turnUsage = r.turnUsage.Add(sessionlog.ManagedChildUsage(sessionlog.StoredItemSource{Store: r.store}, r.cfg.SessionID, r.activeTurnID))
+		child, parts := sessionlog.ManagedChildBreakdown(sessionlog.StoredItemSource{Store: r.store}, r.cfg.SessionID, r.activeTurnID)
+		original := r.turnUsage
+		r.turnUsage = r.turnUsage.Add(child)
 		r.childTurn = ""
+		return append([]zotigosession.ProfileUsage{{Runtime: "codex", Model: r.turnModel, Usage: original}}, parts...)
 	}
+	return nil
 }

@@ -58,7 +58,7 @@ func (h *handler) runMainInference(ctx context.Context, model mainInference, ins
 	if model.outputLimit == 0 {
 		model.outputLimit = 4096
 	}
-	result := workspace.TriggerReview{Model: model.Model, Runtime: model.Agent, Error: "provider"}
+	result := workspace.TriggerReview{Model: model.Model, ProfileName: model.Profile, Runtime: model.Agent, Error: "provider"}
 	denied := func() workspace.TriggerReview {
 		result.Error = "policy"
 		if ctx.Err() != nil {

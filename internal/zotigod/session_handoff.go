@@ -251,7 +251,7 @@ func (h *handler) compactForSwitch(ctx context.Context, current *session.Session
 		if !valid {
 			status = "failed"
 		}
-		workerbase.RecordTurnUsage(h.store, current.ID, model.Agent, sessionlog.NewID("runtime_compact"), status, model.Model, nil, *result.Usage)
+		workerbase.RecordTurnUsage(h.store, current.ID, model.Agent, sessionlog.NewID("runtime_compact"), status, model.Model, model.Profile, nil, *result.Usage)
 	}
 	if ctx.Err() != nil || result.Error == "timeout" {
 		return "", handoffError{"handoff_failed", "timeout"}

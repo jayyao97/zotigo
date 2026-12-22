@@ -107,6 +107,7 @@ type childRound struct {
 	callID, message  string
 	origin           *protocol.RequestContext
 	usage            protocol.Usage
+	usageProfile     string
 }
 
 type spawnInput struct {
@@ -565,6 +566,10 @@ func (h *handler) childDisplay(ctx context.Context, key childOwner, status child
 	// Background rounds settle independently, even if they finish before the parent.
 	if !status.Background && round.usage != (protocol.Usage{}) {
 		info.Usage = &round.usage
+		info.ProfileName = round.usageProfile
+		if status.Agent == "codex" {
+			info.Model = status.Model
+		}
 	}
 	if info.Status == "closed" {
 		info.Status = "interrupted"
@@ -664,6 +669,9 @@ func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent
 			runtime, err = h.subagents.open(runCtx, cfg, child.prompt, status.Mode, status.WorkDir)
 		}
 		if err == nil && runCtx.Err() == nil {
+			if native, ok := runtime.(*nativeChild); ok {
+				round.usageProfile = native.agent.ActiveProfileName()
+			}
 			before := runtime.Usage()
 			status.Report, err = runtime.Run(runCtx, round.message, round.origin, approve, func(parts ...session.DisplayContentPart) {
 				// A usage-only update must survive interruption while a tool is
@@ -705,7 +713,7 @@ func (h *handler) runChild(ctx context.Context, g *childGroup, child *childAgent
 			if native, ok := runtime.(*nativeChild); ok {
 				model = native.agent.Describe().Model
 			}
-			workerbase.RecordTurnUsage(h.store, key.session, status.Agent, fmt.Sprintf("subagent:%s:%d", status.ID, status.Round), status.Status, model, round.origin, round.usage)
+			workerbase.RecordTurnUsage(h.store, key.session, status.Agent, fmt.Sprintf("subagent:%s:%d", status.ID, status.Round), status.Status, model, round.usageProfile, round.origin, round.usage)
 		}
 		if status.Status == "completed" {
 			delete(g.active, child)

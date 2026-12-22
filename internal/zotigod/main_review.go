@@ -762,7 +762,7 @@ func (h *handler) reviewEvents(ctx context.Context, batch []workspace.Trigger, e
 		result.Error = "storage"
 	}
 	if result.Usage != nil {
-		workerbase.RecordTurnUsage(h.store, review.ID, model.Agent, turn, status, model.Model, nil, *result.Usage)
+		workerbase.RecordTurnUsage(h.store, review.ID, model.Agent, turn, status, model.Model, model.Profile, nil, *result.Usage)
 	}
 	return result
 }

@@ -504,7 +504,7 @@ func TestAgentRejectsConcurrentRun(t *testing.T) {
 func TestAgentRuntimeProfileSwitchDoesNotInterruptRunningTool(t *testing.T) {
 	const initialProviderName = "runtime-profile-blocking-tool"
 	providers.Register(initialProviderName, func(config.ProfileConfig) (providers.Provider, error) {
-		return &BatchToolProvider{Tools: []string{"blocking_tool"}}, nil
+		return &BatchToolProvider{Tools: []string{"blocking_tool"}, Usage: &protocol.Usage{InputTokens: 3}}, nil
 	})
 	exec, err := executor.NewLocalExecutor(t.TempDir())
 	if err != nil {
@@ -520,7 +520,9 @@ func TestAgentRuntimeProfileSwitchDoesNotInterruptRunningTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
-	events, err := ag.Run(context.Background(), "run the blocking tool")
+	seen := map[string]int{}
+	ctx := ag.WithProviderUsage(context.Background(), func(name string, u protocol.Usage) { seen[name] += u.TotalTokens })
+	events, err := ag.Run(ctx, "run the blocking tool")
 	if err != nil {
 		t.Fatalf("run agent: %v", err)
 	}
@@ -528,7 +530,7 @@ func TestAgentRuntimeProfileSwitchDoesNotInterruptRunningTool(t *testing.T) {
 	result := ag.QueueRuntimeProfile(agent.RuntimeProfile{
 		Name:     "new-profile",
 		Config:   config.ProfileConfig{Provider: "new", Model: "new-model"},
-		Provider: &profileTextProvider{name: "new", text: "new generation"},
+		Provider: &profileTextProvider{name: "new", text: "new generation", usage: &protocol.Usage{OutputTokens: 7}},
 	})
 	select {
 	case err := <-result:
@@ -548,6 +550,9 @@ func TestAgentRuntimeProfileSwitchDoesNotInterruptRunningTool(t *testing.T) {
 	}
 	if err := <-result; err != nil {
 		t.Fatalf("apply profile after tool completion: %v", err)
+	}
+	if len(seen) != 2 || seen["old-profile"] != 3 || seen["new-profile"] != 7 {
+		t.Fatalf("metered profiles: %v", seen)
 	}
 	if !toolCompleted {
 		t.Fatal("expected the running tool to complete without cancellation")
@@ -789,6 +794,7 @@ func (t *TimeTool) Execute(ctx context.Context, exec executor.Executor, args str
 }
 
 type BatchToolProvider struct {
+	Usage     *protocol.Usage
 	Step      int
 	Tools     []string
 	Arguments []string
@@ -817,7 +823,9 @@ func (p *BatchToolProvider) StreamChat(ctx context.Context, messages []protocol.
 					},
 				}
 			}
-			ch <- protocol.NewFinishEvent(protocol.FinishReasonToolCalls)
+			finish := protocol.NewFinishEvent(protocol.FinishReasonToolCalls)
+			finish.Usage = p.Usage
+			ch <- finish
 			return
 		}
 		ch <- protocol.NewTextDeltaEvent("done")

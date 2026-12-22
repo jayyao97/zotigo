@@ -43,6 +43,8 @@ type DisplayContentPart struct {
 }
 
 type DisplaySubagent struct {
+	Model       string          `json:"model,omitempty"`
+	ProfileName string          `json:"profile_name,omitempty"`
 	SubagentID  string          `json:"subagent_id,omitempty"`
 	Round       int             `json:"round,omitempty"`
 	Usage       *protocol.Usage `json:"usage,omitempty"`

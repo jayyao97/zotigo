@@ -89,7 +89,7 @@ func TestWorkerRuntimeDispatchesTurnHooksWithUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = localExec.Close() })
-	ag, err := agent.New(config.ProfileConfig{Provider: providerName}, localExec)
+	ag, err := agent.New(config.ProfileConfig{Provider: providerName}, localExec, agent.WithProfileName("actual"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +151,10 @@ func TestWorkerRuntimeDispatchesTurnHooksWithUsage(t *testing.T) {
 			if recorded.SessionID != "sess-turn-hooks" || recorded.Total != 20 || recorded.CacheRead != 6 || recorded.Turns != 1 || recorded.ChannelTurns != 0 ||
 				len(recorded.Models) != 1 || recorded.Models[0] != "model-test" {
 				t.Fatalf("recorded usage = %#v", recorded)
+			}
+			activity, err := store.UsageActivity(context.Background(), zotigosession.UsageFilter{Location: time.UTC, From: day.AddDate(0, 0, -1), To: day.AddDate(0, 0, 1)})
+			if err != nil || len(activity.ByProfile) != 1 || activity.ByProfile[0].ProfileName != "actual" || activity.ByProfile[0].Total != 20 {
+				t.Fatalf("worker profile usage = %+v, err = %v", activity.ByProfile, err)
 			}
 			break
 		}
