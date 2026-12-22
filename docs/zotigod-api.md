@@ -280,7 +280,7 @@ upgrade/unavailable message rather than treating that response as an empty list.
 
 `GET /config/models` returns `revision`, `default_profile`, `profiles`, and
 `defaults` (`context_window`, `max_output_tokens`) from the runtime constants.
-Each profile exposes `name`, `provider`, `model`, `base_url`, `thinking_level`,
+Each profile exposes `name`, `display_name`, `provider`, `model`, `base_url`, `thinking_level`,
 `context_window`, nullable `max_output_tokens`, `mode` (OpenAI `params.mode`),
 and `has_api_key`. The optional `default_max_output_tokens` is the value used
 when that profile’s explicit output limit is cleared, including Gemini’s legacy
@@ -303,6 +303,13 @@ continues to return the effective model selector catalog.
   "api_key": "new-key"
 }
 ```
+
+Both model settings and `GET /config/profiles` return the effective `display_name`,
+which defaults to `name`. Always use `name` for references and mutations. Labels
+may repeat. Send `profile.display_name` only when the model settings response
+advertises `supports_display_name: true`. Create and save accept up to 128 Unicode
+characters without control characters. Surrounding whitespace is trimmed.
+Omit the field to preserve an existing label or send an empty string to reset it.
 
 Profile actions are `create`, `save`, `delete`, and `default`. Create rejects an existing
 name; save requires an existing profile. Names cannot be renamed through this

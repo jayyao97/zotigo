@@ -18,6 +18,7 @@ import (
 )
 
 type publicProfile struct {
+	DisplayName     string `json:"display_name"`
 	Name            string `json:"name"`
 	Provider        string `json:"provider"`
 	Model           string `json:"model"`
@@ -90,6 +91,7 @@ func (h *handler) handleProfiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profiles = append(profiles, publicProfile{
+			DisplayName:     profile.ProfileLabel(name),
 			Name:            name,
 			Provider:        profile.Provider,
 			Model:           profile.Model,

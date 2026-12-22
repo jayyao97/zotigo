@@ -56,6 +56,9 @@ profiles:
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "display_name:") {
+		t.Fatal("editing the model wrote a redundant default label to a legacy profile")
+	}
 	for _, want := range []string{"# retained header", "custom: keep-me", "search_provider: deepseek", "temperature: 0.2", "enabled: false", "api_key: never-return-this", "model: new-model"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("lost %s", want)

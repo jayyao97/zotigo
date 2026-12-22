@@ -107,6 +107,7 @@ least one profile and set `default_profile`:
 default_profile: sonnet
 profiles:
   sonnet:
+    display_name: Sonnet       # optional, defaults to the profile key sonnet
     provider: anthropic        # openai | anthropic | gemini | deepseek
     model: claude-sonnet-5
     api_key: sk-ant-...

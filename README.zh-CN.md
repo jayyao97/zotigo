@@ -95,6 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/jayyao97/zotigo/master/install.sh |
 default_profile: sonnet
 profiles:
   sonnet:
+    display_name: Sonnet       # 可选，默认为配置键 sonnet
     provider: anthropic        # openai | anthropic | gemini | deepseek
     model: claude-sonnet-5
     api_key: sk-ant-...

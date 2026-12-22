@@ -137,6 +137,7 @@ profiles:
 
 | 字段 | 含义 |
 | --- | --- |
+| `display_name` | 可选的显示名称。留空时显示配置键。修改它不会改变默认配置或已有会话的关联。 |
 | `provider` | `openai`、`anthropic`、`gemini` 或 `deepseek`。ID 以 `gpt-5`、`o1`、`o3` 或 `o4` 开头的 OpenAI 模型使用 Responses API；其他 OpenAI 模型使用 Chat Completions。DeepSeek 使用 Anthropic 驱动，base URL 为 `https://api.deepseek.com/anthropic`。 |
 | `model` | 提供商的模型 ID。 |
 | `api_key` | 提供商 API key。 |
