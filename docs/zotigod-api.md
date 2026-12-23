@@ -2534,7 +2534,10 @@ turn nor changes the read cursor, approval, review or notification state.
   a title and either a session ID in `session` or a task ID in `task`. Session
   links may carry `workspace`, the terminal sequence `through` and `unread`.
   The optional `q` parameter (up to 512 bytes) filters titles and identifiers
-  before limiting and skips pending request collection. Clients should use
+  before limiting and skips pending request collection. Whitespace-separated
+  terms must all match. With `q`, task links may include `related_status`
+  from the latest revision's receipts (or `awaiting` without a receipt).
+  An empty `q` omits manually closed and cancelled tasks. Clients should use
   the existing paged Activity API for the full unread view.
 * Pending entries are independent of the date window. Live working sessions
   are checked against the last 256 display events, including requests whose

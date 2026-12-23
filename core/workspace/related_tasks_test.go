@@ -3,6 +3,7 @@ package workspace
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestRelatedTasksPagination(t *testing.T) {
@@ -39,5 +40,47 @@ func TestRelatedTasksPagination(t *testing.T) {
 		if err != nil || total != tc.total || len(tasks) != tc.count || (len(tasks) > 0 && (tasks[0].ID != tc.first || tasks[0].Status != tc.status)) {
 			t.Fatalf("%+v: total=%d rows=%+v err=%v", tc, total, tasks, err)
 		}
+	}
+}
+
+func TestTaskMentionsPrioritizeBeforeLimiting(t *testing.T) {
+	s, now, _ := inboxFixture(t)
+	for i := range 43 {
+		addFollowupTask(t, s, now.Add(time.Duration(i)*time.Minute), fmt.Sprintf("task_%02d", i))
+	}
+	if _, err := s.db.Exec(`UPDATE main_tasks SET payload=json_set(payload,'$.goal','École 发布');
+ UPDATE triggers SET payload=json_set(payload,'$.review.verdict','verified','$.review.outcome','turn_completed') WHERE id<>'task_00';
+ UPDATE triggers SET payload=json_set(payload,'$.review.notification','pending') WHERE id='task_01'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "École", "发布 école"} {
+		links, err := s.TaskMentions(t.Context(), "main", query)
+		if err != nil || len(links) != 40 || links[0].Task != "task_01" || links[1].Task != "task_00" ||
+			links[0].Status != "attention" || links[1].Status != "attention" || links[2].Status != "verified" {
+			t.Fatalf("%q: %+v %v", query, links, err)
+		}
+	}
+}
+
+func TestTaskMentions(t *testing.T) {
+	s, now, _ := inboxFixture(t)
+	for _, id := range []string{"task_a", "task_b", "task_c"} {
+		addFollowupTask(t, s, now, id)
+	}
+	if _, err := s.db.Exec(`UPDATE main_tasks SET payload=json_set(payload,'$.goal','生服变更已合入');
+ UPDATE triggers SET payload=json_set(payload,'$.review.verdict','verified','$.review.outcome','turn_completed') WHERE id='task_b';
+ INSERT INTO main_tasks(session_id,id,version,payload)
+ SELECT session_id,id,2,json_set(payload,'$.version',2,'$.state','closed','$.goal','生服手动关闭') FROM main_tasks WHERE id='task_c'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"", "合入 生服", "生服   合入"} {
+		links, err := s.TaskMentions(t.Context(), "main", q)
+		if err != nil || len(links) != 2 || links[0].Status != "attention" || links[1].Status != "verified" {
+			t.Fatalf("%q: %+v %v", q, links, err)
+		}
+	}
+	links, err := s.TaskMentions(t.Context(), "main", "关闭")
+	if err != nil || len(links) != 1 || links[0].Status != "closed" {
+		t.Fatalf("%+v %v", links, err)
 	}
 }

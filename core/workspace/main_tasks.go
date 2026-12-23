@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -146,6 +147,17 @@ type RelatedTask struct {
 	Status string `json:"related_status"`
 }
 
+// Use the same precedence for the related-task list and @ suggestions.
+const receiptPriority = `max(CASE
+ WHEN state IN ('cancelled','expired') OR json_extract(r,'$.state') IN ('cancelled','expired') THEN 0
+ WHEN json_extract(r,'$.state') IN ('failed','interrupted')
+   OR json_extract(r,'$.verdict') IN ('needs_user','partial','blocked','uncertain')
+   OR (json_extract(r,'$.followup') IS NULL AND json_extract(r,'$.outcome') IN ('turn_failed','turn_interrupted')) THEN 4
+ WHEN state='pending' THEN 3
+ WHEN json_extract(r,'$.state')='recorded' THEN 2
+ WHEN json_extract(r,'$.state')='reviewed' AND json_extract(r,'$.verdict')='verified' THEN 1
+ ELSE 3 END)`
+
 // RelatedTasks groups before filtering and paging. A completed receipt cannot
 // hide unfinished work on the same revision. Read totals and rows together so
 // an empty page after a status change still returns the correct count.
@@ -155,15 +167,7 @@ func (s *Store) RelatedTasks(ctx context.Context, mainID, target, filter string,
  FROM triggers WHERE session_id=?1 AND kind='session_watch' AND json_extract(payload,'$.watch_session_id')=?2
  ), assignments AS (
  SELECT json_extract(r,'$.task_id') AS task,json_extract(r,'$.version') AS revision,
- max(CASE
- WHEN state IN ('cancelled','expired') OR json_extract(r,'$.state') IN ('cancelled','expired') THEN 0
- WHEN json_extract(r,'$.state') IN ('failed','interrupted')
-   OR json_extract(r,'$.verdict') IN ('needs_user','partial','blocked','uncertain')
-   OR (json_extract(r,'$.followup') IS NULL AND json_extract(r,'$.outcome') IN ('turn_failed','turn_interrupted')) THEN 4
- WHEN state='pending' THEN 3
- WHEN json_extract(r,'$.state')='recorded' THEN 2
- WHEN json_extract(r,'$.state')='reviewed' AND json_extract(r,'$.verdict')='verified' THEN 1
- ELSE 3 END) AS priority
+ `+receiptPriority+` AS priority
  FROM receipts GROUP BY task, revision
  ), latest AS (
  SELECT *, row_number() OVER (PARTITION BY task ORDER BY revision DESC) AS rank FROM assignments
@@ -269,17 +273,26 @@ type AttentionLink struct {
 	Through   int64  `json:"through,omitempty"`
 	Unread    bool   `json:"unread,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
+	Status    string `json:"related_status,omitempty"`
 }
 
 func (s *Store) AttentionLinks(ctx context.Context, mainID, term string, tasks bool) ([]AttentionLink, error) {
 	query := `SELECT s.id,'',coalesce(nullif(o.title,''),s.id),coalesce(r.completed_sequence,0),coalesce(r.version>r.read_version,0),coalesce(w.title,'')
  FROM sessions s LEFT JOIN session_read_state r ON r.session_id=s.id ` + contextJoins + `
- WHERE s.id<>? AND ` + contextEligible + ` AND instr(lower(coalesce(o.title,'')||' '||s.id||' '||w.title),lower(?))>0 ORDER BY o.activity_at DESC,s.id LIMIT 60`
+ WHERE s.id<>? AND ` + contextEligible + ` AND NOT EXISTS (
+ SELECT 1 FROM json_each(?) WHERE instr(zotigo_lower(coalesce(o.title,'')||' '||s.id||' '||coalesce(w.title,'')),value)=0
+ ) ORDER BY o.activity_at DESC,s.id LIMIT 60`
 	if tasks {
 		query = `SELECT '',m.id,json_extract(m.payload,'$.goal'),0,0,'' FROM main_tasks m
  WHERE m.session_id=? AND instr(lower(json_extract(m.payload,'$.goal')||' '||m.id),lower(?))>0
  AND NOT EXISTS(SELECT 1 FROM main_tasks n WHERE n.session_id=m.session_id AND n.id=m.id AND n.version>m.version)
  ORDER BY json_extract(m.payload,'$.created_at') DESC,m.id LIMIT 40`
+	} else {
+		words, err := json.Marshal(strings.Fields(strings.ToLower(term)))
+		if err != nil {
+			return nil, err
+		}
+		term = string(words)
 	}
 	rows, err := s.db.QueryContext(ctx, query, mainID, term)
 	if err != nil {
@@ -293,6 +306,60 @@ func (s *Store) AttentionLinks(ctx context.Context, mainID, term string, tasks b
 			return nil, err
 		}
 		links = append(links, l)
+	}
+	return links, rows.Err()
+}
+
+// TaskMentions adds receipt status only for autocomplete. Keep the normal
+// attention refresh cheap and omit private task instructions and review text.
+func (s *Store) TaskMentions(ctx context.Context, mainID, term string) ([]AttentionLink, error) {
+	terms := strings.Fields(strings.ToLower(term))
+	words, err := json.Marshal(terms)
+	if err != nil {
+		return nil, err
+	}
+	// Probe idx_trigger_task for each matching latest revision. Rank before
+	// applying the cap so newer completed work cannot bury unresolved work.
+	// Unary + strips c.id's TEXT affinity so SQLite can use the second
+	// index column (the affinity-less json_extract expression) as well.
+	rows, err := s.db.QueryContext(ctx, `WITH candidates AS MATERIALIZED (
+ SELECT m.id,m.version,json_extract(m.payload,'$.goal') AS goal,
+ json_extract(m.payload,'$.state') AS task_state,json_extract(m.payload,'$.created_at') AS created
+ FROM main_tasks m WHERE m.session_id=?1
+ AND NOT EXISTS(SELECT 1 FROM main_tasks n WHERE n.session_id=m.session_id AND n.id=m.id AND n.version>m.version)
+ AND (?3 OR json_extract(m.payload,'$.state') NOT IN ('closed','cancelled'))
+ AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE instr(zotigo_lower(json_extract(m.payload,'$.goal')||' '||m.id),value)=0)
+ ), receipts AS (
+ SELECT c.id,tr.state,json_extract(tr.payload,'$.review') AS r
+ FROM candidates c CROSS JOIN triggers tr
+ WHERE tr.session_id=?1 AND tr.kind<>'schedule'
+ AND json_extract(tr.payload,'$.review.task_id')=+c.id AND json_extract(tr.payload,'$.review.version')=c.version
+ ), assignments AS (
+ SELECT id, max(`+receiptPriority+`,max(CASE WHEN state NOT IN ('cancelled','expired')
+ AND json_extract(r,'$.state') NOT IN ('cancelled','expired')
+ AND json_extract(r,'$.notification')='pending' THEN 4 ELSE 0 END)) AS priority
+ FROM receipts GROUP BY id
+ ), classified AS (
+ SELECT c.id,c.goal,c.created,CASE WHEN task_state IN ('closed','cancelled') THEN task_state
+ WHEN priority=4 THEN 'attention' WHEN priority=3 THEN 'progress'
+ WHEN priority=2 THEN 'recorded' WHEN priority=1 THEN 'verified'
+ WHEN priority=0 THEN 'ended' ELSE 'awaiting' END AS status
+ FROM candidates c LEFT JOIN assignments a ON a.id=c.id
+ )
+ SELECT id,goal,status FROM classified ORDER BY
+ CASE WHEN status IN ('attention','awaiting') THEN 0 WHEN status='progress' THEN 1
+ WHEN status IN ('recorded','verified') THEN 2 ELSE 3 END,created DESC,id LIMIT 40`, mainID, string(words), len(terms) > 0)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var links []AttentionLink
+	for rows.Next() {
+		var link AttentionLink
+		if err := rows.Scan(&link.Task, &link.Title, &link.Status); err != nil {
+			return nil, err
+		}
+		links = append(links, link)
 	}
 	return links, rows.Err()
 }

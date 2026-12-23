@@ -43,6 +43,9 @@ func TestAttentionIndex(t *testing.T) {
 	if body := q("?q=" + id); strings.Contains(body, "approval") || !strings.Contains(body, id) {
 		t.Fatal(body)
 	}
+	if body := q("?q=" + id[len(id)-5:] + "%20sess_"); !strings.Contains(body, id) {
+		t.Fatal("session suggestions should match terms in either order", body)
+	}
 	store := h.store.(*session.FileStore)
 	if err := store.InvalidateDisplayIndex(ctx, id); err != nil {
 		t.Fatal(err)

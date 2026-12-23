@@ -38,7 +38,11 @@ func (h *handler) handleAttention(w http.ResponseWriter, r *http.Request) {
 	links, err := h.catalog.AttentionLinks(ctx, id, q.Get("q"), false)
 	if err == nil && h.mainEnabled() {
 		var tasks []workspace.AttentionLink
-		tasks, err = h.catalog.AttentionLinks(ctx, id, q.Get("q"), true)
+		if q.Has("q") {
+			tasks, err = h.catalog.TaskMentions(ctx, id, q.Get("q"))
+		} else {
+			tasks, err = h.catalog.AttentionLinks(ctx, id, "", true)
+		}
 		links = append(links, tasks...)
 	}
 	var pending []attentionEntry
