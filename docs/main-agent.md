@@ -105,6 +105,21 @@ to check direct recall, corrections, history lookup and usage attribution.
   Keep the verdict and delivery status in the bounded task snapshot for
   subsequent user turns. A report never starts another turn.
 
+## Passive conversation tracking
+
+With automatic summaries and conversation tracking enabled, the summary
+model can propose one task change for the latest direct user turn. It sees
+up to six recent task titles and states from that session. The proposal
+must quote the user. The daemon resolves the target and revision locally.
+The publisher checks the claim, current cursor, dispatch ownership,
+settings and task version before writing a new immutable revision in the
+summary transaction. Closed tasks require manual reopening. Archiving the
+source hides the task. Existing dispatches keep their separate review path.
+
+Tracking records progress, obstacles, decisions and reported resolutions.
+It never creates a watch, notifies, schedules work or verifies a result.
+The inbox retains its own opt-in and notification checks.
+
 ## Reassessment after direct replies
 
 An ordinary summary updates session context. An inbox decision can suggest

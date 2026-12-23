@@ -12,18 +12,22 @@ import (
 // Task versions are immutable. The input that created a revision can differ
 // from the turn that sent a particular part of it to an executor.
 type MainTask struct {
-	ID              string    `json:"id"`
-	Version         int       `json:"version"`
-	SourceTurn      string    `json:"source_turn"`
-	Instruction     string    `json:"instruction,omitempty"`
-	Goal            string    `json:"goal"`
-	Acceptance      string    `json:"acceptance,omitempty"`
-	Notify          bool      `json:"notify,omitempty"`
-	NotifyByDefault bool      `json:"notify_by_default,omitempty"`
-	NotifyWhen      string    `json:"notify_when,omitempty"`
-	State           string    `json:"state"`
-	CreatedAt       time.Time `json:"created_at"`
-	Operation       string    `json:"operation"`
+	Conversation    *ConversationTracking `json:"conversation,omitempty"`
+	Title           string                `json:"task_title,omitempty"`
+	CompletionMode  string                `json:"completion_mode,omitempty"`
+	UserAction      string                `json:"user_action,omitempty"`
+	ID              string                `json:"id"`
+	Version         int                   `json:"version"`
+	SourceTurn      string                `json:"source_turn"`
+	Instruction     string                `json:"instruction,omitempty"`
+	Goal            string                `json:"goal"`
+	Acceptance      string                `json:"acceptance,omitempty"`
+	Notify          bool                  `json:"notify,omitempty"`
+	NotifyByDefault bool                  `json:"notify_by_default,omitempty"`
+	NotifyWhen      string                `json:"notify_when,omitempty"`
+	State           string                `json:"state"`
+	CreatedAt       time.Time             `json:"created_at"`
+	Operation       string                `json:"operation"`
 }
 
 func (t MainTask) Current(r *TriggerReview) bool {
@@ -104,13 +108,14 @@ func bindTask(ctx context.Context, tx *sql.Tx, t Trigger) error {
 	if err != nil {
 		return err
 	}
-	if !current.Current(r) {
+	if current.Conversation != nil || !current.Current(r) {
 		return ErrConflict
 	}
 	return nil
 }
 
-// AttentionReceipts selects open tasks with a
+// Include whole user-acceptance groups so one verified target can't stand
+// in for siblings that are still under review. Other open tasks need a
 // pending worker, a problem, a revision awaiting work or an undelivered report. Dynamic
 // pause/offline state is only available from the daemon registry.
 func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trigger, error) {
@@ -118,13 +123,14 @@ func (s *Store) AttentionReceipts(ctx context.Context, sessionID string) ([]Trig
  SELECT tr.payload,tr.state FROM triggers tr
  JOIN main_tasks t ON t.session_id=tr.session_id AND t.id=json_extract(tr.payload,'$.review.task_id')
  AND t.version=json_extract(tr.payload,'$.review.version')
- WHERE tr.session_id=? AND tr.kind<>'schedule' AND tr.state IN ('pending','fired')
+ WHERE tr.session_id=? AND tr.kind<>'schedule'
  AND json_extract(t.payload,'$.state')='active'
  AND NOT EXISTS (SELECT 1 FROM main_tasks n WHERE n.session_id=t.session_id AND n.id=t.id AND n.version>t.version)
- AND (tr.state='pending' OR json_extract(tr.payload,'$.review.notification')='pending'
+ AND (json_extract(t.payload,'$.completion_mode')='user' OR
+ (tr.state IN ('pending','fired') AND (tr.state='pending' OR json_extract(tr.payload,'$.review.notification')='pending'
  OR json_extract(tr.payload,'$.review.state') IN ('failed','interrupted')
  OR json_extract(tr.payload,'$.review.verdict') IN ('blocked','needs_user','uncertain','partial')
- OR (json_extract(tr.payload,'$.review.followup') IS NULL AND json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted')))
+ OR (json_extract(tr.payload,'$.review.followup') IS NULL AND json_extract(tr.payload,'$.review.outcome') IN ('turn_failed','turn_interrupted')))))
  UNION ALL
  SELECT tr.payload,tr.state FROM main_tasks t JOIN triggers tr ON tr.id=(
    SELECT x.id FROM triggers x WHERE x.session_id=t.session_id AND x.kind<>'schedule'
@@ -169,12 +175,15 @@ func (s *Store) RelatedTasks(ctx context.Context, mainID, target, filter string,
  SELECT json_extract(r,'$.task_id') AS task,json_extract(r,'$.version') AS revision,
  `+receiptPriority+` AS priority
  FROM receipts GROUP BY task, revision
+ UNION ALL SELECT m.id,m.version,`+conversationPriority+` FROM main_tasks m
+ WHERE m.session_id=?1 AND m.id GLOB 'task_chat_*' AND json_extract(m.payload,'$.conversation.session')=?2 AND `+visibleConversation+`
  ), latest AS (
  SELECT *, row_number() OVER (PARTITION BY task ORDER BY revision DESC) AS rank FROM assignments
  ), classified AS (
  SELECT m.id,m.payload,json_extract(m.payload,'$.created_at') AS created,
  CASE WHEN json_extract(current.payload,'$.state') IN ('closed','cancelled') THEN json_extract(current.payload,'$.state')
  WHEN current.version>m.version THEN 'superseded'
+ WHEN priority=1 AND json_extract(current.payload,'$.completion_mode')='user' THEN 'attention'
  WHEN priority=4 THEN 'attention' WHEN priority=3 THEN 'progress'
  WHEN priority=2 THEN 'recorded' WHEN priority=1 THEN 'verified' ELSE 'ended' END AS status
  FROM latest l JOIN main_tasks m ON m.session_id=?1 AND m.id=l.task AND m.version=l.revision
@@ -225,6 +234,23 @@ func (s *Store) TaskReceipts(ctx context.Context, sessionID, id string) ([]Trigg
 // ReviseMainTask uses optimistic concurrency. Replaying the same tool call
 // returns its revision without reviving old watches or resubmitting work.
 func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainTask) (MainTask, error) {
+	return s.reviseTask(ctx, sessionID, next, false)
+}
+
+// ManageMainTask records a user decision without executing any work. A reopened
+// task starts a fresh revision so previous workers cannot revive old watches.
+func (s *Store) ManageMainTask(ctx context.Context, sessionID, id string, version int, action string) (MainTask, error) {
+	if version < 1 || (action != "complete" && action != "close" && action != "reopen") {
+		return MainTask{}, ErrConflict
+	}
+	next := MainTask{ID: id, Version: version + 1, CreatedAt: time.Now().UTC(), Operation: "user:" + action, UserAction: action, State: "closed"}
+	if action == "reopen" {
+		next.State = "active"
+	}
+	return s.reviseTask(ctx, sessionID, next, true)
+}
+
+func (s *Store) reviseTask(ctx context.Context, sessionID string, next MainTask, user bool) (MainTask, error) {
 	s.operationMu.Lock()
 	defer s.operationMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -232,6 +258,18 @@ func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainT
 		return MainTask{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Check eligibility before replaying a prior operation as well as before
+	// accepting a new decision. Archived conversations must stay hidden.
+	if strings.HasPrefix(next.ID, "task_chat_") {
+		var visible bool
+		err = tx.QueryRowContext(ctx, "SELECT "+visibleConversation+" FROM main_tasks m WHERE m.session_id=? AND m.id=? ORDER BY m.version DESC LIMIT 1", sessionID, next.ID).Scan(&visible)
+		if err != nil {
+			return MainTask{}, err
+		}
+		if !visible {
+			return MainTask{}, ErrConflict
+		}
+	}
 	var data string
 	err = tx.QueryRowContext(ctx, "SELECT payload FROM main_tasks WHERE session_id=? AND id=? AND version=?", sessionID, next.ID, next.Version).Scan(&data)
 	if err == nil {
@@ -239,7 +277,7 @@ func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainT
 		if err = json.Unmarshal([]byte(data), &old); err != nil {
 			return MainTask{}, err
 		}
-		if old.Operation == next.Operation {
+		if !user && old.Operation == next.Operation {
 			return old, nil
 		}
 		return MainTask{}, ErrConflict
@@ -251,10 +289,34 @@ func (s *Store) ReviseMainTask(ctx context.Context, sessionID string, next MainT
 	if err != nil {
 		return MainTask{}, err
 	}
-	if current.Version+1 != next.Version || current.State != "active" {
+	expected := "active"
+	if user && next.UserAction == "reopen" {
+		expected = "closed"
+	}
+	if current.Version+1 != next.Version || current.State != expected {
 		return MainTask{}, ErrConflict
 	}
-	if next.State != "active" {
+	if user {
+		next.SourceTurn = current.SourceTurn
+		next.Notify, next.NotifyWhen, next.NotifyByDefault = current.Notify, current.NotifyWhen, current.NotifyByDefault
+	}
+	if current.Conversation != nil {
+		if next.Notify || next.CompletionMode != "" {
+			return MainTask{}, ErrConflict
+		}
+		info := *current.Conversation
+		if next.State == "active" {
+			info.Status, info.Summary = "progress", ""
+		}
+		next.Conversation = &info
+	}
+	if next.Title == "" {
+		next.Title = current.Title
+	}
+	if next.CompletionMode == "" {
+		next.CompletionMode = current.CompletionMode
+	}
+	if user || next.State != "active" {
 		next.Goal = current.Goal
 		next.Acceptance = current.Acceptance
 	}
@@ -284,7 +346,7 @@ func (s *Store) AttentionLinks(ctx context.Context, mainID, term string, tasks b
  ) ORDER BY o.activity_at DESC,s.id LIMIT 60`
 	if tasks {
 		query = `SELECT '',m.id,json_extract(m.payload,'$.goal'),0,0,'' FROM main_tasks m
- WHERE m.session_id=? AND instr(lower(json_extract(m.payload,'$.goal')||' '||m.id),lower(?))>0
+ WHERE m.session_id=? AND ` + visibleConversation + ` AND instr(lower(json_extract(m.payload,'$.goal')||' '||m.id),lower(?))>0
  AND NOT EXISTS(SELECT 1 FROM main_tasks n WHERE n.session_id=m.session_id AND n.id=m.id AND n.version>m.version)
  ORDER BY json_extract(m.payload,'$.created_at') DESC,m.id LIMIT 40`
 	} else {
@@ -323,12 +385,14 @@ func (s *Store) TaskMentions(ctx context.Context, mainID, term string) ([]Attent
 	// Unary + strips c.id's TEXT affinity so SQLite can use the second
 	// index column (the affinity-less json_extract expression) as well.
 	rows, err := s.db.QueryContext(ctx, `WITH candidates AS MATERIALIZED (
- SELECT m.id,m.version,json_extract(m.payload,'$.goal') AS goal,
+ SELECT m.id,m.version,coalesce(json_extract(m.payload,'$.task_title'),json_extract(m.payload,'$.goal')) AS goal,
+ json_extract(m.payload,'$.completion_mode') AS completion_mode,
+ CASE WHEN m.id GLOB 'task_chat_*' THEN `+conversationPriority+` END AS tracking_priority,
  json_extract(m.payload,'$.state') AS task_state,json_extract(m.payload,'$.created_at') AS created
- FROM main_tasks m WHERE m.session_id=?1
+ FROM main_tasks m WHERE m.session_id=?1 AND `+visibleConversation+`
  AND NOT EXISTS(SELECT 1 FROM main_tasks n WHERE n.session_id=m.session_id AND n.id=m.id AND n.version>m.version)
  AND (?3 OR json_extract(m.payload,'$.state') NOT IN ('closed','cancelled'))
- AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE instr(zotigo_lower(json_extract(m.payload,'$.goal')||' '||m.id),value)=0)
+ AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE instr(zotigo_lower(coalesce(json_extract(m.payload,'$.task_title'),'')||' '||json_extract(m.payload,'$.goal')||' '||m.id),value)=0)
  ), receipts AS (
  SELECT c.id,tr.state,json_extract(tr.payload,'$.review') AS r
  FROM candidates c CROSS JOIN triggers tr
@@ -341,10 +405,11 @@ func (s *Store) TaskMentions(ctx context.Context, mainID, term string) ([]Attent
  FROM receipts GROUP BY id
  ), classified AS (
  SELECT c.id,c.goal,c.created,CASE WHEN task_state IN ('closed','cancelled') THEN task_state
+ WHEN priority=1 AND completion_mode='user' THEN 'attention'
  WHEN priority=4 THEN 'attention' WHEN priority=3 THEN 'progress'
  WHEN priority=2 THEN 'recorded' WHEN priority=1 THEN 'verified'
  WHEN priority=0 THEN 'ended' ELSE 'awaiting' END AS status
- FROM candidates c LEFT JOIN assignments a ON a.id=c.id
+ FROM candidates c LEFT JOIN (SELECT * FROM assignments UNION ALL SELECT id,tracking_priority FROM candidates WHERE tracking_priority IS NOT NULL) a ON a.id=c.id
  )
  SELECT id,goal,status FROM classified ORDER BY
  CASE WHEN status IN ('attention','awaiting') THEN 0 WHEN status='progress' THEN 1
@@ -352,7 +417,7 @@ func (s *Store) TaskMentions(ctx context.Context, mainID, term string) ([]Attent
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var links []AttentionLink
 	for rows.Next() {
 		var link AttentionLink

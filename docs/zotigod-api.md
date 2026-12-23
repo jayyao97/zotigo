@@ -1714,6 +1714,20 @@ profiles return 400. Changing the initial profile after creation returns 409.
 Use the session profile or Codex settings endpoint for changes within a
 runtime. Both settings methods return the same shape in the standard envelope.
 
+Hosts returning `tracking_enabled` support opt-in conversation tracking.
+PATCH this boolean only with automatic summaries enabled (400 otherwise).
+The default is false. Disabling Main Agent or summaries resets it. Each
+opt-in sets a new read-only `tracking_since` cutoff. Tracking shares the
+summary call, independent of reminders and automatic assignment review.
+A `task_chat_` task records its source and progress under `conversation`
+(`session`, `through`, `status`, optional `summary`). Board, attention and
+task responses project its current revision as an event with
+`conversation: true`. The event ID is the task ID. This is a display record
+with no corresponding trigger or execution cost. Progress maps to
+`waiting`, a reported resolution to `recorded`, and blockers or decisions
+to `reviewed` with `blocked` or `needs_user`. None implies verification.
+Manual revisions and state changes keep the source association.
+
 When `runtime_selection` is true, clients can use the host's Codex model
 catalog. Set `initial_codex`, `context_codex` or `review_codex` to an object
 with `model` and `reasoning_effort`. Each replaces its corresponding profile.
@@ -1760,6 +1774,19 @@ Only enabled hosts advertise `main_agent` and serve the following routes.
   tool call resumes the original reservation.
   A missing default profile or archived home may cause HTTP 409. Use the
   existing session endpoints for messages, steering, approval and history.
+* `POST /main-agent/task` accepts `task_id`, the current integer `task_version`
+  and `action` (`complete`, `close` or `reopen`) from the authenticated client.
+  Only enable these controls when the overview advertises `task_actions: true`.
+  Completion and closure create a closed revision with a distinct `user_action`.
+  Reopening a closed task creates an active revision without dispatching work
+  or reactivating old watches. Cancelled tasks stay cancelled. Refresh on 409.
+  These operations do not stop running sessions, change historical reviews or
+  request model calls.
+* New Main Agent assignments may specify a short `task_title` and a
+  `completion_mode`. With `user`, verified evidence still requires personal
+  acceptance. With `automatic`, clients show completion once all current
+  parts are verified. This is derived from receipts, independent of delivery
+  and manual closure. Older tasks keep the previous results workflow.
 * `GET /main-agent` returns `session_id`, `events` and `turns`. It creates no
   session. Events use trigger history limits (pending plus up to 100 other
   receipts by expiry). Each has `id`, `title`, `handoff`, optional target

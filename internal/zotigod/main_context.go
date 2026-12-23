@@ -31,8 +31,10 @@ type activityExcerpt struct {
 	sessionOrigin
 	turnID     string
 	localInput bool
-	Dialogue   []string `json:"dialogue,omitempty"`
-	Truncated  bool     `json:"partial,omitempty"`
+	directText []string
+	Tracking   []trackingCandidate `json:"tracking_candidates,omitempty"`
+	Dialogue   []string            `json:"dialogue,omitempty"`
+	Truncated  bool                `json:"partial,omitempty"`
 }
 
 type sessionOrigin struct {
@@ -239,6 +241,7 @@ func (h *handler) activityExcerpt(ctx context.Context, v workspace.SessionActivi
 		}
 		a.observe(item, end.Turn)
 		if item.Type == session.DisplayItemUserMessage {
+			a.directText = nil
 			a.localInput = item.Command != nil && item.Command.Type == wire.CommandMessage && a.Origin == "direct_user"
 		}
 		if item.Type != session.DisplayItemUserMessage && item.Type != session.DisplayItemSteeringMessage && item.Type != session.DisplayItemAssistantMessage {
@@ -268,6 +271,9 @@ func (h *handler) activityExcerpt(ctx context.Context, v workspace.SessionActivi
 		}
 		role := contextRole(item)
 		line := role + ": " + reviewText(msg, width)
+		if a.localInput && role == "user" && !since.IsZero() && msg != "[attachment omitted]" {
+			a.directText = append(a.directText, boundedToolText(msg, width))
+		}
 		if role != "assistant" {
 			latestInput = line
 		}
@@ -410,6 +416,9 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 	}
 	var dispatches []workspace.Trigger
 	tasks, err := h.catalog.TriggerHistory(ctx, id, "")
+	if err == nil {
+		tasks, err = h.withConversationTasks(ctx, tasks, "context", "", time.Time{}, time.Time{})
+	}
 	if err != nil {
 		gaps["task"] = true
 	} else if versions, err := h.catalog.TaskVersions(ctx, id, tasks); err != nil {
@@ -496,6 +505,14 @@ func (h *handler) attachMainContext(ctx context.Context, id string, request *wir
 					status["acceptance"] = reviewText(v.Acceptance, 120)
 				}
 				detail["task_id"], detail["task_version"], detail["goal"] = v.ID, version, reviewText(v.Goal, 140)
+			}
+			if t.Kind == "conversation" {
+				delete(status, "trigger")
+				delete(detail, "trigger")
+				status["tracking"], detail["tracking"] = "conversation", "conversation"
+				if history := versions[t.Review.TaskID]; len(history) > 0 && history[0].Conversation != nil {
+					status["state"], detail["state"] = history[0].Conversation.Status, history[0].Conversation.Status
+				}
 			}
 			add("task:"+key, status, detail, mentionsMainSource(query, t.ID, t.Review.TaskID, t.WatchSessionID, t.Title), 1800)
 		}
@@ -606,6 +623,7 @@ func (h *handler) summarizeNext(ctx context.Context, now time.Time) (bool, error
 		screen = checkErr == nil && !tracked
 	}
 	if len(a.Dialogue) > 0 {
+		a.Tracking = h.trackingCandidates(run, settings, a)
 		result = h.generateContext(run, settings, a, screen)
 	}
 	receipt := workspace.ContextReceipt{SessionID: v.ID, Sequence: v.Sequence, Finished: time.Now().UTC(), Duration: time.Since(start).Milliseconds(), Model: result.Model, Calls: result.Calls, Usage: result.Usage, Error: result.Error}
@@ -619,12 +637,26 @@ func (h *handler) summarizeNext(ctx context.Context, now time.Time) (bool, error
 			receipt.Attention = strings.TrimSpace(line) == "ATTENTION" && result.Summary != "" && run.Err() == nil
 		}
 	}
+	var task *workspace.MainTask
+	if a.Tracking != nil {
+		result.Summary, task = parseTracking(a, result.Summary)
+		receipt.Attention = receipt.Attention && result.Summary != ""
+	}
 	if result.Summary != "" {
 		h.warmExcerpt(run, v, settings)
 	}
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 	defer stop()
-	err = h.catalog.FinishContext(save, receipt, reviewText(result.Summary, 2048))
+	if task != nil {
+		h.main.routingMu.RLock()
+		if run.Err() != nil || h.mainSettings() != settings {
+			task = nil
+		}
+		err = h.catalog.FinishContextWithTask(save, receipt, reviewText(result.Summary, 2048), workerbase.MainSessionID, task)
+		h.main.routingMu.RUnlock()
+	} else {
+		err = h.catalog.FinishContext(save, receipt, reviewText(result.Summary, 2048))
+	}
 	if result.Usage != nil {
 		status := "completed"
 		if result.Error != "" {
@@ -655,6 +687,9 @@ func (h *handler) generateContext(ctx context.Context, settings mainSettings, a 
 	instructions := contextInstructions
 	if screen {
 		instructions += inboxScreenInstructions
+	}
+	if a.Tracking != nil {
+		instructions += trackingInstructions
 	}
 	return h.runMainInference(ctx, model, instructions, string(data))
 }

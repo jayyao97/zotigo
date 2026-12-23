@@ -193,3 +193,29 @@ func TestMainTaskVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestUserTaskDecision(t *testing.T) {
+	h, m, _ := mainFixture(t, "http://127.0.0.1:1")
+	tr, _, err := h.registerTrigger(t.Context(), m, wire.RuntimeToolRequest{CallID: "test-decision"}, followUpInput{taskInput: taskInput{TaskTitle: "install", TaskGoal: "install and verify", CompletionMode: "user", Notify: true, NotifyWhen: "if ok"}, Title: "test", OnFire: "check", TTL: 3600, DeliveryMode: "queue"}, workspace.Trigger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := tr.Review.TaskID
+	decide := func(action string, v, code int) {
+		w := httptest.NewRecorder()
+		h.handleTaskDecision(w, httptest.NewRequest("POST", "/main-agent/task", strings.NewReader(fmt.Sprintf(`{"task_id":%q,"task_version":%d,"action":%q}`, id, v, action))))
+		if w.Code != code {
+			t.Fatalf("%s %d: %d %s", action, v, w.Code, w.Body.String())
+		}
+	}
+	decide("reopen", 1, 409)
+	decide("complete", 1, 200)
+	decide("close", 1, 409)
+	decide("reopen", 2, 200)
+	task, err := h.catalog.MainTask(t.Context(), m.SessionID, id)
+	if err != nil || task.State != "active" || task.Version != 3 || task.Current(tr.Review) || task.Title != "install" || task.Goal != "install and verify" || task.NotifyWhen != "if ok" || task.CompletionMode != "user" {
+		t.Fatalf("%+v %v", task, err)
+	}
+	decide("close", 3, 200)
+	decide("invalid", 4, 400)
+}

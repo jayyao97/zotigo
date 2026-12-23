@@ -63,7 +63,7 @@ func MainSessionTools() []RuntimeToolSpec {
 	fields["notify_when"].(map[string]any)["description"] = "Only report if review confirms this condition. Omit to retain the existing condition while reports are enabled."
 	fields["action"] = map[string]any{"type": "string", "enum": []string{"revise", "cancel", "close"}}
 	specs = append(specs, RuntimeToolSpec{Namespace: "zotigo", Name: "update_task", Write: true,
-		Description: "On user request only. For revise, supply the updated task_goal and restate acceptance. Omitted notification settings are retained, including conditions. Set notify=false to disable. cancel or close ends tracking. Does not change execution.",
+		Description: "On user request only. For revise, supply the updated task_goal and restate acceptance. Omitted notification settings are retained, including conditions. Set notify=false to disable. cancel or close ends tracking. Does not change execution. Conversation tasks (task_chat_*) are passive only. Do not attach watches, set notifications or dispatch them.",
 		Schema:      map[string]any{"type": "object", "properties": fields, "required": []string{"task_id", "task_version", "action"}, "additionalProperties": false}})
 	return append(specs, RuntimeToolSpec{
 		Namespace: "zotigo", Name: "create_workspace", Write: true,
@@ -77,13 +77,15 @@ func taskFields() map[string]any {
 		return map[string]any{"type": "string", "minLength": 1, "maxLength": n, "description": description}
 	}
 	return map[string]any{
-		"task_key":     text(100, "Same key for parts of one new joint task only."),
-		"task_id":      text(100, "Existing daemon task ID. Omit for new work even in an existing session. Never a ticket number."),
-		"task_version": map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
-		"task_goal":    text(2048, "Tracking only. Does not replace the message."),
-		"acceptance":   text(1024, "Required evidence. Restate current criteria on revision."),
-		"notify":       map[string]any{"type": "boolean", "description": "For a new queue watch or callback, set true for an in-chat report after automatic review. Defaults to false."},
-		"notify_when":  text(512, "Only with notify=true. Preserve an explicit condition such as 'only if checks fail'. Omit for every outcome. Sent to the reviewer."),
+		"task_key":        text(100, "Same key for parts of one new joint task only."),
+		"task_id":         text(100, "Existing daemon task ID. Omit for new work even in an existing session. Never a ticket number."),
+		"task_version":    map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
+		"task_title":      text(160, "Short, recognizable title for the task list. Omit when attaching."),
+		"completion_mode": map[string]any{"type": "string", "enum": []string{"automatic", "user"}, "description": "New task or revision. Choose user when final sign-off or personal testing is needed, automatic when verified evidence suffices. Independent of notification. Omit when attaching."},
+		"task_goal":       text(2048, "Tracking only. Does not replace the message."),
+		"acceptance":      text(1024, "Required evidence. Restate current criteria on revision."),
+		"notify":          map[string]any{"type": "boolean", "description": "For a new queue watch or callback, set true for an in-chat report after automatic review. Defaults to false."},
+		"notify_when":     text(512, "Only with notify=true. Preserve an explicit condition such as 'only if checks fail'. Omit for every outcome. Sent to the reviewer."),
 	}
 }
 
@@ -93,6 +95,6 @@ func SessionGuidance(id string) string {
 	}
 	return `Use list_runtimes for workspaces. Delegate with send_session_message or create_session, then return. review_trigger_id means already watched. Report review_error without resending. Respect denials and check existing receipts before retrying.
 ` + dispatchReportHelp + `
-Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
+Give new tasks a short task_title and choose completion_mode based on whether the user must personally accept the result. Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
 Callbacks and watches are one-shot and user-authorized only. Default queue records on the board with optional isolated review. Use steer only when feedback should affect the active turn or start a turn. Never schedule unsolicited work.`
 }

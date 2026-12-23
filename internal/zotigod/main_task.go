@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -26,13 +28,15 @@ func (condition *reportCondition) UnmarshalJSON(data []byte) error {
 }
 
 type taskInput struct {
-	TaskID      string          `json:"task_id,omitempty"`
-	TaskVersion int             `json:"task_version,omitempty"`
-	TaskKey     string          `json:"task_key,omitempty"`
-	TaskGoal    string          `json:"task_goal,omitempty"`
-	Acceptance  string          `json:"acceptance,omitempty"`
-	Notify      bool            `json:"notify,omitempty"`
-	NotifyWhen  reportCondition `json:"notify_when,omitempty"`
+	TaskTitle      string          `json:"task_title,omitempty"`
+	CompletionMode string          `json:"completion_mode,omitempty"`
+	TaskID         string          `json:"task_id,omitempty"`
+	TaskVersion    int             `json:"task_version,omitempty"`
+	TaskKey        string          `json:"task_key,omitempty"`
+	TaskGoal       string          `json:"task_goal,omitempty"`
+	Acceptance     string          `json:"acceptance,omitempty"`
+	Notify         bool            `json:"notify,omitempty"`
+	NotifyWhen     reportCondition `json:"notify_when,omitempty"`
 }
 
 func (in taskInput) validNotification() bool {
@@ -61,6 +65,9 @@ func (h *handler) checkGroupReport(ctx context.Context, c sessionToolCaller, req
 	if err != nil {
 		return err
 	}
+	if in.CompletionMode != "" && task.CompletionMode != in.CompletionMode {
+		return errors.New("completion_mode conflicts with the task group")
+	}
 	if task.State != "active" || task.Version != 1 {
 		return errors.New("task group changed; refresh list_triggers before dispatch")
 	}
@@ -88,16 +95,19 @@ func (h *handler) validateTask(ctx context.Context, c sessionToolCaller, in task
 	if !in.validNotification() {
 		return errors.New("notify_when requires notify=true and a nonempty condition up to 512 bytes")
 	}
-	if len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 || len(in.TaskKey) > 100 || (in.TaskKey != "" && strings.TrimSpace(in.TaskKey) == "") {
+	if !in.validPresentation() || len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 || len(in.TaskKey) > 100 || (in.TaskKey != "" && strings.TrimSpace(in.TaskKey) == "") {
 		return errors.New("invalid task goal, acceptance or key length")
 	}
 	if in.TaskID == "" && in.TaskVersion == 0 {
 		return nil
 	}
-	if in.TaskID == "" || in.TaskVersion < 1 || in.TaskGoal != "" || in.TaskKey != "" || in.Acceptance != "" || in.Notify {
+	if in.TaskID == "" || in.TaskVersion < 1 || in.TaskTitle != "" || in.CompletionMode != "" || in.TaskGoal != "" || in.TaskKey != "" || in.Acceptance != "" || in.Notify {
 		return errors.New("attach with task_id and task_version only; use update_task to change goals")
 	}
 	t, err := h.catalog.MainTask(ctx, c.SessionID, in.TaskID)
+	if err == nil && t.Conversation != nil {
+		return errors.New("conversation tasks are tracking only; do not dispatch them")
+	}
 	if err != nil || t.State != "active" || t.Version != in.TaskVersion {
 		return errors.New("unknown, closed or outdated task; refresh list_triggers before dispatch")
 	}
@@ -117,7 +127,7 @@ func initTask(c sessionToolCaller, req wire.RuntimeToolRequest, in followUpInput
 	if goal == "" {
 		goal = reviewText(in.OnFire, 2048)
 	}
-	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyByDefault: in.notifyByDefault, NotifyWhen: string(in.NotifyWhen), State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
+	tr.NewTask = &workspace.MainTask{ID: r.TaskID, Version: 1, Title: strings.TrimSpace(in.TaskTitle), CompletionMode: in.CompletionMode, Goal: goal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyByDefault: in.notifyByDefault, NotifyWhen: string(in.NotifyWhen), State: "active", SourceTurn: c.TurnID, Instruction: c.Instruction, CreatedAt: now, Operation: tr.ID}
 }
 
 // External callback bodies are only returned for an explicit lookup by the
@@ -131,6 +141,15 @@ func (h *handler) mainTaskDetails(ctx context.Context, sessionID, id string) (an
 	if err != nil {
 		return nil, err
 	}
+	if task.Conversation != nil {
+		receipts, err = h.withConversationTasks(ctx, receipts, "task", id, time.Time{}, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		if len(receipts) == 0 {
+			return nil, sql.ErrNoRows
+		}
+	}
 	active, err := h.activeReviewSources(ctx, receipts)
 	if err != nil {
 		return nil, err
@@ -141,6 +160,12 @@ func (h *handler) mainTaskDetails(ctx context.Context, sessionID, id string) (an
 			continue
 		}
 		item := map[string]any{"trigger_id": t.ID, "session_id": t.WatchSessionID, "state": t.State, "review_state": t.Review.State, "target_turn": t.Review.TargetTurn, "outcome": t.Review.Outcome, "verdict": t.Review.Verdict, "summary": reviewText(t.Review.Summary, 1024)}
+		if t.Kind == "conversation" {
+			delete(item, "trigger_id")
+			item["tracking"] = "conversation"
+			item["state"] = task.Conversation.Status
+			delete(item, "review_state")
+		}
 		if t.Review.Error != "" {
 			item["review_error"] = t.Review.Error
 		}
@@ -207,7 +232,7 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 	if err := decodeSessionToolArguments(req.Arguments, &in); err != nil {
 		return empty, err
 	}
-	if in.TaskID == "" || in.TaskVersion < 1 || in.TaskKey != "" || len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 {
+	if !in.validPresentation() || in.TaskID == "" || in.TaskVersion < 1 || in.TaskKey != "" || len(in.TaskGoal) > 2048 || len(in.Acceptance) > 1024 {
 		return empty, errors.New("invalid task revision")
 	}
 	current, err := h.catalog.MainTask(ctx, c.SessionID, in.TaskID)
@@ -217,6 +242,9 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 	in.Notify = current.Notify
 	if in.NotifyOverride != nil {
 		in.Notify = *in.NotifyOverride
+	}
+	if current.Conversation != nil && (in.Notify || in.CompletionMode != "") {
+		return empty, errors.New("conversation tasks are silent tracking only")
 	}
 	if in.Notify && in.NotifyWhen == "" {
 		in.NotifyWhen = reportCondition(current.NotifyWhen)
@@ -238,8 +266,42 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 		return empty, errors.New("choose revise, cancel or close")
 	}
 	byDefault := current.NotifyByDefault && in.NotifyOverride == nil && in.NotifyWhen == ""
-	next := workspace.MainTask{NotifyByDefault: byDefault, ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: string(in.NotifyWhen), Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
+	next := workspace.MainTask{Title: strings.TrimSpace(in.TaskTitle), CompletionMode: in.CompletionMode, NotifyByDefault: byDefault, ID: in.TaskID, Version: in.TaskVersion + 1, State: state, Goal: in.TaskGoal, Acceptance: in.Acceptance, Notify: in.Notify, NotifyWhen: string(in.NotifyWhen), Instruction: c.Instruction, SourceTurn: c.TurnID, CreatedAt: time.Now().UTC(), Operation: toolDigest(c.TurnID, req.CallID, string(req.Arguments))}
 	saved, err := h.catalog.ReviseMainTask(ctx, c.SessionID, next)
 	saved.Instruction, saved.Operation = "", ""
 	return saved, err
+}
+
+func (in taskInput) validPresentation() bool {
+	return len(in.TaskTitle) <= 160 && (in.CompletionMode == "" || in.CompletionMode == "user" || in.CompletionMode == "automatic")
+}
+
+func (h *handler) handleTaskDecision(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID      string `json:"task_id"`
+		Version int    `json:"task_version"`
+		Action  string `json:"action"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !strings.HasPrefix(in.ID, "task_") || len(in.ID) > 100 || in.Version < 1 || (in.Action != "complete" && in.Action != "close" && in.Action != "reopen") {
+		writeAPIError(w, 400, "invalid task decision")
+		return
+	}
+	h.main.routingMu.RLock()
+	defer h.main.routingMu.RUnlock()
+	if !h.mainEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	saved, err := h.catalog.ManageMainTask(r.Context(), workerbase.MainSessionID, in.ID, in.Version, in.Action)
+	if errors.Is(err, workspace.ErrConflict) || errors.Is(err, sql.ErrNoRows) {
+		writeAPIError(w, 409, "task changed, refresh before retrying")
+		return
+	}
+	if err != nil {
+		writeAPIError(w, 500, "cannot update task")
+		return
+	}
+	writeAPIJSON(w, 200, map[string]any{"task_id": saved.ID, "task_version": saved.Version})
 }

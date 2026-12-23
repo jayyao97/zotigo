@@ -200,13 +200,14 @@ func (h *handler) provisionMainWorkspace(ctx context.Context, path string, home 
 }
 
 type mainEvent struct {
-	Callback string                  `json:"untrusted_callback,omitempty"`
-	Handoff  string                  `json:"handoff"`
-	Activity string                  `json:"activity,omitempty"`
-	ID       string                  `json:"id"`
-	Title    string                  `json:"title"`
-	Target   string                  `json:"target,omitempty"`
-	Review   workspace.TriggerReview `json:"review"`
+	Conversation bool                    `json:"conversation,omitempty"`
+	Callback     string                  `json:"untrusted_callback,omitempty"`
+	Handoff      string                  `json:"handoff"`
+	Activity     string                  `json:"activity,omitempty"`
+	ID           string                  `json:"id"`
+	Title        string                  `json:"title"`
+	Target       string                  `json:"target,omitempty"`
+	Review       workspace.TriggerReview `json:"review"`
 }
 
 func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +305,19 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, 500, "could not load Main Agent tasks")
 		return
 	}
+	var from, to time.Time
+	if view == "board" {
+		from, to = *window.Since, *window.Until
+	}
+	var selected string
+	if view == "task" {
+		selected = query.Get("task_id")
+	}
+	triggers, err = h.withConversationTasks(ctx, triggers, view, selected, from, to)
+	if err != nil {
+		writeAPIError(w, 500, "could not load conversation tasks")
+		return
+	}
 	var versions map[string][]workspace.MainTask
 	if view != "usage" {
 		versions, err = h.catalog.TaskVersions(ctx, id, triggers)
@@ -320,7 +334,9 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		if view == "task" {
 			for _, history := range versions {
 				for _, v := range history {
-					taskSources[v.SourceTurn] = true
+					if v.Conversation == nil {
+						taskSources[v.SourceTurn] = true
+					}
 					if window.Since == nil || v.CreatedAt.Before(*window.Since) {
 						start := v.CreatedAt
 						window.Since = &start
@@ -351,19 +367,19 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		if t.State != "pending" && t.State != "fired" {
 			review.State = t.State
 		}
-		event := mainEvent{ID: t.ID, Title: t.Title, Target: t.WatchSessionID, Review: review, Handoff: t.OnFire}
+		event := mainEvent{Conversation: t.Kind == "conversation", ID: t.ID, Title: t.Title, Target: t.WatchSessionID, Review: review, Handoff: t.OnFire}
 		if view == "attention" && len(versions[review.TaskID]) > 0 && !versions[review.TaskID][0].Current(&review) {
 			// A revision with no current receipts uses a historical ID only as a link.
 			event.Handoff, event.Target, event.Review.Summary, event.Review.Verdict = "", "", "", ""
 			event.Review.Followup = nil
 		}
-		if view == "task" {
+		if view == "task" && !event.Conversation {
 			taskSources[review.SourceTurn] = true
 			if t.Kind == "callback" {
 				event.Callback = t.CallbackText
 			}
 		}
-		if review.State == "waiting" && event.Target != "" {
+		if !event.Conversation && review.State == "waiting" && event.Target != "" {
 			if target, ok := h.registry.Get(event.Target); ok {
 				switch {
 				case target.State == SessionStatePaused || target.State == SessionStatePausing:
@@ -388,7 +404,7 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 		FinishedAt time.Time `json:"finished_at"`
 	}
 	turns := []mainTurn{}
-	if store, ok := h.store.(*session.FileStore); ok && view != "board" && view != "attention" {
+	if store, ok := h.store.(*session.FileStore); ok && view != "board" && view != "attention" && (view != "task" || len(taskSources) > 0) {
 		q := session.DisplayPageQuery{ContentKind: session.DisplayContentEvent, Limit: 128}
 		seen := map[string]bool{}
 		for {
@@ -420,7 +436,7 @@ func (h *handler) handleMainAgent(w http.ResponseWriter, r *http.Request) {
 			q.HasBefore, q.Before = true, page.Items[0].Sequence
 		}
 	}
-	data := map[string]any{"session_id": id, "events": events, "turns": turns, "view": view}
+	data := map[string]any{"task_actions": true, "session_id": id, "events": events, "turns": turns, "view": view}
 	if view == "board" {
 		data["tasks"] = boardTasks(versions, triggers, *window.Since, *window.Until)
 	} else if versions != nil {

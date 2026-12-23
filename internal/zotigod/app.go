@@ -417,6 +417,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		mux.HandleFunc("GET /attention", handler.handleAttention)
 		mux.HandleFunc("GET /main-agent/settings", handler.handleMainSettings)
 		mux.HandleFunc("PATCH /main-agent/settings", handler.handleMainSettings)
+		mux.HandleFunc("POST /main-agent/task", handler.handleTaskDecision)
 		mux.HandleFunc("GET /main-agent", handler.handleMainAgent)
 		mux.HandleFunc("POST /main-agent", handler.handleMainAgent)
 	}
