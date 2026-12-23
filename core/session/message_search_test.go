@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,21 @@ func TestHostMessageSearch(t *testing.T) {
 	if hits[0].Session != first.ID || !strings.Contains(hits[0].Snippet, "API_123") || hits[0].Sequence == 0 {
 		t.Fatal(hits)
 	}
+	add(first.ID, "已合入"+strings.Repeat("内容", 120)+"生服改动")
+	add(second.ID, "生服")
+	add(second.ID, "合入")
+	refresh()
+	for _, q := range []string{"生服 合入", "合入　 生服", "生服 合", "生服 生服 合入"} {
+		m := check(q, 1)[0]
+		if m.Session != first.ID || !strings.Contains(m.Snippet, "合入") || !strings.Contains(m.Snippet, "生服") || len([]rune(m.Snippet)) > 120 {
+			t.Fatalf("unexpected snippet %+v", m)
+		}
+	}
+	check("api_123 中文图片", 1)
+	if repeated, single := check(strings.Repeat("生服 ", 21), 2), check("生服", 2); !slices.Equal(repeated, single) {
+		t.Fatalf("repetition changed excerpts: %+v vs %+v", repeated, single)
+	}
+	check("生服 发布", 0)
 	add(second.ID, "新 图片")
 	refresh()
 	check("图片", 2)
@@ -147,7 +163,7 @@ func TestHostMessageSearchBatchAndDeletion(t *testing.T) {
 
 func BenchmarkHostMessageSearch(b *testing.B) {
 	s, _ := newMessageSearchFixture(b, 5000)
-	for _, q := range []string{"图片预算", "图片", "不存在"} {
+	for _, q := range []string{"图片预算", "图片", "预算 文件", "图片 文件", "不存在"} {
 		b.Run(q, func(b *testing.B) {
 			for b.Loop() {
 				if _, err := s.Search(b.Context(), SearchQuery{Query: q, Types: []string{"message"}, GroupBy: "session", Cursor: ""}, ""); err != nil {
@@ -331,6 +347,9 @@ func TestUnifiedSearchScopesAndRanking(t *testing.T) {
 	}
 	if _, err := s.index.db.Exec("UPDATE session_organization SET project_id='p',workspace_id='w' WHERE session_id=?", ids[4]); err != nil {
 		t.Fatal(err)
+	}
+	if r := run(SearchQuery{Query: "review OUR", Types: []string{"session"}}); len(r.Hits) != 1 || r.Hits[0].Session != ids[2] {
+		t.Fatalf("separated title terms: %+v", r)
 	}
 	if r := run(SearchQuery{Query: "budget review notes"}); len(r.Hits) != 1 || r.Hits[0].Session != ids[4] {
 		t.Fatal(r)

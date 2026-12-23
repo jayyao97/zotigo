@@ -1330,7 +1330,11 @@ to list each matching message separately.
 
 - `query` is required. Trimmed length is 1–256 Unicode characters. Message
   search requires 2–64 characters. A combined query outside that range still
-  searches names. Message matching uses literal text including Markdown.
+  searches names. Whitespace separates literal terms, including Markdown
+  punctuation. All terms must occur in one message in any order. If every
+  term is a single character, the body query remains a literal phrase so
+  it can use the adjacent-pair index. Title-only search requires all terms
+  in one title.
 - `types` is an optional array of `project`, `workspace`, `session` (title)
   and `message` (body). Omit it or send an empty array for all four.
 - `group_by` defaults to `session` for combined searches. Searching bodies

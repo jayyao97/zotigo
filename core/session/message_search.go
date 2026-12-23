@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,17 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"modernc.org/sqlite"
 )
-
-func init() {
-	// SQLite's built-in lower only folds ASCII, unlike displaySearchText.
-	sqlite.MustRegisterDeterministicScalarFunction("zotigo_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		text, _ := args[0].(string)
-		return strings.ToLower(text), nil
-	})
-}
 
 type MessageHit struct {
 	Session   string `json:"session"`
@@ -475,13 +464,42 @@ func (s *FileStore) searchPage(ctx context.Context, db *sql.DB, out SearchResult
 	// sessions that have no display log yet.
 	matches := "SELECT NULL session,0 seq,0 stamp WHERE 0"
 	var args []any
+	// Repeated words must not consume extra space in the snippet or add
+	// duplicate constraints. Keep the original phrase for ranking.
+	terms := strings.Fields(query)
+	seen := make(map[string]bool, len(terms))
+	unique := make([]string, 0, len(terms))
+	for _, term := range terms {
+		if !seen[term] {
+			unique = append(unique, term)
+			seen[term] = true
+		}
+	}
+	bodyTerms := unique
 	if body {
+		// Intersect indexed pairs within each word, never across whitespace.
+		// Single characters are checked on the small candidate set. If there
+		// is no indexable word, retain the literal phrase instead of scanning.
+		var grams []string
+		for _, word := range unique {
+			if pairs := messagePairs(word); pairs != "" {
+				grams = append(grams, pairs)
+			}
+		}
+		if len(grams) == 0 {
+			grams = []string{messagePairs(query)}
+			bodyTerms = []string{query}
+		}
 		matches = `SELECT d.session,d.seq,i.message_at stamp FROM pairs
  CROSS JOIN docs d ON d.id=pairs.rowid
  CROSS JOIN catalog.display_items i ON i.session_id=d.session AND i.sequence=d.seq
  JOIN catalog.display_index_files f ON f.session_id=d.session AND f.observed_size>=0
- WHERE pairs MATCH ? AND i.content_kind='conversation' AND instr(i.search_text,?)>0`
-		args = append(args, messagePairs(query), query)
+ WHERE pairs MATCH ? AND i.content_kind='conversation'`
+		args = append(args, strings.Join(grams, " "))
+		for _, word := range bodyTerms {
+			matches += " AND instr(i.search_text,?)>0"
+			args = append(args, word)
+		}
 		if !raw {
 			matches = `SELECT session,seq,stamp FROM (
  SELECT *,row_number() OVER (PARTITION BY session ORDER BY stamp DESC,seq DESC) AS ordinal
@@ -499,15 +517,18 @@ func (s *FileStore) searchPage(ctx context.Context, db *sql.DB, out SearchResult
 	if titles {
 		position = "instr(zotigo_lower(v.title),?)"
 		args = append(args, query)
-		if terms := strings.Fields(query); locations && len(terms) > 1 {
-			words, err := json.Marshal(terms)
+		if len(terms) > 1 {
+			words, err := json.Marshal(unique)
 			if err != nil {
 				return out, err
 			}
-			position = "CASE WHEN " + position + `>0 THEN instr(zotigo_lower(v.title),?)
-       WHEN (SELECT max(instr(zotigo_lower(v.title),value)>0) AND min(
-        instr(zotigo_lower(v.title),value)>0 OR instr(zotigo_lower(v.project),value)>0 OR instr(zotigo_lower(v.workspace),value)>0
-       ) FROM json_each(?)) THEN 2 ELSE 0 END`
+			match := "min(instr(zotigo_lower(v.title),value)>0)"
+			if locations {
+				match = `max(instr(zotigo_lower(v.title),value)>0) AND min(
+					instr(zotigo_lower(v.title),value)>0 OR instr(zotigo_lower(v.project),value)>0 OR instr(zotigo_lower(v.workspace),value)>0)`
+			}
+			position = "CASE WHEN " + position + ">0 THEN instr(zotigo_lower(v.title),?) WHEN (SELECT " +
+				match + " FROM json_each(?)) THEN 2 ELSE 0 END"
 			args = append(args, query, string(words))
 		}
 	}
@@ -557,7 +578,7 @@ func (s *FileStore) searchPage(ctx context.Context, db *sql.DB, out SearchResult
 			if ctx.Err() != nil {
 				return out, ctx.Err()
 			}
-			if err != nil || len(page.Items) != 1 || !populateMessageHit(&hit, page.Items[0], query) {
+			if err != nil || len(page.Items) != 1 || !populateMessageHit(&hit, page.Items[0], bodyTerms) {
 				out.Partial = true
 			}
 		}
@@ -572,26 +593,42 @@ func (s *FileStore) searchPage(ctx context.Context, db *sql.DB, out SearchResult
 	return out, rows.Err()
 }
 
-func populateMessageHit(hit *MessageHit, item DisplayItem, query string) bool {
+func populateMessageHit(hit *MessageHit, item DisplayItem, terms []string) bool {
 	if item.Subagent != nil || item.Sequence != hit.Sequence {
 		return false
 	}
 	body := displayBody(item)
 	lower := strings.ToLower(body)
-	at := strings.Index(lower, query)
-	if at < 0 {
-		return false
-	}
-	pos := utf8.RuneCountInString(lower[:at])
+	// Revalidate against the original record, not just the index. Merge
+	// nearby excerpts, but keep distant terms visible without a huge snippet.
+	type span struct{ from, to int }
 	chars := []rune(body)
-	from, to := max(0, pos-28), min(len(chars), pos+utf8.RuneCountInString(query)+50)
-	hit.Snippet = string(chars[from:to])
-	if from > 0 {
-		hit.Snippet = "…" + hit.Snippet
+	var spans []span
+	for _, word := range terms {
+		at := strings.Index(lower, word)
+		if at < 0 {
+			return false
+		}
+		pos := utf8.RuneCountInString(lower[:at])
+		spans = append(spans, span{max(0, pos-28/len(terms)), min(len(chars), pos+utf8.RuneCountInString(word)+50/len(terms))})
 	}
-	if to < len(chars) {
-		hit.Snippet += "…"
+	sort.Slice(spans, func(i, j int) bool { return spans[i].from < spans[j].from })
+	var snippet strings.Builder
+	end := 0
+	for _, part := range spans {
+		if part.to <= end {
+			continue
+		}
+		if part.from > end {
+			snippet.WriteString("…")
+		}
+		snippet.WriteString(string(chars[max(end, part.from):part.to]))
+		end = part.to
 	}
+	if end < len(chars) {
+		snippet.WriteString("…")
+	}
+	hit.Snippet = snippet.String()
 	hit.Sender = "user"
 	if item.Type == DisplayItemAssistantMessage {
 		hit.Sender = "assistant"
