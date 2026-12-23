@@ -21,9 +21,11 @@ func TestRelatedTasksPagination(t *testing.T) {
 	exec(`UPDATE triggers SET payload=json_set(payload,'$.review.state','recorded','$.review.verdict','') WHERE id='task_01'`)
 	exec(`INSERT INTO triggers(id,session_id,kind,payload,expires_at,state)
  SELECT 'duplicate',session_id,kind,json_set(payload,'$.review.verdict','partial'),0,state FROM triggers WHERE id='task_02'`)
+	exec(`UPDATE main_tasks SET payload=json_set(payload,'$.task_title','Original title')`)
 	exec(`INSERT INTO main_tasks(session_id,id,version,payload)
  SELECT session_id,id,2,json_set(payload,'$.version',2,'$.state',CASE WHEN id='task_20' THEN 'closed' ELSE 'active' END)
  FROM main_tasks WHERE id IN ('task_20','task_21')`)
+	exec(`UPDATE main_tasks SET payload=json_set(payload,'$.task_title','Revised title') WHERE version=2`)
 	for _, tc := range []struct {
 		filter               string
 		offset, total, count int
@@ -37,6 +39,11 @@ func TestRelatedTasksPagination(t *testing.T) {
 		{"open", 5, 3, 0, "", ""},
 	} {
 		tasks, total, err := s.RelatedTasks(t.Context(), "main", "worker", tc.filter, 5, tc.offset)
+		for _, task := range tasks {
+			if task.Title != "Original title" {
+				t.Fatalf("wrong title for assigned revision: %+v", task)
+			}
+		}
 		if err != nil || total != tc.total || len(tasks) != tc.count || (len(tasks) > 0 && (tasks[0].ID != tc.first || tasks[0].Status != tc.status)) {
 			t.Fatalf("%+v: total=%d rows=%+v err=%v", tc, total, tasks, err)
 		}

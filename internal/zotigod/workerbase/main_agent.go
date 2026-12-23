@@ -80,7 +80,7 @@ func taskFields() map[string]any {
 		"task_key":        text(100, "Same key for parts of one new joint task only."),
 		"task_id":         text(100, "Existing daemon task ID. Omit for new work even in an existing session. Never a ticket number."),
 		"task_version":    map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
-		"task_title":      text(160, "Short, recognizable title for the task list. Omit when attaching."),
+		"task_title":      text(160, "Name the subject and action in the user's language. Aim for 4–8 words or 8–18 Chinese characters. Keep instructions, logs and acceptance criteria in task_goal or acceptance. Omit when attaching."),
 		"completion_mode": map[string]any{"type": "string", "enum": []string{"automatic", "user"}, "description": "New task or revision. Choose user when final sign-off or personal testing is needed, automatic when verified evidence suffices. Independent of notification. Omit when attaching."},
 		"task_goal":       text(2048, "Tracking only. Does not replace the message."),
 		"acceptance":      text(1024, "Required evidence. Restate current criteria on revision."),
@@ -95,6 +95,6 @@ func SessionGuidance(id string) string {
 	}
 	return `Use list_runtimes for workspaces. Delegate with send_session_message or create_session, then return. review_trigger_id means already watched. Report review_error without resending. Respect denials and check existing receipts before retrying.
 ` + dispatchReportHelp + `
-Give new tasks a short task_title and choose completion_mode based on whether the user must personally accept the result. Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
+Give each new task or revision a concise standalone task_title distinct from its detailed task_goal. Choose completion_mode based on whether the user must personally accept the result. Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
 Callbacks and watches are one-shot and user-authorized only. Default queue records on the board with optional isolated review. Use steer only when feedback should affect the active turn or start a turn. Never schedule unsolicited work.`
 }

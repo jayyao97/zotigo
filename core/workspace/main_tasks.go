@@ -215,7 +215,7 @@ func (s *Store) RelatedTasks(ctx context.Context, mainID, target, filter string,
 		if err = json.Unmarshal([]byte(payload), &m); err != nil {
 			return nil, 0, err
 		}
-		result = append(result, RelatedTask{MainTask: MainTask{ID: m.ID, Version: m.Version, Goal: m.Goal, SourceTurn: m.SourceTurn, State: m.State, CreatedAt: m.CreatedAt}, Status: status})
+		result = append(result, RelatedTask{MainTask: MainTask{ID: m.ID, Version: m.Version, Title: m.Title, Goal: m.Goal, SourceTurn: m.SourceTurn, State: m.State, CreatedAt: m.CreatedAt}, Status: status})
 	}
 	return result, total, rows.Err()
 }

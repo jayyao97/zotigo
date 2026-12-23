@@ -1919,7 +1919,8 @@ attempts grouped by review session. An interrupted attempt has unknown cost.
   creation descending then task ID. Optional query parameters are `filter`
   (`open`, `ended`, default `all`), `limit` (1–20, default 20) and `offset`
   (zero-based). `related_total` counts matching tasks before pagination.
-  Each revision has a session-specific `related_status`. Open includes
+  Each revision includes its own short `task_title` when available, the full
+  `goal` and a session-specific `related_status`. Open includes
   `progress` and `attention`. Ended includes `verified`, `recorded`, `closed`,
   `cancelled`, `superseded` and `ended` (expired or cancelled watches).
   Older hosts return only the first 20 without the count or status.
