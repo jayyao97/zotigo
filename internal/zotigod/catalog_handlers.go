@@ -671,6 +671,10 @@ func (h *handler) lockProjectLifecycle(ctx context.Context, projectID string) (f
 }
 
 func (h *handler) lockWorkspaceSessions(ctx context.Context, workspaceID string) (func(), bool, error) {
+	return h.lockWorkspaceSessionsForChange(ctx, workspaceID, true)
+}
+
+func (h *handler) lockWorkspaceSessionsForChange(ctx context.Context, workspaceID string, releaseIdle bool) (func(), bool, error) {
 	sessionIDs, err := h.catalog.WorkspaceSessionIDs(ctx, workspaceID)
 	if err != nil {
 		return func() {}, false, err
@@ -693,6 +697,9 @@ func (h *handler) lockWorkspaceSessions(ctx context.Context, workspaceID string)
 		}
 		session, exists := h.registry.Get(sessionID)
 		active := exists && sessionIsActive(session)
+		if !releaseIdle && (active || h.workers.Has(sessionID)) {
+			return release, true, nil
+		}
 		if active && h.items != nil {
 			items, _, err := h.items.LoadItems(ctx, sessionID)
 			if err != nil {

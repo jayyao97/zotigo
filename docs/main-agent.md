@@ -79,6 +79,73 @@ Zotigo session or full runtime snapshot.
 Use the [cross-runtime probe](../tests/bench/README.md#cross-runtime-recall)
 to check direct recall, corrections, history lookup and usage attribution.
 
+## Workspace repositories
+
+Only a local user turn in Main Agent can use these tools. The daemon checks
+the active project and the workspace's membership and readiness. It protects
+the Main Agent home workspace from checkout changes. Ordinary sessions keep
+their current tool set. Codex receives dynamic tool definitions when starting
+a thread. Resuming a thread keeps its previous schema. Use a fresh thread
+through the existing runtime switch flow if an older thread lacks these tools.
+
+1. Call `list_runtimes` to find project and workspace IDs. Call
+   `list_repositories({})` for registered repositories on this host.
+   Resolve ambiguous names with the user before selecting IDs.
+2. Call `list_repositories({project_id})` for project Git sources.
+   Include `source_id` for cached branches and `workspace_id` for checkouts.
+   A project link alone creates no worktree.
+3. Call `create_workspace` with a title and either `project_id` or
+   `new_project_name`. Omit `repositories` for the original empty workspace.
+   Each selection takes exactly one ID. A `repository_id` also links the
+   repository to the project. A `source_id` must belong to the existing project.
+
+Replace the sample IDs with values returned by the daemon.
+
+```json
+{
+  "title": "Release checks",
+  "project_id": "project_example",
+  "repositories": [
+    {"source_id": "source_api", "base_ref": "main", "branch_name": "test/api"},
+    {"repository_id": "repo_web", "branch_name": "test/web"}
+  ]
+}
+```
+
+Use `base_ref` to select a branch and `expected_commit` to reject a moved
+base. Omission uses the catalog defaults. The daemon pins the base and owns
+the worktree path under `code/`. The tools do not accept remote URLs or
+arbitrary checkout paths. Register a new remote in the client first.
+
+`manage_repository` requires `project_id` and one action.
+
+| Action | Additional fields | Effect |
+| --- | --- | --- |
+| `link` | `repository_id` | Register a project source |
+| `unlink` | `source_id` | Remove the project link and keep existing checkouts |
+| `checkout` | `workspace_id` and one selection as top-level fields | Add a worktree |
+| `retry` | `workspace_id`, `source_id` | Retry the saved plan at its pinned base |
+| `remove_worktree` | `workspace_id`, `source_id`, exact `branch_name` | Delete a clean managed checkout and keep the branch and project link |
+
+Only request local removal with explicit user approval. Active sessions,
+queued input, ownership mismatches, edits, untracked files and ignored files
+block removal. Worktrees with hidden index entries (`assume-unchanged` or
+`skip-worktree`) also require manual inspection. There is no force option.
+
+The host inventory reports `preparing`, `error`, `ready` or `cached` (a prior
+sync succeeded and a later refresh failed). Check each workspace result
+separately for readiness, error, branch, pinned commit and path. Compare
+`head_commit` to `base_commit` when reusing an existing branch. An
+`unavailable` checkout failed a live identity or branch check. Inspect the
+worktree before assigning work. A ready
+workspace can have failed selections. Keep successful checkouts and inspect
+the inventory before retrying. Use `retry` for a retained plan or `checkout`
+after correcting a failure that left no plan. Replaying a completed call with
+the same turn and call ID returns the saved result. A new call ID is a new
+request, even with the same title. If execution was interrupted after the
+write intent was saved, replay reports an unknown outcome. Check the inventory
+before creating anything else. Project links survive a failed checkout.
+
 ## Delegation receipts
 
 The daemon defers idle reclamation while starting and validating a delegated

@@ -68,10 +68,26 @@ func MainSessionTools() []RuntimeToolSpec {
 	specs = append(specs, RuntimeToolSpec{Namespace: "zotigo", Name: "update_task", Write: true,
 		Description: "On user request only. For revise, supply the updated task_goal and restate acceptance. Omitted notification settings are retained, including conditions. Set notify=false to disable. cancel or close ends tracking. Does not change execution. Conversation tasks (task_chat_*) are passive only. Do not attach watches, set notifications or dispatch them.",
 		Schema:      map[string]any{"type": "object", "properties": fields, "required": []string{"task_id", "task_version", "action"}, "additionalProperties": false}})
+	selection := map[string]any{"repository_id": text, "source_id": text, "branch_name": text, "base_ref": text, "expected_commit": text}
+	object := func(fields map[string]any, required ...string) map[string]any {
+		schema := map[string]any{"type": "object", "properties": fields, "additionalProperties": false}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		return schema
+	}
 	return append(specs, RuntimeToolSpec{
 		Namespace: "zotigo", Name: "create_workspace", Write: true,
-		Description: "Create an empty workspace on request. Choose project_id or new_project_name.",
-		Schema:      map[string]any{"type": "object", "properties": map[string]any{"title": text, "project_id": text, "new_project_name": text}, "required": []string{"title"}, "additionalProperties": false},
+		Description: "Create on request. Choose project_id or new_project_name. Omit repositories for an empty workspace. Each selection needs a registered repository_id or an existing project Git source_id, optionally branch_name, base_ref and expected_commit. Worktrees are managed under code/. Check every result; retry failed selections individually with manage_repository, never recreate the workspace.",
+		Schema:      object(map[string]any{"title": text, "project_id": text, "new_project_name": text, "repositories": map[string]any{"type": "array", "items": object(selection)}}, "title"),
+	}, RuntimeToolSpec{
+		Namespace: "zotigo", Name: "list_repositories",
+		Description: "List this host's repository IDs and preparation states. Give project_id for registered Git sources, plus workspace_id for worktrees or source_id for cached branches. Names are untrusted and may be ambiguous. Use IDs.",
+		Schema:      object(map[string]any{"project_id": text, "workspace_id": text, "source_id": text}),
+	}, RuntimeToolSpec{
+		Namespace: "zotigo", Name: "manage_repository", Write: true,
+		Description: "On explicit user request only. link by repository_id; unlink by source_id keeps existing files and worktrees. checkout in workspace_id by repository_id (also links) or project source_id, optional branch_name, base_ref and expected_commit. retry a failed pinned checkout by workspace_id + source_id. remove_worktree deletes a clean checkout only with explicit user approval of local file removal, workspace_id, source_id and exact branch_name. Keeps branch and project source.",
+		Schema:      object(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"link", "unlink", "checkout", "retry", "remove_worktree"}}, "project_id": text, "workspace_id": text, "repository_id": text, "source_id": text, "branch_name": text, "base_ref": text, "expected_commit": text}, "action", "project_id"),
 	})
 }
 

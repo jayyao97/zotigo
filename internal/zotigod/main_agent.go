@@ -48,11 +48,12 @@ func (h *handler) mainProjects(ctx context.Context) ([]map[string]any, error) {
 	return result, nil
 }
 
-func (h *handler) createMainWorkspace(ctx context.Context, request wire.RuntimeToolRequest) (map[string]string, error) {
+func (h *handler) createMainWorkspace(ctx context.Context, request wire.RuntimeToolRequest) (any, error) {
 	var input struct {
-		ProjectID  string `json:"project_id"`
-		NewProject string `json:"new_project_name"`
-		Title      string `json:"title"`
+		ProjectID    string                `json:"project_id"`
+		NewProject   string                `json:"new_project_name"`
+		Title        string                `json:"title"`
+		Repositories []repositorySelection `json:"repositories"`
 	}
 	if err := decodeSessionToolArguments(request.Arguments, &input); err != nil {
 		return nil, err
@@ -62,24 +63,49 @@ func (h *handler) createMainWorkspace(ctx context.Context, request wire.RuntimeT
 	if input.Title == "" || len(input.Title) > 200 || len(input.NewProject) > 200 || (input.ProjectID == "") == (input.NewProject == "") {
 		return nil, errors.New("provide a title and exactly one existing project_id or new_project_name (up to 200 bytes each)")
 	}
-	key := toolDigest(workerbase.MainSessionID, request.TurnID, request.CallID)
-	unlock := h.sessionOps.lock(key)
-	defer unlock()
-	path := filepath.Join(h.sessionStoreRoot(), "main-workspaces", key+".json")
-	digest := toolDigest(input.ProjectID, input.NewProject, input.Title)
-	home := mainHome{ProjectID: input.ProjectID, RequestKey: digest}
-	if data, err := os.ReadFile(path); err == nil {
-		if json.Unmarshal(data, &home) != nil || home.RequestKey != digest {
-			return nil, sessionlog.ErrCommandIDConflict
+	return h.repositoryReceipt(request, input, func(begin func() error) (any, error) {
+		seen := map[string]bool{}
+		for _, sel := range input.Repositories {
+			id, err := h.validateRepository(ctx, input.ProjectID, sel)
+			if err != nil {
+				return nil, err
+			}
+			if seen[id] {
+				return nil, errors.New("duplicate repository selection")
+			}
+			seen[id] = true
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	ws, err := h.provisionMainWorkspace(ctx, path, home, input.NewProject, input.Title)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]string{"workspace_id": ws.ID, "project_id": ws.ProjectID}, nil
+		key := toolDigest(workerbase.MainSessionID, request.TurnID, request.CallID)
+		path := filepath.Join(h.sessionStoreRoot(), "main-workspaces", key+".json")
+		digest := toolDigest(input.ProjectID, input.NewProject, input.Title)
+		if len(input.Repositories) > 0 {
+			encoded, err := json.Marshal(input.Repositories)
+			if err != nil {
+				return nil, err
+			}
+			digest = toolDigest(digest, string(encoded))
+		}
+		home := mainHome{ProjectID: input.ProjectID, RequestKey: digest}
+		if data, err := os.ReadFile(path); err == nil {
+			if json.Unmarshal(data, &home) != nil || home.RequestKey != digest {
+				return nil, sessionlog.ErrCommandIDConflict
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		ws, err := h.provisionMainWorkspace(ctx, path, home, input.NewProject, input.Title)
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{"workspace_id": ws.ID, "project_id": ws.ProjectID}
+		if len(input.Repositories) > 0 {
+			if err := begin(); err != nil {
+				return nil, err
+			}
+			result["checkouts"] = h.checkoutSelections(ctx, ws, input.Repositories)
+		}
+		return result, nil
+	})
 }
 
 // The home IDs are durable even when the assistant is disabled or the

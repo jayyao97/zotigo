@@ -326,6 +326,23 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 				return errors.New("channel tasks must stay in the authorized workspace")
 			}
 		}
+		if request.Name == "manage_repository" || request.Name == "list_repositories" {
+			if err := requireLocalUserTurn(caller); err != nil {
+				return err
+			}
+			var scope struct {
+				WorkspaceID string `json:"workspace_id"`
+			}
+			if err := json.Unmarshal(request.Arguments, &scope); err != nil {
+				return err
+			}
+			if scope.WorkspaceID != "" {
+				if scope.WorkspaceID == caller.WorkspaceID && spec.Write {
+					return errors.New("cannot modify the Main Agent home workspace")
+				}
+				destination = scope.WorkspaceID
+			}
+		}
 		spaces, release, err := h.lockSessionWorkspaces(ctx, caller.WorkspaceID, destination)
 		if err != nil {
 			return err
@@ -367,6 +384,11 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			result, err = h.deleteScheduleTool(ctx, fresh, request)
 		case "update_task":
 			result, err = h.updateMainTask(ctx, fresh, request)
+		case "list_repositories", "manage_repository":
+			if err := requireLocalUserTurn(fresh); err != nil {
+				return err
+			}
+			result, err = h.mainRepositoryTool(ctx, request, spaces[destination])
 		case "create_workspace":
 			if err := requireLocalUserTurn(fresh); err != nil {
 				return err

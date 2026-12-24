@@ -192,6 +192,8 @@ Confirm initial access on first enable. Existing sessions keep their own permiss
 Automatic summaries and reviews are separate opt-ins. With review enabled, newly delegated tasks
 report back in chat by default. Ask for silence or specify when to report. See [memory, setup and rollback](docs/configuration.md#main-agent-preview). Switch between Zotigo and Codex while the main conversation is idle. The assistant can look up earlier messages in the same conversation.
 
+From a local Main Agent conversation you can create an empty workspace or select registered Git repositories, inspect each checkout and retry individual failures. [Workspace tools](docs/main-agent.md#workspace-repositories) distinguish project links from local worktrees. Removing a project link keeps existing checkouts. Removing a checkout requires a clean worktree with no hidden index entries.
+
 Main Agent and automatic tracking use short, everyday task titles that say what needs doing. New reports use the task title or, if none was set, the full task goal. Earlier reports keep their saved headings.
 
 Ordinary workspace sessions can also switch runtimes from the model picker. Short conversations transfer directly. For longer conversations you can summarize with the current or target model, or carry over excerpts and any existing summary without a new model call.
