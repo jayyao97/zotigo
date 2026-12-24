@@ -104,6 +104,8 @@ to check direct recall, corrections, history lookup and usage attribution.
   conversation. A stable display ID per review session makes retries safe.
   Keep the verdict and delivery status in the bounded task snapshot for
   subsequent user turns. A report never starts another turn.
+  The report uses the reviewed revision’s title, falling back to its full goal.
+  Delegation and passive tracking share the same prompt for writing headlines.
 
 ## Passive conversation tracking
 

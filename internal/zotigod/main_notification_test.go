@@ -29,7 +29,8 @@ func TestMainReviewReportsAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	h, main, child := mainFixture(t, server.URL)
 	main.Instruction = "重装移动端，完成后告诉我"
-	handoff := followUpInput{taskInput: taskInput{TaskKey: "install", TaskGoal: main.Instruction, Notify: true}, Title: "移动端", OnFire: "核对版本", TTL: 3600, DeliveryMode: "queue"}
+	const taskTitle = "手机上装的到底是哪一版？"
+	handoff := followUpInput{taskInput: taskInput{TaskKey: "install", TaskTitle: taskTitle, TaskGoal: main.Instruction, Notify: true}, Title: "移动端", OnFire: "核对版本", TTL: 3600, DeliveryMode: "queue"}
 	for _, id := range []string{"install", "check"} {
 		_, _, err := h.registerTrigger(ctx, main, wire.RuntimeToolRequest{CallID: id}, handoff, workspace.Trigger{WatchSessionID: child.SessionID, BoundCommandID: "input"})
 		if err != nil {
@@ -92,7 +93,7 @@ func TestMainReviewReportsAfterRestart(t *testing.T) {
 		t.Fatalf("items=%+v calls=%d err=%v", items, calls.Load(), err)
 	}
 	report := publicDisplayItem(items[2]).Report
-	if report == nil || report.Title != main.Instruction || report.Kind != "task" || report.TaskID != batch[0].Review.TaskID || report.Version != 1 || len(report.Sources) != 1 || report.Sources[0].Session != child.SessionID || report.Sources[0].Through == 0 {
+	if report == nil || report.Title != taskTitle || report.Kind != "task" || report.TaskID != batch[0].Review.TaskID || report.Version != 1 || len(report.Sources) != 1 || report.Sources[0].Session != child.SessionID || report.Sources[0].Through == 0 {
 		t.Fatalf("missing report links: %+v", report)
 	}
 	for target, want := range map[string]bool{child.SessionID: true, "other": false} {
@@ -254,7 +255,8 @@ func TestMainNotificationRevalidatesBeforeAppend(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			h, main, child := mainFixture(t, "http://127.0.0.1:1")
-			input := followUpInput{taskInput: taskInput{Notify: true}, Title: "task", OnFire: "review", TTL: 3600, DeliveryMode: "queue"}
+			const goal = "把手机转到横屏再转回来，刚才选中的对话和输入框里还没发出去的那段话都还在吗？"
+			input := followUpInput{taskInput: taskInput{Notify: true, TaskGoal: goal}, Title: "task", OnFire: "review", TTL: 3600, DeliveryMode: "queue"}
 			tr, _, err := h.registerTrigger(ctx, main, wire.RuntimeToolRequest{CallID: "report"}, input, workspace.Trigger{})
 			if err != nil {
 				t.Fatal(err)
@@ -323,6 +325,9 @@ func TestMainNotificationRevalidatesBeforeAppend(t *testing.T) {
 			items, _, err := h.items.LoadItems(ctx, main.SessionID)
 			if err != nil || len(items) != want {
 				t.Fatalf("unexpected messages: %v %v", items, err)
+			}
+			if scenario == "runtime_switch" && (items[2].Report == nil || items[2].Report.Title != goal) {
+				t.Fatalf("lost fallback goal: %+v", items[2].Report)
 			}
 			saved, err := h.catalog.Trigger(ctx, tr.ID)
 			if err != nil || (saved.Review.Notification == "delivered") != wantDelivery || saved.Review.Summary != r.Summary {

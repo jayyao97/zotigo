@@ -27,6 +27,14 @@ func (condition *reportCondition) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Older assignments and automatically tracked conversations can have only a goal.
+func mainTaskTitle(task workspace.MainTask) string {
+	if title := strings.TrimSpace(task.Title); title != "" {
+		return title
+	}
+	return strings.Join(strings.Fields(task.Goal), " ")
+}
+
 type taskInput struct {
 	TaskTitle      string          `json:"task_title,omitempty"`
 	CompletionMode string          `json:"completion_mode,omitempty"`
@@ -273,7 +281,7 @@ func (h *handler) updateMainTask(ctx context.Context, c sessionToolCaller, req w
 }
 
 func (in taskInput) validPresentation() bool {
-	return len(in.TaskTitle) <= 160 && (in.CompletionMode == "" || in.CompletionMode == "user" || in.CompletionMode == "automatic")
+	return in.CompletionMode == "" || in.CompletionMode == "user" || in.CompletionMode == "automatic"
 }
 
 func (h *handler) handleTaskDecision(w http.ResponseWriter, r *http.Request) {

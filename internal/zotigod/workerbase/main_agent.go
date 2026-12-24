@@ -6,6 +6,9 @@ import _ "embed"
 // which is copied to execution sessions and compared for delegated writes.
 const MainSessionID = "sess_main_agent"
 
+// TaskTitleGuidance applies to both delegated work and passive tracking.
+const TaskTitleGuidance = `Write the title like a short to-do a teammate would jot down in the user's language. Name the concrete action and its subject in the user's own words. Keep distinctive names and key numbers that help someone recognize the task at a glance. Turn open questions into what to check or find out. Avoid question headlines, teasers, marketing language and vague phrases like “分析并处理” or “优化体验”. Never imply an unverified outcome. Leave instructions, logs and acceptance criteria in the details.`
+
 const dispatchReportHelp = "New tasks report completion in this chat by default after automatic review. Set notify=true for a promised report. Omission allows skipping a verified duplicate the user already acknowledged. Use notify=false for explicit silence or notify_when to report only if the condition is met. If review is unavailable, tell the user only the board updates."
 
 //go:embed main_agent.md
@@ -35,7 +38,7 @@ func MainSessionTools() []RuntimeToolSpec {
 			// SessionToolSpecs shares a string schema across several parameters.
 			// Restrict this guidance to the Main Agent's destination field.
 			props := specs[i].Schema.(map[string]any)["properties"].(map[string]any)
-			props["title"] = map[string]any{"type": "string", "maxLength": 200, "description": "Optional task board title. Does not rename the recipient."}
+			props["title"] = map[string]any{"type": "string", "maxLength": 200, "description": "Optional label for this dispatch. Use task_title for the task board and report. Does not rename the recipient."}
 			props["session_id"] = map[string]any{"type": "string", "minLength": 1,
 				"description": "Resolve the intended recipient from the request and relevant conversation. Ask if unclear."}
 			props["text"].(map[string]any)["description"] = "Required message delivered to this recipient. Include the assignment, constraints and evidence. Tracking fields are not delivered."
@@ -80,7 +83,7 @@ func taskFields() map[string]any {
 		"task_key":        text(100, "Same key for parts of one new joint task only."),
 		"task_id":         text(100, "Existing daemon task ID. Omit for new work even in an existing session. Never a ticket number."),
 		"task_version":    map[string]any{"type": "integer", "minimum": 1, "description": "Required with task_id."},
-		"task_title":      text(160, "Name the subject and action in the user's language. Aim for 4–8 words or 8–18 Chinese characters. Keep instructions, logs and acceptance criteria in task_goal or acceptance. Omit when attaching."),
+		"task_title":      map[string]any{"type": "string", "description": "Board and report title for a new task or revision. Omit when attaching. " + TaskTitleGuidance},
 		"completion_mode": map[string]any{"type": "string", "enum": []string{"automatic", "user"}, "description": "New task or revision. Choose user when final sign-off or personal testing is needed, automatic when verified evidence suffices. Independent of notification. Omit when attaching."},
 		"task_goal":       text(2048, "Tracking only. Does not replace the message."),
 		"acceptance":      text(1024, "Required evidence. Restate current criteria on revision."),
@@ -95,6 +98,7 @@ func SessionGuidance(id string) string {
 	}
 	return `Use list_runtimes for workspaces. Delegate with send_session_message or create_session, then return. review_trigger_id means already watched. Report review_error without resending. Respect denials and check existing receipts before retrying.
 ` + dispatchReportHelp + `
-Give each new task or revision a concise standalone task_title distinct from its detailed task_goal. Choose completion_mode based on whether the user must personally accept the result. Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
+Give each new task or revision a task_title distinct from its detailed task_goal. ` + TaskTitleGuidance + `
+Choose completion_mode based on whether the user must personally accept the result. Each dispatch or queue watch starts an independent task. Share task_key only for joint acceptance. For existing work use task_id and task_version from list_triggers instead of new task fields. Revise before authorized follow-up. Ignore superseded receipts.
 Callbacks and watches are one-shot and user-authorized only. Default queue records on the board with optional isolated review. Use steer only when feedback should affect the active turn or start a turn. Never schedule unsolicited work.`
 }

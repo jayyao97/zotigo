@@ -14,6 +14,7 @@ import (
 	"github.com/jayyao97/zotigo/core/session"
 	"github.com/jayyao97/zotigo/core/workspace"
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 func TestConversationTracking(t *testing.T) {
@@ -33,6 +34,9 @@ func TestConversationTracking(t *testing.T) {
 		}
 		if strings.Contains(string(raw), "TRACK {") != (output[i] != "") || strings.Contains(string(raw), `"tools":[{`) {
 			t.Errorf("unexpected tracking eligibility/tools at %d", i)
+		}
+		if strings.Contains(string(raw), workerbase.TaskTitleGuidance) != (output[i] != "") {
+			t.Errorf("unexpected task title guidance at %d", i)
 		}
 		if i == 2 && !strings.Contains(string(raw), "tracking_candidates") {
 			t.Error("lost existing task")
@@ -157,11 +161,21 @@ func TestConversationTracking(t *testing.T) {
 	check("progress", 5, 1)
 	run("u6", "验证")
 	check("attention", 6, 1)
-	req := wire.RuntimeToolRequest{CallID: "correction", Arguments: json.RawMessage(fmt.Sprintf(`{"action":"revise","task_id":%q,"task_version":6,"task_goal":"验证正式版"}`, task.ID))}
+	req := wire.RuntimeToolRequest{CallID: "correction", Arguments: json.RawMessage(fmt.Sprintf(`{"action":"revise","task_id":%q,"task_version":6,"task_title":"验证正式版","task_goal":"验证发布后的安装包并记录结果"}`, task.ID))}
 	if _, err := h.updateMainTask(ctx, m, req); err != nil {
 		t.Fatal(err)
 	}
 	check("progress", 7, 1)
+	next := activityExcerpt{turnID: "next", localInput: true, directText: []string{"继续验证"}}
+	next.ID, next.started = o.SessionID, time.Now()
+	candidates := h.trackingCandidates(ctx, h.mainSettings(), next)
+	if len(candidates) != 1 || candidates[0].Title != "验证正式版" {
+		t.Errorf("revised candidate titles: %+v", candidates)
+	}
+	events, err := h.withConversationTasks(ctx, nil, "task", task.ID, time.Time{}, time.Time{})
+	if err != nil || len(events) != 1 || events[0].Title != "验证正式版" {
+		t.Errorf("revised conversation events: %+v, %v", events, err)
+	}
 	run("session_tool:test", "验证")
 	patchMain(t, h, `{"tracking_enabled":false}`, 200)
 	run("u7", "验证")
@@ -190,6 +204,18 @@ func TestConversationTracking(t *testing.T) {
 	patchMain(t, h, `{"context_enabled":false}`, 200)
 	if h.mainSettings().TrackingEnabled {
 		t.Fatal("tracking stayed enabled")
+	}
+}
+
+func TestTaskTitlePreservesCompleteText(t *testing.T) {
+	const title = "为什么我明明是在当前对话里点了添加引用，回头一看，刚刚选中的那几条消息却全都跑到主助手的草稿里去了，原来的对话里一条也没有？"
+	if !(taskInput{TaskTitle: title}).validPresentation() {
+		t.Fatal("rejected a complete title")
+	}
+	a := activityExcerpt{Tracking: []trackingCandidate{}, directText: []string{"验证一下"}}
+	_, task := parseTracking(a, "memory\nTRACK "+fmt.Sprintf(`{"task":0,"title":%q,"quote":"验证","status":"progress","summary":"待回归"}`, title))
+	if task == nil || task.Goal != title {
+		t.Fatalf("lost tracked title: %+v", task)
 	}
 }
 
