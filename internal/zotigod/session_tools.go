@@ -982,6 +982,8 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	if operation.QueueOnRetry {
 		return h.queueDelegatedMessage(ctx, caller, operation, commandID)
 	}
+	releaseWorker := h.workers.holdDispatch(operation.TargetID)
+	defer releaseWorker()
 	if _, err = h.ensureSessionRunningInWorkspace(ctx, operation.TargetID); err != nil {
 		return nil, err
 	}

@@ -1,8 +1,6 @@
 package zotigod
 
 import (
-	"time"
-
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 )
 
@@ -39,32 +37,16 @@ func (r *workerRegistry) UpdateBackgroundTerminals(sessionID, generation string,
 		return
 	}
 	worker.backgroundTerminals = append([]wire.BackgroundTerminal(nil), state.Terminals...)
-	closeWorker := false
+
 	if worker.hasBackgroundTerminals() {
 		if worker.idleTimer != nil {
 			worker.idleTimer.Stop()
 			worker.idleTimer = nil
 		}
-	} else if worker.idlePending && len(worker.inputRequests) == 0 && worker.lastCommandSequence <= worker.idleCommandSequence {
-		if worker.idleTimeout <= 0 {
-			worker.idleCommandSequence = 0
-			worker.idleTimeout = 0
-			worker.idlePending = false
-			worker.closing = true
-			closeWorker = true
-		} else if worker.idleTimer == nil {
-			worker.idleEpoch++
-			idleEpoch := worker.idleEpoch
-			commandSequence := worker.idleCommandSequence
-			worker.idleTimer = time.AfterFunc(worker.idleTimeout, func() {
-				r.closeIdleWorker(worker, idleEpoch, commandSequence)
-			})
-		}
+	} else {
+		r.resumeIdleLocked(worker)
 	}
 	r.mu.Unlock()
-	if closeWorker {
-		go worker.close()
-	}
 }
 
 // AllBackgroundTerminals lists every connected worker's background commands.

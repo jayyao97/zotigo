@@ -79,6 +79,16 @@ Zotigo session or full runtime snapshot.
 Use the [cross-runtime probe](../tests/bench/README.md#cross-runtime-recall)
 to check direct recall, corrections, history lookup and usage attribution.
 
+## Delegation receipts
+
+The daemon defers idle reclamation while starting and validating a delegated
+input, including a queued message resumed after a pause. A running worker
+alone does not establish receipt. For an unknown
+outcome, check the target's persisted input and queue by command ID before
+retrying. A replay with the original tool identity can recover a late
+receipt. A watch requires a submitted message. Never issue a fresh assignment
+solely because the first receipt timed out.
+
 ## Foreground and background
 
 * Answer short requests directly. Delegate longer work asynchronously

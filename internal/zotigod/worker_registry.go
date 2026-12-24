@@ -32,6 +32,7 @@ type workerRegistry struct {
 	onMainContext func([]wire.MainReference)
 	mu            sync.Mutex
 	workers       map[string]*workerConnection
+	dispatchHolds map[string]int
 	waiters       map[string][]chan struct{}
 	onDisconnect  func(string, string)
 	onMessage     func(string, string, wire.Message)
@@ -42,11 +43,12 @@ type workerRegistry struct {
 
 func newWorkerRegistry() *workerRegistry {
 	return &workerRegistry{
-		workers:      make(map[string]*workerConnection),
-		waiters:      make(map[string][]chan struct{}),
-		pingInterval: defaultWorkerPingInterval,
-		pongWait:     defaultWorkerPongWait,
-		approvalWait: defaultWorkerApprovalWait,
+		workers:       make(map[string]*workerConnection),
+		dispatchHolds: make(map[string]int),
+		waiters:       make(map[string][]chan struct{}),
+		pingInterval:  defaultWorkerPingInterval,
+		pongWait:      defaultWorkerPongWait,
+		approvalWait:  defaultWorkerApprovalWait,
 	}
 }
 
@@ -184,28 +186,54 @@ func (r *workerRegistry) CloseWhenIdle(sessionID string, generation string, idle
 	worker.idleCommandSequence = idle.CommandSequence
 	worker.idleTimeout = timeout
 	worker.idlePending = true
-	if len(worker.inputRequests) > 0 || worker.hasBackgroundTerminals() {
-		worker.idleTimer = nil
-		r.mu.Unlock()
-		return true
-	}
-	if timeout <= 0 {
-		worker.idleTimer = nil
-		worker.idleCommandSequence = 0
-		worker.idleTimeout = 0
-		worker.idlePending = false
-		worker.closing = true
-		r.mu.Unlock()
-		go worker.close()
-		return true
-	}
-	worker.idleEpoch++
-	idleEpoch := worker.idleEpoch
-	worker.idleTimer = time.AfterFunc(timeout, func() {
-		r.closeIdleWorker(worker, idleEpoch, idle.CommandSequence)
-	})
+	worker.idleTimer = nil
+	r.resumeIdleLocked(worker)
 	r.mu.Unlock()
 	return true
+}
+
+// Protect a cold start as well as an already attached worker. Authorization can
+// outlast the idle timeout. BeginInput takes over once admission starts.
+func (r *workerRegistry) holdDispatch(id string) func() {
+	r.mu.Lock()
+	r.dispatchHolds[id]++
+	if worker := r.workers[id]; worker != nil && worker.idleTimer != nil {
+		worker.idleTimer.Stop()
+		worker.idleTimer = nil
+	}
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.dispatchHolds[id]--
+		if r.dispatchHolds[id] == 0 {
+			delete(r.dispatchHolds, id)
+			if worker := r.workers[id]; worker != nil {
+				r.resumeIdleLocked(worker)
+			}
+		}
+	}
+}
+
+func (r *workerRegistry) resumeIdleLocked(worker *workerConnection) {
+	if worker.closing || !worker.idlePending || worker.idleTimer != nil || len(worker.inputRequests) > 0 || worker.hasBackgroundTerminals() || r.dispatchHolds[worker.sessionID] > 0 {
+		return
+	}
+	if worker.lastCommandSequence > worker.idleCommandSequence || worker.idleTimeout <= 0 {
+		closeNow := worker.lastCommandSequence <= worker.idleCommandSequence
+		worker.idlePending = false
+		worker.idleTimeout = 0
+		worker.idleCommandSequence = 0
+		if closeNow {
+			worker.closing = true
+			// The disconnect callback takes sessionOps, which the caller may hold.
+			go worker.close()
+		}
+		return
+	}
+	worker.idleEpoch++
+	epoch, seq := worker.idleEpoch, worker.idleCommandSequence
+	worker.idleTimer = time.AfterFunc(worker.idleTimeout, func() { r.closeIdleWorker(worker, epoch, seq) })
 }
 
 func (r *workerRegistry) closeIdleWorker(worker *workerConnection, idleEpoch uint64, commandSequence uint64) {
@@ -512,27 +540,7 @@ func (r *workerRegistry) finishInput(worker *workerConnection, requestID string,
 	if command != nil && command.Sequence > worker.lastCommandSequence {
 		worker.lastCommandSequence = command.Sequence
 	}
-	closeWorker := false
-	if len(worker.inputRequests) > 0 || worker.hasBackgroundTerminals() || !worker.idlePending {
-		// No deferred idle transition needs to be restored.
-	} else if worker.lastCommandSequence > worker.idleCommandSequence {
-		worker.idleCommandSequence = 0
-		worker.idleTimeout = 0
-		worker.idlePending = false
-	} else if worker.idleTimeout <= 0 {
-		worker.idleCommandSequence = 0
-		worker.idleTimeout = 0
-		worker.idlePending = false
-		worker.closing = true
-		closeWorker = true
-	} else {
-		worker.idleEpoch++
-		idleEpoch := worker.idleEpoch
-		commandSequence := worker.idleCommandSequence
-		worker.idleTimer = time.AfterFunc(worker.idleTimeout, func() {
-			r.closeIdleWorker(worker, idleEpoch, commandSequence)
-		})
-	}
+	r.resumeIdleLocked(worker)
 	r.mu.Unlock()
 	if command != nil && command.MainContextApplied && command.Type == wire.CommandMessage && len(submission.refs) > 0 && r.onMainContext != nil {
 		r.onMainContext(submission.refs)
@@ -540,11 +548,6 @@ func (r *workerRegistry) finishInput(worker *workerConnection, requestID string,
 	submission.finish()
 	if inputStopWaiter != nil {
 		close(inputStopWaiter)
-	}
-	if closeWorker {
-		// close invokes the session lifecycle callback; never run it inline with
-		// an input result that may beat the handler releasing sessionOps.
-		go worker.close()
 	}
 }
 

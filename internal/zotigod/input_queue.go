@@ -468,6 +468,8 @@ func (h *handler) dispatchQueuedInputs(id string, resume, afterTurn bool) (resul
 			return nil
 		}
 	}
+	releaseWorker := h.workers.holdDispatch(id)
+	defer releaseWorker()
 	if _, err = h.ensureSessionRunning(ctx, id); err != nil {
 		return err
 	}
