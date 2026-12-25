@@ -92,7 +92,16 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 				if err != nil {
 					return caller, err
 				}
-				if trigger.SessionID != id || trigger.State != "fired" || trigger.DeliveryMode != "steer" ||
+				// Send now preserves the registered queue mode. Require the
+				// host's claim as well as the matching receipt for these inputs.
+				steer := trigger.DeliveryMode == "steer"
+				if isQueuedNotification(trigger) {
+					steer, err = h.catalog.IsQueuedBatch(ctx, id, item.ID)
+					if err != nil {
+						return caller, err
+					}
+				}
+				if trigger.SessionID != id || trigger.State != "fired" || !steer ||
 					item.Command.Text != triggerText(trigger) ||
 					!sessionlog.SameRequestContext(item.Command.RequestContext, triggerOrigin(trigger)) {
 					return caller, errors.New("trigger steering has no matching host receipt")

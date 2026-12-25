@@ -360,11 +360,12 @@ func TestWorkerDisplayLogPersistsSteeringAfterCurrentGeneration(t *testing.T) {
 	if _, err := display.StartTurn(ctx); err != nil {
 		t.Fatalf("start turn: %v", err)
 	}
+	origin := &protocol.RequestContext{Source: protocol.RequestSourceTrigger, ExternalMessageID: "feedback"}
 	display.QueueSteering(wire.Command{
 		ID:        "steering-command",
 		Type:      wire.CommandSteering,
 		CreatedAt: time.Now().UTC(),
-		Steering:  &wire.SteeringCommandPayload{Text: "change direction"},
+		Steering:  &wire.SteeringCommandPayload{Text: "change direction", RequestContext: origin},
 	})
 	var deliveryOrder []string
 	display.Delta = func(delta wire.DisplayDelta) {
@@ -415,6 +416,9 @@ func TestWorkerDisplayLogPersistsSteeringAfterCurrentGeneration(t *testing.T) {
 		t.Fatalf("unexpected items: %#v", items)
 	}
 	steering := items[4]
+	if steering.Command == nil || !sessionlog.SameRequestContext(steering.Command.RequestContext, origin) {
+		t.Fatalf("applied steering lost origin: %+v", steering.Command)
+	}
 	if steering.ID != "steering-command" || steering.Type != zotigosession.DisplayItemSteeringMessage || len(steering.Content) != 1 || steering.Content[0].Text != "change direction" {
 		t.Fatalf("unexpected steering item: %#v", steering)
 	}

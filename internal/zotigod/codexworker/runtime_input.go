@@ -292,14 +292,7 @@ func (r *Runtime) PersistSteering(command wire.Command, turnID string) error {
 			})
 		}
 	}
-	images := sessionlog.MessageImagesFromCommand(command.Steering.Images)
-	item := sessionlog.MessageItem(zotigosession.DisplayItemSteeringMessage, command.Steering.Text, images)
-	item.ID = command.ID
-	item.CreatedAt = command.CreatedAt
-	item.Turn = &zotigosession.DisplayTurn{ID: turnID}
-	item.Command = &zotigosession.DisplayCommand{
-		Type: wire.CommandSteering, Text: command.Steering.Text, Images: sessionlog.CommandImages(images), Skills: append([]string(nil), command.Steering.Skills...), TurnID: turnID,
-	}
+	item := sessionlog.AppliedSteeringItem(command, turnID)
 	workerbase.DispatchUserPromptSubmitHook(r.hooks, r.cfg.SessionID, "codex", r.cfg.WorkingDirectory, turnID, command.Steering.Text)
 	return r.Append(item)
 }

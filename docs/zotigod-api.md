@@ -1444,6 +1444,12 @@ already claimed items return 409. A repeated request for a sent item returns
 200 without resending. Uncertain admissions remain frozen for reconciliation;
 definite rejections leave the item available to retry with its new revision.
 
+For a queued callback or session watch, **Send now** allows this notification
+to steer the active turn without changing its registered delivery mode, ID,
+content or origin. A pending approval or question, a stopping worker or a
+turn that cannot take steering returns 409 and leaves the notification queued.
+Scheduled runs still require an idle session.
+
 Normal turn completion dispatches the next batch; failure or interruption pauses
 it. Daemon restart also pauses pending batches. Uncertain admissions retain the
 batch ID and frozen contents until reconciliation; definite rejections unlock
@@ -2104,14 +2110,15 @@ update ends such commands, so keep watchers short and retry the callback POST
 for a few minutes on connection errors.
 
 For queue mode, the model should end its turn after launching the background task
-or completing independent work; queued notifications cannot unblock an active
-turn. The mode is fixed at creation. A callback sender can provide only `text`,
-not switch delivery modes or supply a different target session.
+or completing independent work. Automatic delivery waits for idle. Only an
+authenticated client's explicit **Send now** can promote a queued notification
+into the active turn. The registered mode stays fixed. A callback sender can
+provide only `text` and cannot change the delivery mode or target session.
 
 Authenticated clients can use `GET /sessions/{id}/triggers` to list
 unexpired pending triggers and `DELETE /sessions/{id}/triggers/{trigger_id}`
 to revoke one. Each item reports `kind` (`callback` or `session_watch`). No callback credential is included in that list. Once fired, use
-the ordinary queue delete/resume actions; callback queue content is immutable.
+the ordinary queue send, delete or resume actions. Callback queue content is immutable.
 Desktop/Web show callbacks in the session’s Background notifications side panel.
 The creation tool result links to its notification; ordinary queued messages remain
 above the composer. The panel requests `?include_history=true` to include fired,

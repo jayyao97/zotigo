@@ -489,7 +489,7 @@ func (h *handler) dispatchQueuedInputs(id string, resume, afterTurn bool) (resul
 	return h.submitQueuedInputs(ctx, id, rows, true)
 }
 
-func (h *handler) submitQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, startOnly bool) error {
+func (h *handler) submitQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, automatic bool) error {
 	if rows[0].Delegated {
 		submitted := false
 		err := h.withDelegatedInput(ctx, id, rows[0].ID, true, func(op sessionToolOperation) error {
@@ -501,10 +501,10 @@ func (h *handler) submitQueuedInputs(ctx context.Context, id string, rows []work
 		}
 		return err
 	}
-	return h.submitAuthorizedQueuedInputs(ctx, id, rows, startOnly, nil)
+	return h.submitAuthorizedQueuedInputs(ctx, id, rows, automatic, nil)
 }
 
-func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, startOnly bool, delegated *sessionToolOperation) error {
+func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, rows []workspace.QueuedInput, automatic bool, delegated *sessionToolOperation) error {
 	h.updateMu.RLock()
 	defer h.updateMu.RUnlock()
 	command, err := mergeQueuedInputs(rows)
@@ -526,7 +526,7 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 		} else if unavailable != "" {
 			err = errSessionUnavailable
 		} else {
-			request := wire.InputRequest{Command: command, StartOnly: startOnly}
+			request := wire.InputRequest{Command: command, StartOnly: automatic}
 			if delegated != nil {
 				request.RequiredApprovalPolicy = delegated.targetApproval()
 				request.RequiredPromptRevision = delegated.PromptConfig.Revision
@@ -544,9 +544,13 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 				if err == nil {
 					var trigger workspace.Trigger
 					trigger, err = h.catalog.Trigger(ctx, strings.TrimPrefix(command.ID, "trigger:"))
-					request.StartOnly = trigger.DeliveryMode != "steer"
+					manualNotification := !automatic && isQueuedNotification(trigger)
+					request.StartOnly = trigger.DeliveryMode != "steer" && !manualNotification
 					if err == nil && !request.StartOnly {
 						err = sessionlog.ValidateTriggerSteering(ctx, h.items, id, command)
+						if !automatic && errors.Is(err, sessionlog.ErrActiveTurn) {
+							err = errors.New("resolve the pending approval or question before sending this notification")
+						}
 					}
 					request.RequiredApprovalPolicy = stored.ApprovalPolicy
 					request.RequiredPromptRevision = stored.PromptConfig.Revision
@@ -597,9 +601,9 @@ func (h *handler) submitAuthorizedQueuedInputs(ctx context.Context, id string, r
 	}
 	if err != nil && !possiblyAdmitted {
 		releaseErr := h.catalog.ReleaseQueuedBatch(context.Background(), id, rows[0].BatchID)
-		// A concurrent ordinary send may win the idle boundary. Leave the queue
-		// eligible for that turn's completion instead of treating it as failure.
-		if (startOnly || strings.HasPrefix(command.ID, "trigger:")) && (errors.Is(err, sessionlog.ErrActiveTurn) || errors.Is(err, errWorkerInputStopping)) && releaseErr == nil {
+		// Automatic dispatch can retry at the next idle boundary. Send now
+		// must report a rejected attempt even when the item stays queued.
+		if automatic && (errors.Is(err, sessionlog.ErrActiveTurn) || errors.Is(err, errWorkerInputStopping)) && releaseErr == nil {
 			return nil
 		}
 		return errors.Join(err, releaseErr)

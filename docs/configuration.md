@@ -179,6 +179,10 @@ model along with the handoff. Avoid including secrets. A badge on the task
 board entry signals outstanding decisions and reports awaiting delivery.
 You can ask the assistant to close a task when you have verified its outcome.
 
+When a background notification appears in **Next turn**, select **Send now**
+to pass it to the current turn. If the assistant is waiting for an approval
+or answer, respond first. The notification stays in the queue until delivered.
+
 Successful dispatches register a seven-day watch when capacity allows.
 Ordinary session completion never subscribes the assistant. By default,
 queue-mode results update the board without a model call or a review session.
