@@ -1495,6 +1495,10 @@ release metadata, compatibility, host ownership and recovery details.
 
 `POST /sessions/{id}/interactions/{interaction_id}` accepts `{"answers":{"q1":["option label"]}}`. For Codex async questions the daemon emits a non-blocking `interaction_request` with `kind: "user_input"` and `reply_as_message: true`. Its assistant text is indexed for history and search and carries the card's `followup_question_id` so clients can suppress duplicate prose. A live worker accepts answers only while the originating turn is active. Submitting steers that turn with the selected answers or free text, then emits an `interaction_response`. Repeating the same submission is idempotent.
 
+Each question in `answers` maps to an array of strings. Responses use `[]`
+for skipped non-secret questions and `["[redacted]"]` for secret questions,
+even when skipped. Clients should treat a legacy `null` answer as `[]`.
+
 ## Multi-round subagents
 
 The daemon exposes these tools through the authenticated worker connection.

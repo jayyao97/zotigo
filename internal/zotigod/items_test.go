@@ -8,6 +8,22 @@ import (
 	zotigosession "github.com/jayyao97/zotigo/core/session"
 )
 
+func TestPublicInteractionNormalizesLegacyEmptyAnswer(t *testing.T) {
+	item := zotigosession.DisplayItem{
+		Type: zotigosession.DisplayItemInteractionResponse,
+		Interaction: &zotigosession.DisplayInteraction{
+			Answers: map[string][]string{"q1": nil, "q2": {"yes"}},
+		},
+	}
+	data, err := json.Marshal(publicDisplayItem(item).Interaction.Answers)
+	if err != nil || string(data) != `{"q1":[],"q2":["yes"]}` {
+		t.Fatalf("public answers = %s, %v", data, err)
+	}
+	if item.Interaction.Answers["q1"] != nil {
+		t.Fatal("public projection mutated the stored answer")
+	}
+}
+
 func TestPublicDisplayTurnIncludesUsage(t *testing.T) {
 	usage := protocol.Usage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10, CacheReadInputTokens: 4}
 	got := publicDisplayTurn(&zotigosession.DisplayTurn{ID: "turn-1", DurationMS: 1250, Usage: &usage})

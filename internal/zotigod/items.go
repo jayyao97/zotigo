@@ -242,6 +242,11 @@ func buildItemsResponse(items []zotigosession.DisplayItem, query zotigosession.D
 }
 
 func publicDisplayItem(item zotigosession.DisplayItem) itemResponse {
+	if item.Interaction != nil && len(item.Interaction.Answers) > 0 {
+		interaction := *item.Interaction
+		interaction.Answers = publicInteractionAnswers(interaction.Answers)
+		item.Interaction = &interaction
+	}
 	return itemResponse{
 		Report:             item.Report,
 		ContextUsage:       item.ContextUsage,

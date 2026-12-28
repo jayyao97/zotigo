@@ -18,6 +18,22 @@ type submitInteractionResponseRequest struct {
 	Answers map[string][]string `json:"answers"`
 }
 
+// Older logs stored skipped answers as null. Keep the original log intact.
+func publicInteractionAnswers(answers map[string][]string) map[string][]string {
+	result := maps.Clone(answers)
+	for id, values := range result {
+		if values == nil {
+			result[id] = []string{}
+		}
+	}
+	return result
+}
+
+func writeInteractionResponse(w http.ResponseWriter, interaction wire.InteractionRequest) {
+	interaction.Answers = publicInteractionAnswers(interaction.Answers)
+	writeAPIJSON(w, http.StatusOK, interaction)
+}
+
 func (h *handler) handleInteractionResponse(w http.ResponseWriter, r *http.Request, sessionID, interactionID string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -48,7 +64,7 @@ func (h *handler) handleInteractionResponse(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if interaction.ReplyAsMessage && interaction.Status == sessionlog.InteractionStatusResolved && maps.EqualFunc(body.Answers, interaction.Answers, slices.Equal[[]string]) {
-		writeAPIJSON(w, http.StatusOK, interaction)
+		writeInteractionResponse(w, interaction)
 		return
 	}
 	if interaction.Status != sessionlog.InteractionStatusPending {
@@ -101,7 +117,7 @@ func (h *handler) handleInteractionResponse(w http.ResponseWriter, r *http.Reque
 			writeAPIError(w, 500, "record question response: "+err.Error())
 			return
 		}
-		writeAPIJSON(w, http.StatusOK, interaction)
+		writeInteractionResponse(w, interaction)
 		return
 	}
 	if _, live := h.registry.Get(sessionID); !live {
@@ -113,7 +129,7 @@ func (h *handler) handleInteractionResponse(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, http.StatusServiceUnavailable, fmt.Sprintf("submit interaction response: %v", err))
 		return
 	}
-	writeAPIJSON(w, http.StatusOK, resolved)
+	writeInteractionResponse(w, resolved)
 }
 
 func followupAnswerText(questions []wire.InteractionQuestion, answers map[string][]string) string {
