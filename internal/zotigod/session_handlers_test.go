@@ -1379,6 +1379,68 @@ func TestWaitForRunningWorkerReturnsWhenReadyConnectionIsGone(t *testing.T) {
 	}
 }
 
+func TestClosingRuntimeFailureIsConflictAndRetryable(t *testing.T) {
+	source := &sessionlogtest.ItemSource{Items: map[string][]zotigosession.DisplayItem{}}
+	workers := newWorkerRegistry()
+	launched := make(chan struct{}, 2)
+	h := newHandler(newSessionRegistry(), source, handlerOptions{
+		workers: workers,
+		launcher: workerLauncherFunc(func(context.Context, string, string) error {
+			launched <- struct{}{}
+			return nil
+		}),
+	})
+	server := httptest.NewServer(h)
+	defer server.Close()
+	id := createSession(t, h).ID
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	send := func() <-chan *httptest.ResponseRecorder {
+		t.Helper()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/sessions/"+id+"/messages", strings.NewReader(`{"text":"continue"}`))
+			h.ServeHTTP(rec, req)
+			done <- rec
+		}()
+		select {
+		case <-launched:
+			return done
+		case rec := <-done:
+			t.Fatalf("no worker launched: %d %s", rec.Code, rec.Body.String())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return nil
+	}
+
+	first := send()
+	conn, generation := connectWorker(t, server, id)
+	defer conn.Close()
+	if !workers.WaitForMatch(ctx.Done(), id, generation) {
+		t.Fatal("worker did not register")
+	}
+	if err := workerbase.ReportFinish(ctx, server.Client(), server.URL, id, generation, workerbase.ErrRuntimeClosing); err != nil {
+		t.Fatal(err)
+	}
+	assertAPIError(t, <-first, http.StatusConflict, "runtime_closing", "closing")
+
+	second := send()
+	retry, err := connectReadyWorker(server, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Close()
+	inputs := serveTestWorkerInputs(t, retry, source, id)
+	if rec := <-second; rec.Code != http.StatusCreated || len(inputs) != 1 {
+		t.Fatalf("retry: %d %s, inputs=%d", rec.Code, rec.Body.String(), len(inputs))
+	}
+	if s := getSession(t, h, id); s.ErrorCode != "" || s.Error != "" {
+		t.Fatalf("stale startup failure: %s %s", s.ErrorCode, s.Error)
+	}
+}
+
 func TestOccupiedRuntimeFailureIsConflictAndRetryable(t *testing.T) {
 	registry := newSessionRegistry()
 	registry.Add(Session{

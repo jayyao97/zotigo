@@ -325,15 +325,38 @@ func enqueueCodexCommand(pending []wire.Command, appliedSequence uint64, command
 func resumeCodexThread(ctx context.Context, app codexapp.RPC, cfg Config) error {
 	params := codexThreadParams(cfg, false)
 	params["threadId"] = cfg.ThreadID
-	var resumed any
-	if err := app.Call(ctx, "thread/resume", params, &resumed); err != nil {
+	// The previous worker may have released its lease just as app-server
+	// starts closing this thread. Retry only that explicit rejection, before
+	// reporting ready or reading any commands. Total backoff is 750 ms.
+	for delay := 50 * time.Millisecond; ; delay *= 2 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var resumed any
+		err := app.Call(ctx, "thread/resume", params, &resumed)
+		if err == nil {
+			return nil
+		}
 		var rpcErr *codexapp.RPCError
-		if errors.As(err, &rpcErr) && rpcErr.Code == -32600 && strings.Contains(strings.ToLower(rpcErr.Message), "active writer") {
+		if !errors.As(err, &rpcErr) || rpcErr.Code != -32600 {
+			return fmt.Errorf("resume codex thread: %w", err)
+		}
+		msg := strings.ToLower(rpcErr.Message)
+		if strings.Contains(msg, "active writer") {
 			return fmt.Errorf("%w: %s", workerbase.ErrRuntimeOccupied, rpcErr.Message)
 		}
-		return fmt.Errorf("resume codex thread: %w", err)
+		if !strings.Contains(msg, "is closing") || !strings.Contains(msg, "retry thread/resume") {
+			return fmt.Errorf("resume codex thread: %w", err)
+		}
+		if delay > 400*time.Millisecond {
+			return fmt.Errorf("%w: %w", workerbase.ErrRuntimeClosing, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 	}
-	return nil
 }
 
 func readCodexWorkerMessages(conn *websocket.Conn) codexWorkerChannels {

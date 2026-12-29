@@ -218,7 +218,7 @@ Errors keep the non-2xx HTTP status and return a stable error body:
 }
 ```
 
-Current error codes include `unauthorized`, `invalid_request`, `not_found`, `method_not_allowed`, `conflict`, `request_too_large`, `session_not_live`, `session_in_use`, `profile_not_found`, `active_turn`, `approval_pending`, `runtime_occupied`, `turn_stopping`, `command_pending`, `no_active_turn`, `turn_mismatch`, `command_id_conflict`, `workspace_not_ready`, `workspace_ambiguous`, `service_unavailable`, and `internal_error`.
+Current error codes include `unauthorized`, `invalid_request`, `not_found`, `method_not_allowed`, `conflict`, `request_too_large`, `session_not_live`, `session_in_use`, `profile_not_found`, `active_turn`, `approval_pending`, `runtime_occupied`, `runtime_closing`, `turn_stopping`, `command_pending`, `no_active_turn`, `turn_mismatch`, `command_id_conflict`, `workspace_not_ready`, `workspace_ambiguous`, `service_unavailable`, and `internal_error`.
 
 Internal HTTP endpoints also use this envelope, except `GET /internal/sessions/{id}/commands` successful responses. The commands endpoint intentionally returns the raw command page so replayed HTTP commands and live WebSocket command frames can share the same command DTO. Command endpoint errors still use the structured `{ "code", "message" }` shape.
 
@@ -560,6 +560,12 @@ Successful checks are throttled briefly. Failed checks are not throttled, so a l
 `POST /sessions/{id}/messages` also resumes an offline session before accepting the message. Desktop's normal chat flow can call `messages` directly instead of calling `start` first. While a prior turn is stopping, an accepted message gets `202`, remains durable and replayable, and starts after the worker's turn-done barrier; its command cursor is not advanced before `turn_started`.
 
 Worker lifetime is independent of Desktop lifetime. Runtime adapters declare an idle policy: Codex workers are released shortly after a completed turn so the same Codex thread can be opened by another app-server process, while native Zotigo workers remain warm for five minutes before release. A newer durable command cancels a pending idle release. The next message relaunches the worker and restores the stored runtime state or Codex thread binding.
+
+When Codex explicitly rejects `thread/resume` because the thread is closing,
+the worker briefly retries that RPC before accepting input. If the thread
+is still closing, startup returns HTTP 409 with code `runtime_closing`.
+The next start or message can retry the same session. This is distinct from
+an active writer in another application and does not trigger a steering request.
 
 The Codex UDS app-server is lease-managed with its workers. With zotigod's current `StopWhenIdle` host policy enabled, the last released lease also stops the app-server so its thread writer locks are immediately available to Codex App. The policy is an internal host option and can be disabled later if keeping the app-server warm is more important than immediate cross-application handoff.
 
@@ -1198,7 +1204,7 @@ Status codes:
 - `400`: invalid request body, invalid image input, missing `turn_id`, empty steering text, unknown profile, or invalid command query.
 - `413`: message or steering request body exceeds the public API size limit.
 - `404`: session not found.
-- `409`: command submitted in an incompatible state, a reused client message ID has different input, or an explicit steering precondition mismatches. Stable state codes include `runtime_occupied`, `turn_stopping`, `command_pending`, `no_active_turn`, `turn_mismatch`, and `command_id_conflict`. `active_turn` remains a legacy daemon response code; current `/messages` requests are atomically converted to steering instead.
+- `409`: command submitted in an incompatible state, a reused client message ID has different input, or an explicit steering precondition mismatches. Stable state codes include `runtime_occupied`, `runtime_closing`, `turn_stopping`, `command_pending`, `no_active_turn`, `turn_mismatch`, and `command_id_conflict`. `active_turn` remains a legacy daemon response code; current `/messages` requests are atomically converted to steering instead.
 - `503`: zotigod could not start or reconnect a worker before accepting the command.
 - `405`: method not allowed.
 

@@ -316,6 +316,12 @@ which takes precedence.
 Codex sessions do not use these profiles. They use Codex's own login and model
 settings, so none of the defaults on this page apply to them.
 
+### Resuming a Codex session
+
+If Codex is still closing the thread when you return, Zotigo briefly retries
+opening it. This does not resend your message. If you still see a closing
+notice, wait a moment and send again in the same conversation.
+
 ### Session titles
 
 The daemon names every new session, whichever client or channel started it:

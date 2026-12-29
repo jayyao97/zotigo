@@ -96,7 +96,10 @@ func ReportFinish(ctx context.Context, client *http.Client, daemonURL string, se
 	body := wire.FinishSessionRequest{Generation: generation}
 	if err != nil && !IsExpectedClose(err) {
 		body.Error = err.Error()
-		if errors.Is(err, ErrRuntimeOccupied) {
+		switch {
+		case errors.Is(err, ErrRuntimeClosing):
+			body.ErrorCode = RuntimeClosingCode
+		case errors.Is(err, ErrRuntimeOccupied):
 			body.ErrorCode = "runtime_occupied"
 			body.Error = strings.TrimPrefix(body.Error, ErrRuntimeOccupied.Error()+": ")
 		}
@@ -225,6 +228,10 @@ const (
 )
 
 var ErrRuntimeOccupied = errors.New("runtime session is open in another application")
+
+const RuntimeClosingCode = "runtime_closing"
+
+var ErrRuntimeClosing = errors.New("the previous session is still closing, please try again shortly")
 
 type bearerTransport struct {
 	base  http.RoundTripper
