@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -1123,6 +1124,59 @@ func TestCodexRestartReplaysPauseAndMessageAcrossOpenTurn(t *testing.T) {
 	}
 	if runtime.commandSequence != 3 || runtime.activeTurnID != "turn-new" || fmt.Sprint(rpc.methods) != "[turn/interrupt turn/start]" {
 		t.Fatalf("replayed runtime = %#v, methods=%v", runtime, rpc.methods)
+	}
+}
+
+type resumeRPC struct {
+	codexWorkerRPC
+	results []error
+}
+
+func (r *resumeRPC) Call(ctx context.Context, method string, params, result any) error {
+	if len(r.results) > 0 {
+		r.err, r.results = r.results[0], r.results[1:]
+	}
+	return r.codexWorkerRPC.Call(ctx, method, params, result)
+}
+
+func TestResumeCodexThreadClosing(t *testing.T) {
+	cfg := Config{ThreadID: "thread-1"}
+	closing := &codexapp.RPCError{Code: -32600, Message: "thread thread-1 is closing; retry thread/resume after the thread is closed"}
+	synctest.Test(t, func(t *testing.T) {
+		rpc := &resumeRPC{results: []error{closing, closing, nil}}
+		start := time.Now()
+		err := resumeCodexThread(t.Context(), rpc, cfg)
+		if err != nil || fmt.Sprint(rpc.methods) != "[thread/resume thread/resume thread/resume]" ||
+			rpc.requests["thread/resume"]["threadId"] != cfg.ThreadID || time.Since(start) <= 0 {
+			t.Fatalf("resume: methods=%v err=%v elapsed=%v", rpc.methods, err, time.Since(start))
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		rpc := &resumeRPC{results: []error{closing}}
+		start := time.Now()
+		err := resumeCodexThread(t.Context(), rpc, cfg)
+		if !errors.Is(err, workerbase.ErrRuntimeClosing) || !errors.Is(err, closing) || len(rpc.methods) < 2 || time.Since(start) >= 2*time.Second {
+			t.Fatalf("persistent close: methods=%v err=%v elapsed=%v", rpc.methods, err, time.Since(start))
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Millisecond, cancel)
+		rpc := &resumeRPC{results: []error{closing, nil}}
+		if err := resumeCodexThread(ctx, rpc, cfg); !errors.Is(err, context.Canceled) || len(rpc.methods) != 1 {
+			t.Fatalf("cancelled resume: methods=%v err=%v", rpc.methods, err)
+		}
+	})
+	for _, failure := range []error{
+		&codexapp.RPCError{Code: -32600, Message: "thread not found"},
+		&codexapp.RPCError{Code: -32603, Message: closing.Message},
+		errors.New(closing.Message),
+	} {
+		rpc := &resumeRPC{results: []error{failure, nil}}
+		if err := resumeCodexThread(t.Context(), rpc, cfg); !errors.Is(err, failure) || len(rpc.methods) != 1 {
+			t.Fatalf("unexpected retry: methods=%v err=%v", rpc.methods, err)
+		}
 	}
 }
 

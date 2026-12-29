@@ -183,6 +183,9 @@ func (h *handler) waitForRunningWorker(ctx context.Context, id string) error {
 			if isRuntimeOccupiedSession(session) {
 				return fmt.Errorf("%w: %s", workerbase.ErrRuntimeOccupied, runtimeOccupiedMessage(session))
 			}
+			if session.ErrorCode == workerbase.RuntimeClosingCode {
+				return workerbase.ErrRuntimeClosing
+			}
 			if session.Error != "" {
 				return errors.New(session.Error)
 			}
@@ -259,7 +262,8 @@ func (h *handler) ensureSessionStartedLocked(ctx context.Context, id string) (Se
 			}
 			return session, true, nil
 		case SessionStateFailed:
-			if !isRuntimeOccupiedSession(session) && session.ErrorCode != "worker_connect_timeout" && session.ErrorCode != "worker_start_timeout" {
+			if !isRuntimeOccupiedSession(session) && session.ErrorCode != workerbase.RuntimeClosingCode &&
+				session.ErrorCode != "worker_connect_timeout" && session.ErrorCode != "worker_start_timeout" {
 				return Session{}, false, errInvalidSessionTransition
 			}
 			session, err = h.registry.RetryFailedWorker(id)
@@ -325,6 +329,8 @@ func (h *handler) writeEnsureRunningError(w http.ResponseWriter, err error) {
 		writeAPIErrorCode(w, http.StatusConflict, "profile_not_found", err.Error())
 	case errors.Is(err, workerbase.ErrRuntimeOccupied):
 		writeAPIErrorCode(w, http.StatusConflict, "runtime_occupied", err.Error())
+	case errors.Is(err, workerbase.ErrRuntimeClosing):
+		writeAPIErrorCode(w, http.StatusConflict, workerbase.RuntimeClosingCode, err.Error())
 	default:
 		writeAPIError(w, http.StatusInternalServerError, fmt.Sprintf("start session: %v", err))
 	}
