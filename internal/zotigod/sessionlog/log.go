@@ -493,26 +493,7 @@ func (l *Log) HandleEvent(ctx context.Context, event protocol.Event) error {
 			if !ok || command.Steering == nil {
 				return fmt.Errorf("applied steering command %q is unavailable", commandID)
 			}
-			images := make([]MessageImage, 0, len(command.Steering.Images))
-			for _, image := range command.Steering.Images {
-				images = append(images, MessageImage{
-					MimeType:  image.MimeType,
-					SizeBytes: image.SizeBytes,
-					Width:     image.Width,
-					Height:    image.Height,
-					BlobPath:  image.BlobPath,
-				})
-			}
-			item := MessageItem(zotigosession.DisplayItemSteeringMessage, command.Steering.Text, images)
-			item.ID = command.ID
-			item.CreatedAt = command.CreatedAt
-			item.Turn = &zotigosession.DisplayTurn{ID: l.turnID}
-			item.Command = &zotigosession.DisplayCommand{
-				Type:   wire.CommandSteering,
-				Text:   command.Steering.Text,
-				Images: CommandImages(images),
-				TurnID: l.turnID,
-			}
+			item := AppliedSteeringItem(command, l.turnID)
 			if _, err := l.Items.AppendItem(ctx, l.sessionID, item); err != nil {
 				return err
 			}

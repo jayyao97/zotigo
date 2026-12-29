@@ -16,7 +16,7 @@ import (
 )
 
 func TestMainDisableWhileWaitingForWorkspace(t *testing.T) {
-	for _, name := range []string{"create_workspace", "create_session", "send_session_message", "create_schedule"} {
+	for _, name := range []string{"create_workspace", "manage_repository", "create_session", "send_session_message", "create_schedule"} {
 		t.Run(name, func(t *testing.T) {
 			h, main, ordinary := mainFixture(t, "http://127.0.0.1:1")
 			ctx := t.Context()
@@ -30,6 +30,7 @@ func TestMainDisableWhileWaitingForWorkspace(t *testing.T) {
 				}
 			}
 			inputs := map[string]any{
+				"manage_repository":    map[string]string{"action": "link", "project_id": "test", "repository_id": "repo"},
 				"create_schedule":      map[string]string{"title": "test", "prompt": "check", "at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 				"create_workspace":     map[string]string{"title": "Test", "new_project_name": "New"},
 				"create_session":       map[string]string{"workspace_id": ordinary.WorkspaceID, "initial_message": "go"},

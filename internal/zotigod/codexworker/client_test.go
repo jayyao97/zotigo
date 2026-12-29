@@ -98,15 +98,16 @@ func TestCodexAcceptInputUsesTurnStartForAtomicStartOrSteer(t *testing.T) {
 	rpc := &codexWorkerRPC{turnID: "turn-active"}
 	runtime, store := newCodexInputTestRuntime(t, "session-input-steer", rpc)
 	runtime.activeTurnID = "turn-active"
+	origin := &protocol.RequestContext{Source: protocol.RequestSourceTrigger, ExternalMessageID: "feedback"}
 	request := wire.InputRequest{Command: wire.Command{
-		ID: "client-1", Type: wire.CommandMessage, Message: &wire.MessageCommandPayload{Text: "change direction"},
+		ID: "trigger:feedback", Type: wire.CommandMessage, Message: &wire.MessageCommandPayload{Text: "change direction", RequestContext: origin},
 	}}
 	result := runtime.AcceptInput(context.Background(), request, nil, nil)
 	if result.Error != "" || result.Command == nil || result.Command.Type != wire.CommandSteering || result.Command.Steering.TurnID != "turn-active" {
 		t.Fatalf("input result = %#v", result)
 	}
 	result = runtime.AcceptInput(context.Background(), request, nil, nil)
-	if result.Error != "" || result.Command == nil || result.Command.ID != "client-1" {
+	if result.Error != "" || result.Command == nil || result.Command.ID != request.Command.ID {
 		t.Fatalf("idempotent result = %#v", result)
 	}
 	if got := fmt.Sprint(rpc.methods); got != "[turn/start]" {
@@ -115,6 +116,11 @@ func TestCodexAcceptInputUsesTurnStartForAtomicStartOrSteer(t *testing.T) {
 	items, _, err := store.ListDisplayItems(context.Background(), "session-input-steer")
 	if err != nil || len(items) != 2 || items[0].Command == nil || items[0].Command.Type != wire.CommandSteering || items[1].Type != zotigosession.DisplayItemSteeringMessage {
 		t.Fatalf("accepted steering items = %#v, err=%v", items, err)
+	}
+	for _, item := range items {
+		if item.Command == nil || !sessionlog.SameRequestContext(item.Command.RequestContext, origin) {
+			t.Fatalf("%s lost steering origin: %+v", item.Type, item.Command)
+		}
 	}
 }
 

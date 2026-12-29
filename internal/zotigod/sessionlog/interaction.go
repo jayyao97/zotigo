@@ -149,7 +149,7 @@ func DisplayInteractionAnswers(req wire.InteractionRequest) map[string][]string 
 			answers[questionID] = []string{"[redacted]"}
 			continue
 		}
-		answers[questionID] = append([]string(nil), values...)
+		answers[questionID] = append([]string{}, values...)
 	}
 	return answers
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	zotigosession "github.com/jayyao97/zotigo/core/session"
+	"github.com/jayyao97/zotigo/internal/zotigod/workerbase"
 )
 
 type sessionSearchStore interface {
@@ -114,4 +115,37 @@ func (h *handler) handleSessionItemWindow(w http.ResponseWriter, r *http.Request
 	}
 	response.HasMore = response.PrevCursor != "" || response.NextCursor != ""
 	writeAPIJSON(w, 200, response)
+}
+
+type messageSearchStore interface {
+	Search(context.Context, zotigosession.SearchQuery, string) (zotigosession.SearchResult, error)
+}
+
+func (h *handler) handleMessageSearch(w http.ResponseWriter, r *http.Request) {
+	store, ok := h.store.(messageSearchStore)
+	if !ok {
+		writeAPIError(w, 503, "message search unavailable")
+		return
+	}
+	var body zotigosession.SearchQuery
+	if err := readRequiredLimitedJSON(r, &body, 4096); err != nil {
+		writeAPIError(w, 400, "invalid search request")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	exclude := ""
+	if !h.mainEnabled() {
+		exclude = workerbase.MainSessionID
+	}
+	result, err := store.Search(ctx, body, exclude)
+	if errors.Is(err, zotigosession.ErrInvalidSearch) {
+		writeAPIError(w, 400, err.Error())
+		return
+	}
+	if err != nil {
+		writeAPIError(w, 503, "search unavailable")
+		return
+	}
+	writeAPIJSON(w, 200, result)
 }

@@ -1321,6 +1321,51 @@ For inline video previews, `/files/open` accepts optional `includeVideo: true`. 
 
 Input is limited to 8,000 Unicode characters and a 64 KiB request body. Translation has a 30-second deadline and a 128 KiB output bound. Invalid input or missing profile returns 400, unknown session 404, provider failure 502, and deadline expiry 504. Provider failures include a safe error category and the resolved profile/model, without forwarding upstream response bodies. Source text is treated as untrusted translation material. The endpoint uses the daemon's existing authentication.
 
+### Search across the current host
+
+When health advertises `unified_search`, send `POST /search` with a JSON body.
+For example, `{"query":"图片预算"}` searches all scopes. Use
+`{"query":"图片预算","types":["message"],"group_by":"message","limit":12}`
+to list each matching message separately.
+
+- `query` is required. Trimmed length is 1–256 Unicode characters. Message
+  search requires 2–64 characters. A combined query outside that range still
+  searches names. Whitespace separates literal terms, including Markdown
+  punctuation. All terms must occur in one message in any order. If every
+  term is a single character, the body query remains a literal phrase so
+  it can use the adjacent-pair index. Title-only search requires all terms
+  in one title.
+- `types` is an optional array of `project`, `workspace`, `session` (title)
+  and `message` (body). Omit it or send an empty array for all four.
+- `group_by` defaults to `session` for combined searches. Searching bodies
+  without session titles defaults to `message`, one hit per matching message.
+  To collapse these hits, pass `session`. Grouping by `message` requires
+  message search and excludes title search.
+- `limit` defaults to 12 with a maximum of 50. Pass the returned `next_cursor`
+  as `cursor` with the same filters. Stop when it is absent. The cursor is
+  opaque. A page may be short after checking results against the source log.
+  Invalid requests return 400. Search has a two-second deadline and returns
+  503 if unavailable.
+
+The normal data envelope contains `projects`, `workspaces`, `hits`, `partial`,
+and optional `next_cursor`. Locations have `id`, `title` and optional project
+name. All matching locations are included on the first page only. Each hit
+has `session`, `title` and optional `project` and `workspace` names. Title-only
+hits can open the session directly. Message hits include `sequence`, `snippet`,
+`sender` (user or assistant), and `created_at` when known. Use the session and
+sequence with the item window endpoint to preview the original.
+
+Combined results rank exact title, title prefix, title plus body, title substring,
+then body only. Title matches use session activity time, body-only matches use
+the matching message time. Session ID and sequence break ties. There is no
+date cutoff. Search excludes archived, deleted-workspace, channel and review
+sessions, disabled Main Agent, subagent messages, reasoning and tool payloads.
+In the combined view, terms can span project, workspace and session title
+when at least one term matches the title. Grouping uses the latest visible
+matching message. SQLite FTS5 indexes adjacent character pairs for short Chinese queries.
+When `partial` is true the message index may be incomplete. Retry only while
+the search remains open. Search never builds the index or calls a model.
+
 ### Search a session without loading its history
 
 `GET /sessions/{id}/search?q=<literal text>` searches persisted conversational
@@ -1399,6 +1444,12 @@ already claimed items return 409. A repeated request for a sent item returns
 200 without resending. Uncertain admissions remain frozen for reconciliation;
 definite rejections leave the item available to retry with its new revision.
 
+For a queued callback or session watch, **Send now** allows this notification
+to steer the active turn without changing its registered delivery mode, ID,
+content or origin. A pending approval or question, a stopping worker or a
+turn that cannot take steering returns 409 and leaves the notification queued.
+Scheduled runs still require an idle session.
+
 Normal turn completion dispatches the next batch; failure or interruption pauses
 it. Daemon restart also pauses pending batches. Uncertain admissions retain the
 batch ID and frozen contents until reconciliation; definite rejections unlock
@@ -1443,6 +1494,10 @@ release metadata, compatibility, host ownership and recovery details.
 ## Codex question responses
 
 `POST /sessions/{id}/interactions/{interaction_id}` accepts `{"answers":{"q1":["option label"]}}`. For Codex async questions the daemon emits a non-blocking `interaction_request` with `kind: "user_input"` and `reply_as_message: true`. Its assistant text is indexed for history and search and carries the card's `followup_question_id` so clients can suppress duplicate prose. A live worker accepts answers only while the originating turn is active. Submitting steers that turn with the selected answers or free text, then emits an `interaction_response`. Repeating the same submission is idempotent.
+
+Each question in `answers` maps to an array of strings. Responses use `[]`
+for skipped non-secret questions and `["[redacted]"]` for secret questions,
+even when skipped. Clients should treat a legacy `null` answer as `[]`.
 
 ## Multi-round subagents
 
@@ -1669,6 +1724,20 @@ profiles return 400. Changing the initial profile after creation returns 409.
 Use the session profile or Codex settings endpoint for changes within a
 runtime. Both settings methods return the same shape in the standard envelope.
 
+Hosts returning `tracking_enabled` support opt-in conversation tracking.
+PATCH this boolean only with automatic summaries enabled (400 otherwise).
+The default is false. Disabling Main Agent or summaries resets it. Each
+opt-in sets a new read-only `tracking_since` cutoff. Tracking shares the
+summary call, independent of reminders and automatic assignment review.
+A `task_chat_` task records its source and progress under `conversation`
+(`session`, `through`, `status`, optional `summary`). Board, attention and
+task responses project its current revision as an event with
+`conversation: true`. The event ID is the task ID. This is a display record
+with no corresponding trigger or execution cost. Progress maps to
+`waiting`, a reported resolution to `recorded`, and blockers or decisions
+to `reviewed` with `blocked` or `needs_user`. None implies verification.
+Manual revisions and state changes keep the source association.
+
 When `runtime_selection` is true, clients can use the host's Codex model
 catalog. Set `initial_codex`, `context_codex` or `review_codex` to an object
 with `model` and `reasoning_effort`. Each replaces its corresponding profile.
@@ -1715,6 +1784,19 @@ Only enabled hosts advertise `main_agent` and serve the following routes.
   tool call resumes the original reservation.
   A missing default profile or archived home may cause HTTP 409. Use the
   existing session endpoints for messages, steering, approval and history.
+* `POST /main-agent/task` accepts `task_id`, the current integer `task_version`
+  and `action` (`complete`, `close` or `reopen`) from the authenticated client.
+  Only enable these controls when the overview advertises `task_actions: true`.
+  Completion and closure create a closed revision with a distinct `user_action`.
+  Reopening a closed task creates an active revision without dispatching work
+  or reactivating old watches. Cancelled tasks stay cancelled. Refresh on 409.
+  These operations do not stop running sessions, change historical reviews or
+  request model calls.
+* New Main Agent assignments may specify a short `task_title` and a
+  `completion_mode`. With `user`, verified evidence still requires personal
+  acceptance. With `automatic`, clients show completion once all current
+  parts are verified. This is derived from receipts, independent of delivery
+  and manual closure. Older tasks keep the previous results workflow.
 * `GET /main-agent` returns `session_id`, `events` and `turns`. It creates no
   session. Events use trigger history limits (pending plus up to 100 other
   receipts by expiry). Each has `id`, `title`, `handoff`, optional target
@@ -1847,7 +1929,8 @@ attempts grouped by review session. An interrupted attempt has unknown cost.
   creation descending then task ID. Optional query parameters are `filter`
   (`open`, `ended`, default `all`), `limit` (1–20, default 20) and `offset`
   (zero-based). `related_total` counts matching tasks before pagination.
-  Each revision has a session-specific `related_status`. Open includes
+  Each revision includes its own short `task_title` when available, the full
+  `goal` and a session-specific `related_status`. Open includes
   `progress` and `attention`. Ended includes `verified`, `recorded`, `closed`,
   `cancelled`, `superseded` and `ended` (expired or cancelled watches).
   Older hosts return only the first 20 without the count or status.
@@ -2031,14 +2114,15 @@ update ends such commands, so keep watchers short and retry the callback POST
 for a few minutes on connection errors.
 
 For queue mode, the model should end its turn after launching the background task
-or completing independent work; queued notifications cannot unblock an active
-turn. The mode is fixed at creation. A callback sender can provide only `text`,
-not switch delivery modes or supply a different target session.
+or completing independent work. Automatic delivery waits for idle. Only an
+authenticated client's explicit **Send now** can promote a queued notification
+into the active turn. The registered mode stays fixed. A callback sender can
+provide only `text` and cannot change the delivery mode or target session.
 
 Authenticated clients can use `GET /sessions/{id}/triggers` to list
 unexpired pending triggers and `DELETE /sessions/{id}/triggers/{trigger_id}`
 to revoke one. Each item reports `kind` (`callback` or `session_watch`). No callback credential is included in that list. Once fired, use
-the ordinary queue delete/resume actions; callback queue content is immutable.
+the ordinary queue send, delete or resume actions. Callback queue content is immutable.
 Desktop/Web show callbacks in the session’s Background notifications side panel.
 The creation tool result links to its notification; ordinary queued messages remain
 above the composer. The panel requests `?include_history=true` to include fired,
@@ -2489,7 +2573,10 @@ turn nor changes the read cursor, approval, review or notification state.
   a title and either a session ID in `session` or a task ID in `task`. Session
   links may carry `workspace`, the terminal sequence `through` and `unread`.
   The optional `q` parameter (up to 512 bytes) filters titles and identifiers
-  before limiting and skips pending request collection. Clients should use
+  before limiting and skips pending request collection. Whitespace-separated
+  terms must all match. With `q`, task links may include `related_status`
+  from the latest revision's receipts (or `awaiting` without a receipt).
+  An empty `q` omits manually closed and cancelled tasks. Clients should use
   the existing paged Activity API for the full unread view.
 * Pending entries are independent of the date window. Live working sessions
   are checked against the last 256 display events, including requests whose

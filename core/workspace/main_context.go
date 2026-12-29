@@ -142,6 +142,11 @@ func (s *Store) ClaimContext(ctx context.Context, v SessionActivity, now time.Ti
 }
 
 func (s *Store) FinishContext(ctx context.Context, receipt ContextReceipt, summary string) error {
+	return s.FinishContextWithTask(ctx, receipt, summary, "", nil)
+}
+
+// FinishContextWithTask publishes a passive task only with the successful claim.
+func (s *Store) FinishContextWithTask(ctx context.Context, receipt ContextReceipt, summary, mainID string, task *MainTask) error {
 	data, err := json.Marshal(receipt)
 	if err != nil {
 		return err
@@ -167,6 +172,11 @@ func (s *Store) FinishContext(ctx context.Context, receipt ContextReceipt, summa
 		return err
 	}
 	if updated == 1 && summary != "" && receipt.Error == "" {
+		if task != nil {
+			if err = saveConversationTask(ctx, tx, mainID, receipt, *task); err != nil {
+				return err
+			}
+		}
 		// A foreground turn can already have seen this cursor while the
 		// summary model was running. Never overwrite its observation.
 		if _, err = tx.ExecContext(ctx, `INSERT INTO main_inbox(session_id,sequence,attention)

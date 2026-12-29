@@ -107,7 +107,7 @@ func TestPrepareMessagesPreservesHistoryAndCurrentTurn(t *testing.T) {
 	messages := []protocol.Message{protocol.NewUserMessage("old task"), tool("old"), latest, tool("current")}
 	before, _ := json.Marshal(messages)
 	var cache imageCache
-	out, omitted, err := cache.prepareMessages(context.Background(), messages, 0, 1)
+	out, omitted, err := cache.prepareMessages(context.Background(), messages, initialImagePlan(messages), 1)
 	if err != nil {
 		t.Fatal(err)
 	}

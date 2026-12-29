@@ -35,10 +35,18 @@ func TestMainDispatchReportContract(t *testing.T) {
 }
 
 func TestMainTaskFieldsAreScoped(t *testing.T) {
+	if !strings.Contains(SessionGuidance(MainSessionID), TaskTitleGuidance) {
+		t.Error("missing task title guidance for Main Agent")
+	}
 	for _, spec := range MainSessionTools() {
 		switch spec.Name {
 		case "send_session_message", "create_session", "watch_session", "create_callback", "update_task":
 			props := spec.Schema.(map[string]any)["properties"].(map[string]any)
+			title, _ := props["task_title"].(map[string]any)
+			description, _ := title["description"].(string)
+			if !strings.Contains(description, TaskTitleGuidance) || title["maxLength"] != nil {
+				t.Errorf("%s should guide task titles through the shared prompt", spec.Name)
+			}
 			if spec.Name == "send_session_message" && props["title"] == nil {
 				t.Error("Main dispatch lacks watch title")
 			}

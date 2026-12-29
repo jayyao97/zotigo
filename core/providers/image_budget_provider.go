@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jayyao97/zotigo/core/config"
 	"github.com/jayyao97/zotigo/core/debug"
@@ -19,6 +20,40 @@ type imageBudgetProvider struct {
 	Provider
 	limit  int
 	images imageCache
+}
+
+// ImageTurn remembers the turn boundary and successful reductions for
+// an append-only transcript. Steering and recovery can append user-role
+// messages without starting a new turn. Its zero value is ready
+// for use. A provider can serve multiple agents, so it must not own this state.
+type ImageTurn struct {
+	last atomic.Pointer[imagePlan]
+	// historyStart is set before any steering input can arrive. It excludes
+	// transient system prompt messages prepended by the agent.
+	historyStart *int
+}
+
+func NewImageTurn(historyStart int) *ImageTurn {
+	return &ImageTurn{historyStart: &historyStart}
+}
+
+type imagePlan struct {
+	currentTurn int
+	level       int
+	omitted     int
+}
+
+type imageTurnKey struct{}
+
+// WithImageTurn shares image decisions across sequential main generations.
+// Start a fresh turn for a new input, replaced history or changed provider.
+func WithImageTurn(ctx context.Context, turn *ImageTurn, promptCount int) context.Context {
+	return context.WithValue(ctx, imageTurnKey{}, imageRequest{turn: turn, promptCount: promptCount})
+}
+
+type imageRequest struct {
+	turn        *ImageTurn
+	promptCount int
 }
 
 // WithImageBudget is installed by native HTTP adapters alongside their guarded
@@ -38,7 +73,18 @@ func WithImageBudget(factory FactoryFunc) FactoryFunc {
 }
 
 func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protocol.Message, toolList []tools.Tool, opts ...StreamChatOption) (<-chan protocol.Event, error) {
-	prepared, omitted, err := p.images.prepareMessages(ctx, messages, 0, p.limit/2)
+	request, _ := ctx.Value(imageTurnKey{}).(imageRequest)
+	turn := request.turn
+	plan := initialImagePlan(messages)
+	if turn != nil {
+		if last := turn.last.Load(); last != nil {
+			plan = *last
+		}
+		if turn.historyStart != nil {
+			plan.currentTurn = *turn.historyStart + request.promptCount
+		}
+	}
+	prepared, omitted, err := p.images.prepareMessages(ctx, messages, plan, p.limit/2)
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +95,12 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 		// events even after cancellation so usage and final state are not lost.
 		send := func(event protocol.Event) { out <- event }
 		limit := p.limit
-		for attempt := 0; attempt < 3; attempt++ {
+		for attempt := 0; ; attempt++ {
 			if err := ctx.Err(); err != nil {
 				return
 			}
-			debug.Logf("provider image budget: attempt=%d limit=%d omitted=%d", attempt, limit, omitted)
+			debug.Logf("provider image budget: attempt=%d limit=%d level=%d omitted=%d newly_omitted=%d", attempt, limit, plan.level, omitted, omitted-plan.omitted)
+			plan.omitted = omitted
 			budget := &requestBudget{limit: limit}
 			attemptCtx, cancel := context.WithCancel(withRequestBudget(ctx, budget))
 			stream, callErr := p.Provider.StreamChat(attemptCtx, prepared, toolList, opts...)
@@ -77,6 +124,9 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 			cancel()
 			debug.Logf("provider request budget: attempt=%d bytes=%d rejected=%v", attempt, budget.wireBytes.Load(), budget.tooLarge.Load())
 			if terminal.Error == nil {
+				if turn != nil && ctx.Err() == nil {
+					turn.last.Store(&plan)
+				}
 				return
 			}
 			if !budget.tooLarge.Load() {
@@ -84,7 +134,7 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 				return
 			}
 			// Never replay a partially delivered stream or replay tool execution.
-			if emitted || attempt == 2 || ctx.Err() != nil {
+			if emitted || plan.level == 2 || ctx.Err() != nil {
 				send(protocol.NewErrorEvent(fmt.Errorf("%w: image reduction could not fit the request; reduce current input/attachments or start a new session (original history is unchanged)", ErrRequestTooLarge)))
 				return
 			}
@@ -98,7 +148,8 @@ func (p *imageBudgetProvider) StreamChat(ctx context.Context, messages []protoco
 				send(protocol.NewErrorEvent(ErrRequestTooLarge))
 				return
 			}
-			prepared, omitted, err = p.images.prepareMessages(ctx, messages, attempt+1, limit/2)
+			plan.level++
+			prepared, omitted, err = p.images.prepareMessages(ctx, messages, plan, limit/2)
 			if err != nil {
 				send(protocol.NewErrorEvent(err))
 				return

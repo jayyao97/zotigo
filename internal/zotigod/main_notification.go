@@ -119,7 +119,7 @@ func (h *handler) deliverMainNotification(ctx context.Context) (bool, error) {
 	}
 
 	report := reviewReport(*t)
-	report.Title = boundedToolText(strings.Join(strings.Fields(task.Goal), " "), 100)
+	report.Title = mainTaskTitle(task)
 	sent, err := h.appendMainReport(ctx, reportID, r.Summary, report)
 	if err != nil || !sent {
 		return false, err

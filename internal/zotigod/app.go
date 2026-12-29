@@ -417,6 +417,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 		mux.HandleFunc("GET /attention", handler.handleAttention)
 		mux.HandleFunc("GET /main-agent/settings", handler.handleMainSettings)
 		mux.HandleFunc("PATCH /main-agent/settings", handler.handleMainSettings)
+		mux.HandleFunc("POST /main-agent/task", handler.handleTaskDecision)
 		mux.HandleFunc("GET /main-agent", handler.handleMainAgent)
 		mux.HandleFunc("POST /main-agent", handler.handleMainAgent)
 	}
@@ -486,6 +487,7 @@ func newHandler(registry *sessionRegistry, items sessionlog.ItemSource, opts ...
 	mux.HandleFunc("/sessions", handler.handleSessions)
 	mux.HandleFunc("/sessions/{$}", handler.handleSessionRouteNotFound)
 	mux.HandleFunc("/sessions/{id}", withPathValue("id", handler.handleSessionGet))
+	mux.HandleFunc("POST /search", handler.handleMessageSearch)
 	mux.HandleFunc("/sessions/{id}/search", withPathValue("id", handler.handleSessionSearch))
 	mux.HandleFunc("/sessions/{id}/items/window", withPathValue("id", handler.handleSessionItemWindow))
 	mux.HandleFunc("/sessions/{id}/items", withPathValue("id", handler.handleSessionItems))
@@ -594,6 +596,9 @@ func (h *handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	features := daemonFeatures
+	if _, ok := h.store.(messageSearchStore); ok {
+		features = append(features, "unified_search")
+	}
 	if h.mainWake != nil {
 		features = append(features, "main_agent_settings", "attention")
 		if h.mainEnabled() {

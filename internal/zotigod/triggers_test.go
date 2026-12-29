@@ -250,7 +250,41 @@ func TestTriggerSteeringPreservesOriginalPrincipal(t *testing.T) {
 	}
 }
 
-func TestTriggerCallbackReachesIdleWorkerWithFixedAuthority(t *testing.T) {
+func TestQueuedWatchSteeringRequiresHostClaim(t *testing.T) {
+	h, caller := newSessionToolFixture(t)
+	ctx := t.Context()
+	watch, _, err := h.catalog.CreateTrigger(ctx, workspace.Trigger{
+		ID: "watch", SessionID: caller.SessionID, WatchSessionID: "other",
+		OnFire: "Check result", ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := wire.Command{ID: "trigger:" + watch.ID, Type: wire.CommandMessage,
+		Message: &wire.MessageCommandPayload{Text: watch.OnFire, RequestContext: triggerOrigin(watch)}}
+	payload, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.catalog.FireTrigger(ctx, watch.ID, "", payload); err != nil {
+		t.Fatal(err)
+	}
+	steering := sessionlog.SteeringCommandForRequest(wire.InputRequest{Command: command}, caller.TurnID)
+	if _, err := sessionlog.AppendAcceptedInput(ctx, h.items, caller.SessionID, steering); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.resolveSessionToolCaller(ctx, caller.SessionID, caller.Generation, caller.TurnID); err == nil {
+		t.Fatal("unclaimed watch accepted as steering")
+	}
+	if err := h.catalog.ClaimQueuedInput(ctx, caller.SessionID, command.ID, 1, command.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.resolveSessionToolCaller(ctx, caller.SessionID, caller.Generation, caller.TurnID); err != nil {
+		t.Fatalf("claimed watch rejected: %v", err)
+	}
+}
+
+func TestTriggerCallbackDeliveryWithFixedAuthority(t *testing.T) {
 	for _, text := range []string{"", "评测结束：82/100，报告位于 artifacts/results.json"} {
 		for _, mode := range []string{"queue", "steer"} {
 			for _, active := range []bool{false, true} {
@@ -300,6 +334,16 @@ func testCallbackDelivery(t *testing.T, callbackText, mode string, active bool) 
 	if w.Code != 202 {
 		t.Fatalf("fire: %d %s", w.Code, w.Body.String())
 	}
+	sendNow := func(revision int64) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest("POST", "/sessions/"+caller.SessionID+"/queue/trigger:"+id+"/send",
+			strings.NewReader(fmt.Sprintf(`{"revision":%d}`, revision))))
+		return w
+	}
+	if err := worker.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var sent chan *httptest.ResponseRecorder
 	if active && mode == "queue" {
 		// Synchronously run the same dispatcher: an active turn must leave this
 		// callback editable and unclaimed, without writing to the worker socket.
@@ -307,21 +351,48 @@ func testCallbackDelivery(t *testing.T, callbackText, mode string, active bool) 
 		if err := h.dispatchQueuedInputs(caller.SessionID, false, false); err != nil {
 			t.Fatal(err)
 		}
-		row, err := h.catalog.QueuedInputByID(ctx, caller.SessionID, "trigger:"+id)
-		if err != nil || row == nil || row.State != "queued" || row.BatchID != "" {
-			t.Fatalf("queue steered: %+v %v", row, err)
+		queuedRevision := func() int64 {
+			t.Helper()
+			row, err := h.catalog.QueuedInputByID(ctx, caller.SessionID, "trigger:"+id)
+			if err != nil || row == nil || row.State != "queued" || row.BatchID != "" {
+				t.Fatalf("expected unclaimed notification: %+v %v", row, err)
+			}
+			return row.Revision
 		}
-		return
-	}
-	if err := worker.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+		approval := &session.DisplayApproval{ID: "approval", TurnID: caller.TurnID}
+		if _, err := h.store.AppendDisplayItem(ctx, caller.SessionID, session.DisplayItem{Type: session.DisplayItemApprovalRequest, Approval: approval}); err != nil {
+			t.Fatal(err)
+		}
+		if response := sendNow(queuedRevision()); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "pending approval") {
+			t.Fatalf("send while blocked: %d %s", response.Code, response.Body.String())
+		}
+		if _, err := h.store.AppendDisplayItem(ctx, caller.SessionID, session.DisplayItem{Type: session.DisplayItemApprovalDecision, Approval: approval}); err != nil {
+			t.Fatal(err)
+		}
+		// A worker can still reject steering after the daemon's checks.
+		sent = make(chan *httptest.ResponseRecorder, 1)
+		send := func(revision int64) { sent <- sendNow(revision) }
+		go send(queuedRevision())
+		var attempt wire.Message
+		if err := worker.ReadJSON(&attempt); err != nil || attempt.InputRequest == nil || attempt.InputRequest.StartOnly {
+			t.Fatalf("expected steering attempt: %+v %v", attempt.InputRequest, err)
+		}
+		if err := worker.WriteJSON(wire.Message{Type: wire.MessageInputResult, InputResult: &wire.InputResult{
+			RequestID: attempt.InputRequest.RequestID, ErrorCode: "active_turn", Error: "compacting",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if response := <-sent; response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "compacting") {
+			t.Fatalf("worker rejection: %d %s", response.Code, response.Body.String())
+		}
+		go send(queuedRevision())
 	}
 	var input wire.Message
 	if err := worker.ReadJSON(&input); err != nil {
 		t.Fatal(err)
 	}
-	if input.InputRequest == nil || input.InputRequest.StartOnly != (mode == "queue") || !input.InputRequest.RequirePromptRevision || input.InputRequest.RequiredPromptRevision != caller.Stored.PromptConfig.Revision {
-		t.Fatalf("unsafe admission: %+v", input)
+	if input.InputRequest == nil || input.InputRequest.StartOnly != (mode == "queue" && !active) || !input.InputRequest.RequirePromptRevision || input.InputRequest.RequiredPromptRevision != caller.Stored.PromptConfig.Revision {
+		t.Fatalf("unsafe admission: %+v", input.InputRequest)
 	}
 	command := input.InputRequest.Command
 	if command.ID != "trigger:"+id || command.Message.Text != triggerPrompt("Inspect the finished build", callbackText) || command.Message.RequestContext.Source != "trigger" {
@@ -335,8 +406,25 @@ func testCallbackDelivery(t *testing.T, callbackText, mode string, active bool) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if active {
+		if _, err := h.items.AppendItem(ctx, caller.SessionID, sessionlog.AppliedSteeringItem(accepted, caller.TurnID)); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := h.resolveSessionToolCaller(ctx, caller.SessionID, caller.Generation, caller.TurnID)
+		if err != nil || resolved.Origin != nil {
+			t.Fatalf("applied notification changed user authority: %+v %v", resolved, err)
+		}
+	}
 	if err := worker.WriteJSON(wire.Message{Type: wire.MessageInputResult, InputResult: &wire.InputResult{RequestID: input.InputRequest.RequestID, Command: &accepted}}); err != nil {
 		t.Fatal(err)
+	}
+	if sent != nil {
+		if response := <-sent; response.Code != http.StatusOK {
+			t.Fatalf("send now: %d %s", response.Code, response.Body.String())
+		}
+		if response := sendNow(1); response.Code != http.StatusOK {
+			t.Fatalf("repeat send: %d %s", response.Code, response.Body.String())
+		}
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {

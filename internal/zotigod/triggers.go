@@ -33,6 +33,11 @@ func triggerPolicy(stored *session.Session) string {
 	return toolDigest(string(data))
 }
 
+// Send now can promote a notification, but scheduled runs need their own turn.
+func isQueuedNotification(value workspace.Trigger) bool {
+	return value.DeliveryMode == "queue" && (value.Kind == "callback" || value.Kind == "session_watch")
+}
+
 func triggerOrigin(value workspace.Trigger) *protocol.RequestContext {
 	if value.Kind == "schedule" {
 		return scheduleOrigin(value.ScheduleID, value.Title)

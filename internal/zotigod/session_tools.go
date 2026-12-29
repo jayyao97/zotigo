@@ -92,7 +92,16 @@ func (h *handler) resolveRuntimeToolCaller(ctx context.Context, id, generation, 
 				if err != nil {
 					return caller, err
 				}
-				if trigger.SessionID != id || trigger.State != "fired" || trigger.DeliveryMode != "steer" ||
+				// Send now preserves the registered queue mode. Require the
+				// host's claim as well as the matching receipt for these inputs.
+				steer := trigger.DeliveryMode == "steer"
+				if isQueuedNotification(trigger) {
+					steer, err = h.catalog.IsQueuedBatch(ctx, id, item.ID)
+					if err != nil {
+						return caller, err
+					}
+				}
+				if trigger.SessionID != id || trigger.State != "fired" || !steer ||
 					item.Command.Text != triggerText(trigger) ||
 					!sessionlog.SameRequestContext(item.Command.RequestContext, triggerOrigin(trigger)) {
 					return caller, errors.New("trigger steering has no matching host receipt")
@@ -326,6 +335,23 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 				return errors.New("channel tasks must stay in the authorized workspace")
 			}
 		}
+		if request.Name == "manage_repository" || request.Name == "list_repositories" {
+			if err := requireLocalUserTurn(caller); err != nil {
+				return err
+			}
+			var scope struct {
+				WorkspaceID string `json:"workspace_id"`
+			}
+			if err := json.Unmarshal(request.Arguments, &scope); err != nil {
+				return err
+			}
+			if scope.WorkspaceID != "" {
+				if scope.WorkspaceID == caller.WorkspaceID && spec.Write {
+					return errors.New("cannot modify the Main Agent home workspace")
+				}
+				destination = scope.WorkspaceID
+			}
+		}
 		spaces, release, err := h.lockSessionWorkspaces(ctx, caller.WorkspaceID, destination)
 		if err != nil {
 			return err
@@ -367,6 +393,11 @@ func (h *handler) executeRuntimeTool(ctx context.Context, id, generation string,
 			result, err = h.deleteScheduleTool(ctx, fresh, request)
 		case "update_task":
 			result, err = h.updateMainTask(ctx, fresh, request)
+		case "list_repositories", "manage_repository":
+			if err := requireLocalUserTurn(fresh); err != nil {
+				return err
+			}
+			result, err = h.mainRepositoryTool(ctx, request, spaces[destination])
 		case "create_workspace":
 			if err := requireLocalUserTurn(fresh); err != nil {
 				return err
@@ -982,6 +1013,8 @@ func (h *handler) writeToolSession(ctx context.Context, caller sessionToolCaller
 	if operation.QueueOnRetry {
 		return h.queueDelegatedMessage(ctx, caller, operation, commandID)
 	}
+	releaseWorker := h.workers.holdDispatch(operation.TargetID)
+	defer releaseWorker()
 	if _, err = h.ensureSessionRunningInWorkspace(ctx, operation.TargetID); err != nil {
 		return nil, err
 	}

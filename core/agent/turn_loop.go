@@ -44,6 +44,7 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 				return nil, err
 			}
 			a.startNewTurn(msg.DisplayString(), messageRequestContext(msg))
+			a.imageTurn = providers.NewImageTurn(len(a.conversation.history) - 1)
 		} else {
 			if err := a.conversation.appendMessages(msg); err != nil {
 				a.mu.Unlock()
@@ -171,6 +172,11 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 			}
 			a.mu.Lock()
 			msgs, contextInput, compacted, err := a.buildContext(ctx)
+			if a.imageTurn == nil {
+				a.imageTurn = new(providers.ImageTurn)
+			}
+			imageTurn := a.imageTurn
+			promptCount := len(msgs) - len(a.conversation.history)
 			provider := a.provider
 			model := a.cfg.Model
 			profileName := a.profileName
@@ -220,7 +226,7 @@ func (a *Agent) RunMessage(ctx context.Context, msg protocol.Message) (<-chan pr
 				a.observer.EndGeneration(genCtx, out, usage, gerr)
 			}
 
-			stream, err := provider.StreamChat(genCtx, msgs, toolList)
+			stream, err := provider.StreamChat(providers.WithImageTurn(genCtx, imageTurn, promptCount), msgs, toolList)
 			if err != nil {
 				endGen(observability.GenerationOutput{}, nil, err)
 				if a.tryReactiveRecover(ctx, err, &reactiveRetries, maxReactiveRetries, outCh) {

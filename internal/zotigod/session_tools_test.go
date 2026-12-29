@@ -1,6 +1,7 @@
 package zotigod
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -370,6 +371,66 @@ func TestSessionToolsCreateRecoversSameSessionAndConflictingCall(t *testing.T) {
 	}
 }
 
+type admissionProbe struct {
+	sessionlog.StoredItemSource
+	beforeRead func(string)
+}
+
+func (p admissionProbe) LoadItems(ctx context.Context, id string) ([]session.DisplayItem, bool, error) {
+	p.beforeRead(id)
+	return p.StoredItemSource.LoadItems(ctx, id)
+}
+
+func TestSessionToolsTimedOutDispatchReconcilesLateReceipt(t *testing.T) {
+	h, caller := newSessionToolFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	target := newSession(caller.Stored.WorkingDirectory, caller.Stored.ProfileName)
+	target.State = SessionStateRunning
+	if err := h.persistSession(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.catalog.AssignSession(ctx, target.ID, caller.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	h.registry.Add(target)
+	worker := newWorkerConnection(target.ID, "target-generation", nil, h.workers)
+	h.workers.workers[target.ID] = worker
+
+	raw, _ := json.Marshal(map[string]string{"session_id": target.ID, "text": "late receipt"})
+	req := wire.RuntimeToolRequest{Namespace: "zotigo", Name: "send_session_message", TurnID: caller.TurnID, CallID: "timeout", Arguments: raw}
+	submit := func(ctx context.Context, want string) {
+		t.Helper()
+		out, err := h.executeRuntimeTool(ctx, caller.SessionID, "generation", req)
+		if err != nil || !strings.Contains(out, want) {
+			t.Fatalf("want %s, got %s, %v", want, out, err)
+		}
+	}
+	submit(ctx, "outcome_unknown")
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("expected timeout")
+	}
+	var input *wire.InputRequest
+	select {
+	case msg := <-worker.sendCh:
+		input = msg.InputRequest
+	default:
+		t.Fatal("request never sent")
+	}
+	submit(t.Context(), "outcome_unknown")
+	accepted, err := sessionlog.AppendAcceptedInput(t.Context(), h.items, target.ID, input.Command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.resolveInput(wire.InputResult{RequestID: input.RequestID, Command: &accepted})
+	submit(t.Context(), `"status":"accepted"`)
+	select {
+	case <-worker.sendCh:
+		t.Fatal("duplicate request")
+	default:
+	}
+}
+
 func TestSessionToolsSendDurableAdmissionAndRetry(t *testing.T) {
 	h, caller := newSessionToolFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -385,6 +446,19 @@ func TestSessionToolsSendDurableAdmissionAndRetry(t *testing.T) {
 	h.registry.Add(target)
 	worker := newWorkerConnection(target.ID, "target-generation", nil, h.workers)
 	h.workers.workers[target.ID] = worker
+	// Reproduce a worker reporting idle during the final policy check.
+	path := filepath.Join(h.sessionStoreRoot(), "runtime-tool-operations", toolDigest(caller.SessionID, caller.TurnID), toolDigest("call-send")+".json")
+	probed := false
+	h.items = admissionProbe{h.items.(sessionlog.StoredItemSource), func(id string) {
+		if id != target.ID || probed {
+			return
+		}
+		data, _ := os.ReadFile(path)
+		if bytes.Contains(data, []byte(`"dispatch_started":true`)) {
+			probed = true
+			h.workers.CloseWhenIdle(id, worker.generation, wire.Idle{}, 0)
+		}
+	}}
 	workerDone := make(chan error, 1)
 	go func() {
 		select {
@@ -413,6 +487,9 @@ func TestSessionToolsSendDurableAdmissionAndRetry(t *testing.T) {
 	}
 	if err := <-workerDone; err != nil {
 		t.Fatal(err)
+	}
+	if !probed || !strings.Contains(first, `"status":"accepted"`) {
+		t.Fatalf("idle admission: %s", first)
 	}
 	// A retry with the new spelling must find the old durable receipt.
 	request.Name = "send_session_message"
@@ -536,6 +613,20 @@ func checkBusyDelegation(t *testing.T, h *handler, caller, destination sessionTo
 		t.Fatal(err)
 	}
 	received := make(chan wire.InputRequest, 1)
+	// A queued dispatch must also survive idle reclamation during reauthorization.
+	// The asynchronous wakeup from the initial send also reads h.items.
+	unlockQueue := h.queueOps.lock(target.ID)
+	probed := false
+	h.items = admissionProbe{h.items.(sessionlog.StoredItemSource), func(id string) {
+		if probed || id != target.ID {
+			return
+		}
+		current, err := h.catalog.QueuedInputByID(ctx, id, rows[0].ID)
+		if err == nil && current != nil && current.BatchID != "" {
+			probed = h.workers.CloseWhenIdle(id, worker.generation, wire.Idle{}, 0)
+		}
+	}}
+	unlockQueue()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -550,6 +641,9 @@ func checkBusyDelegation(t *testing.T, h *handler, caller, destination sessionTo
 	}()
 	if err := h.dispatchQueuedInputs(target.ID, true, false); err != nil {
 		t.Fatal(err)
+	}
+	if !probed {
+		t.Fatal("missed queued admission")
 	}
 	select {
 	case input := <-received:
@@ -959,5 +1053,29 @@ func TestToolRuntimeAndWorkspaceSelection(t *testing.T) {
 		if err := h.selectToolRuntime(ctx, &created, input, ws.RootPath); err == nil {
 			t.Fatalf("invalid input accepted %+v", input)
 		}
+	}
+}
+
+func TestDispatchHoldsSurviveColdStartAndResumeReclaim(t *testing.T) {
+	registry := newWorkerRegistry()
+	id := "cold"
+	first := registry.holdDispatch(id)
+	worker := newWorkerConnection(id, "gen", nil, registry)
+	registry.workers[id] = worker
+	second := registry.holdDispatch(id)
+	if !registry.CloseWhenIdle(id, "gen", wire.Idle{}, time.Millisecond) {
+		t.Fatal("not registered")
+	}
+	first()
+	select {
+	case <-worker.doneCh:
+		t.Fatal("reclaimed during second admission")
+	case <-time.After(20 * time.Millisecond):
+	}
+	second()
+	select {
+	case <-worker.doneCh:
+	case <-time.After(time.Second):
+		t.Fatal("idle worker leaked after aborted admission")
 	}
 }

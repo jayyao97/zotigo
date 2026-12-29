@@ -15,6 +15,9 @@ func maintainConversationIndex(ctx context.Context, store *session.FileStore, lo
 		if err := store.RebuildDisplayIndex(ctx); err != nil && ctx.Err() == nil && logger != nil {
 			logger.Printf("Conversation index maintenance: %v", err)
 		}
+		if err := store.RefreshMessageSearch(ctx); err != nil && ctx.Err() == nil && logger != nil {
+			logger.Printf("Message search maintenance: %v", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

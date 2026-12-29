@@ -23,16 +23,18 @@ type mainSettings struct {
 	ContextCodex    *codexSettingsRequest `json:"context_codex,omitempty"`
 	ReviewCodex     *codexSettingsRequest `json:"review_codex,omitempty"`
 
-	ContextEnabled bool      `json:"context_enabled"`
-	ContextProfile string    `json:"context_profile"`
-	ContextSince   time.Time `json:"context_since"`
-	InboxEnabled   bool      `json:"inbox_enabled"`
-	InboxSince     time.Time `json:"inbox_since,omitzero"`
-	Enabled        bool      `json:"enabled"`
-	ReviewEnabled  bool      `json:"review_enabled"`
-	InitialProfile string    `json:"initial_profile"`
-	ReviewProfile  string    `json:"review_profile"`
-	ReviewSince    time.Time `json:"review_since"`
+	TrackingEnabled bool      `json:"tracking_enabled"`
+	TrackingSince   time.Time `json:"tracking_since,omitzero"`
+	ContextEnabled  bool      `json:"context_enabled"`
+	ContextProfile  string    `json:"context_profile"`
+	ContextSince    time.Time `json:"context_since"`
+	InboxEnabled    bool      `json:"inbox_enabled"`
+	InboxSince      time.Time `json:"inbox_since,omitzero"`
+	Enabled         bool      `json:"enabled"`
+	ReviewEnabled   bool      `json:"review_enabled"`
+	InitialProfile  string    `json:"initial_profile"`
+	ReviewProfile   string    `json:"review_profile"`
+	ReviewSince     time.Time `json:"review_since"`
 }
 
 type mainController struct {
@@ -89,6 +91,7 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		ContextCodex    *codexSettingsRequest `json:"context_codex,omitempty"`
 		ReviewCodex     *codexSettingsRequest `json:"review_codex,omitempty"`
 		Switch          *switchRequest        `json:"switch_runtime,omitempty"`
+		TrackingEnabled *bool                 `json:"tracking_enabled"`
 		ContextEnabled  *bool                 `json:"context_enabled"`
 		InboxEnabled    *bool                 `json:"inbox_enabled"`
 		ContextProfile  *string               `json:"context_profile"`
@@ -209,6 +212,19 @@ func (h *handler) handleMainSettings(w http.ResponseWriter, r *http.Request) {
 		if !settings.Enabled {
 			settings.ContextEnabled = false
 			settings.ReviewEnabled = false
+		}
+		if change.TrackingEnabled != nil {
+			if *change.TrackingEnabled && !settings.ContextEnabled {
+				writeAPIError(w, 400, "enable automatic session summaries first")
+				return
+			}
+			settings.TrackingEnabled = *change.TrackingEnabled
+		}
+		if !settings.ContextEnabled {
+			settings.TrackingEnabled = false
+		}
+		if settings.TrackingEnabled && !h.main.settings.TrackingEnabled {
+			settings.TrackingSince = time.Now().UTC()
 		}
 		if change.InboxEnabled != nil {
 			if *change.InboxEnabled && !settings.ContextEnabled {

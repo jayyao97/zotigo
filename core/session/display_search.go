@@ -18,7 +18,9 @@ type DisplaySearchResult struct {
 
 // Store only conversational prose; large tool payloads and reasoning do not
 // belong in the find index. The display log remains the source of truth.
-func displaySearchText(item DisplayItem) string {
+func displaySearchText(item DisplayItem) string { return strings.ToLower(displayBody(item)) }
+
+func displayBody(item DisplayItem) string {
 	if item.ContentKind() != DisplayContentConversation {
 		return ""
 	}
@@ -31,7 +33,7 @@ func displaySearchText(item DisplayItem) string {
 	if len(parts) == 0 && item.Type == DisplayItemSteeringMessage && item.Command != nil {
 		parts = append(parts, item.Command.Text)
 	}
-	return strings.ToLower(strings.Join(parts, "\n"))
+	return strings.Join(parts, "\n")
 }
 
 // SearchDisplayMessages never opens the JSONL log or builds the index on demand.

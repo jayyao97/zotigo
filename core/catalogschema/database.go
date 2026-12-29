@@ -3,16 +3,27 @@ package catalogschema
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gofrs/flock"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
+
+func init() {
+	// SQLite lower only folds ASCII. Match the Go query normalization for
+	// both global search and autocomplete on every catalog connection.
+	sqlite.MustRegisterDeterministicScalarFunction("zotigo_lower", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, _ := args[0].(string)
+		return strings.ToLower(text), nil
+	})
+}
 
 // OpenDatabase configures every connection, including replacements made by
 // database/sql. Catalog and session stores share the file, not a connection.

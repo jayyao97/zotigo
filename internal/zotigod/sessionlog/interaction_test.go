@@ -7,6 +7,14 @@ import (
 	"github.com/jayyao97/zotigo/internal/zotigod/wire"
 )
 
+func TestInteractionItemKeepsEmptyAnswerArrays(t *testing.T) {
+	req := wire.InteractionRequest{Answers: map[string][]string{"skipped": {}, "legacy": nil}}
+	got := InteractionItem(req, true).Interaction.Answers
+	if !reflect.DeepEqual(got, map[string][]string{"skipped": {}, "legacy": {}}) {
+		t.Fatalf("empty answers = %#v", got)
+	}
+}
+
 func TestInteractionDisplayRedactsSecretAnswers(t *testing.T) {
 	req, err := NewUserInputInteraction("session", "turn", "item", wire.InteractionRequester{Agent: "codex"}, []wire.InteractionQuestion{
 		{ID: "visible", Question: "Visible?"},

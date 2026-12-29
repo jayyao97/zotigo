@@ -190,6 +190,16 @@ func itemForAcceptedInput(command wire.Command) zotigosession.DisplayItem {
 	return item
 }
 
+// AppliedSteeringItem keeps the displayed message's origin identical to the
+// accepted command. Both entries are checked when authorizing session tools.
+func AppliedSteeringItem(command wire.Command, turnID string) zotigosession.DisplayItem {
+	item := itemForAcceptedInput(command)
+	item.Type = zotigosession.DisplayItemSteeringMessage
+	item.Turn = &zotigosession.DisplayTurn{ID: turnID}
+	item.Command.TurnID = turnID
+	return item
+}
+
 func MessageImagesFromCommand(images []wire.CommandImageData) []MessageImage {
 	result := make([]MessageImage, 0, len(images))
 	for _, image := range images {

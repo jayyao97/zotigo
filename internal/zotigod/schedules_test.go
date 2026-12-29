@@ -117,6 +117,10 @@ func TestScheduleToolsScopeAndSessionDelivery(t *testing.T) {
 	if _, err := h.validateTriggerInput(ctx, caller.SessionID, command.ID); err != nil {
 		t.Fatalf("receipt does not authorize replay: %v", err)
 	}
+	receipt, err := h.catalog.Trigger(ctx, strings.TrimPrefix(command.ID, "trigger:"))
+	if err != nil || isQueuedNotification(receipt) {
+		t.Fatalf("scheduled run must start its own turn: %+v %v", receipt, err)
+	}
 	if triggers, err := invoke("list_triggers", "triggers", `{"include_history":true}`); err != nil || len(triggers["items"].([]any)) != 0 {
 		t.Fatalf("schedule run listed as notification: %v %v", triggers, err)
 	}
