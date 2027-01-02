@@ -1718,7 +1718,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	}
 	if !s.isCurrentRun(connectionID, generation) {
 		unknownCtx, cancelUnknown := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.store.SetMessageDeliveryUnknown(unknownCtx, message.ID, receipt, "", "connection_replaced_after_progress_open")
+		s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageDeliveryUnknown(unknownCtx, message.ID, receipt, "", "connection_replaced_after_progress_open"))
 		cancelUnknown()
 		_ = s.clearProcessingMarker(message.ID, handle)
 		s.configMu.RUnlock()
@@ -1748,7 +1748,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	current = s.isCurrentRun(connectionID, generation) && !run.revoked
 	run.sendMu.Unlock()
 	if !current {
-		_ = s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "connection_replaced_before_dispatch")
+		s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "connection_replaced_before_dispatch"))
 		_ = s.clearProcessingMarker(message.ID, handle)
 		s.configMu.RUnlock()
 		return nil
@@ -1762,7 +1762,7 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		defer run.deliveries.Done()
 		defer func() { _ = s.clearProcessingMarker(message.ID, handle) }()
 		if !s.isCurrentRun(connectionID, generation) {
-			_ = s.store.SetMessageStatus(context.Background(), message.ID, "failed", "connection_replaced")
+			s.logMessageStatusError(message.ConnectionID, "failed", s.store.SetMessageStatus(context.Background(), message.ID, "failed", "connection_replaced"))
 			return
 		}
 		var deliveryMu sync.Mutex
@@ -1801,24 +1801,24 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 		progressErr := deliveryErr
 		deliveryMu.Unlock()
 		if progressErr != nil {
-			_ = s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "progress_update_failed: "+progressErr.Error())
+			s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "progress_update_failed: "+progressErr.Error()))
 			return
 		}
 		if dispatchErr != nil {
 			failErr := s.failProgress(context.Background(), run, generation, task, in.ChatID, handle, Progress{State: "failed", Text: "Zotigo could not complete this task. Open the bound session for details."})
 			if failErr != nil {
-				_ = s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "failure_progress_update_failed: "+failErr.Error())
+				s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, "", "failure_progress_update_failed: "+failErr.Error()))
 			} else {
-				_ = s.store.SetMessageStatus(context.Background(), message.ID, "failed", dispatchErr.Error())
+				s.logMessageStatusError(message.ConnectionID, "failed", s.store.SetMessageStatus(context.Background(), message.ID, "failed", dispatchErr.Error()))
 			}
 			return
 		}
 		finalMessageID, completeErr := s.completeProgress(context.Background(), run, generation, task, in.ChatID, message.ID, handle, result)
 		if completeErr != nil {
-			_ = s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, finalMessageID, "final_progress_update_failed: "+completeErr.Error())
+			s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageDeliveryUnknown(context.Background(), message.ID, receipt, finalMessageID, "final_progress_update_failed: "+completeErr.Error()))
 			return
 		}
-		_ = s.store.SetMessageProcessed(context.Background(), message.ID, finalMessageID)
+		s.logMessageStatusError(message.ConnectionID, "processed", s.store.SetMessageProcessed(context.Background(), message.ID, finalMessageID))
 	}()
 	select {
 	case <-admissionComplete:
@@ -1826,6 +1826,14 @@ func (s *Service) handleInbound(ctx context.Context, connectionID string, genera
 	}
 	s.configMu.RUnlock()
 	return nil
+}
+
+// Delivery may have succeeded externally. Keep the durable receipt for
+// restart recovery and never replay the external action after a write error.
+func (s *Service) logMessageStatusError(connectionID, status string, err error) {
+	if err != nil && s.logger != nil {
+		s.logger.Printf("channel %s: persist message status %s: %v", connectionID, status, err)
+	}
 }
 
 func (s *Service) clearProcessingMarker(messageID string, handle ProgressHandle) error {
@@ -1969,7 +1977,7 @@ func (s *Service) patchInterrupted(ctx context.Context, messages []Message) {
 		s.mu.Unlock()
 		conversation, conversationErr := s.store.GetConversation(ctx, message.ConversationID)
 		if run == nil || conversationErr != nil {
-			_ = s.store.SetMessageStatus(ctx, message.ID, "delivery_unknown", "restart_progress_not_closed")
+			s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageStatus(ctx, message.ID, "delivery_unknown", "restart_progress_not_closed"))
 			continue
 		}
 		task := Task{ConnectionID: message.ConnectionID, ConversationID: message.ConversationID, SessionID: conversation.SessionID, Origin: TaskOrigin{Sender: message.Sender}}
@@ -1979,9 +1987,9 @@ func (s *Service) patchInterrupted(ctx context.Context, messages []Message) {
 			return handle.Recover(deliveryCtx, message.FinalMessageID != "")
 		})
 		if err != nil {
-			_ = s.store.SetMessageStatus(ctx, message.ID, "delivery_unknown", "restart_progress_update_failed: "+err.Error())
+			s.logMessageStatusError(message.ConnectionID, "delivery_unknown", s.store.SetMessageStatus(ctx, message.ID, "delivery_unknown", "restart_progress_update_failed: "+err.Error()))
 		} else if message.FinalMessageID != "" {
-			_ = s.store.SetMessageStatus(ctx, message.ID, "processed", "")
+			s.logMessageStatusError(message.ConnectionID, "processed", s.store.SetMessageStatus(ctx, message.ID, "processed", ""))
 		}
 		_ = s.clearProcessingMarker(message.ID, handle)
 	}

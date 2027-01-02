@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -3445,5 +3446,83 @@ func waitForRunRevoked(t *testing.T, run *adapterRun) {
 			t.Fatal("reconfiguration did not revoke the old adapter run")
 		case <-tick.C:
 		}
+	}
+}
+
+type statusFailureLog chan string
+
+func (w statusFailureLog) Write(p []byte) (int, error) {
+	if line := string(p); strings.Contains(line, "persist message status processed") {
+		select {
+		case w <- line:
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+func TestFinalStatusWriteFailureKeepsReceiptWithoutRedispatch(t *testing.T) {
+	ctx := t.Context()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	secrets, err := NewSecretStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &fakeAdapter{}
+	logs := make(statusFailureLog, 1)
+	service := NewService(store, secrets, log.New(logs, "", 0), map[string]AdapterFactory{ProviderFeishu: fakeFactory{adapter}})
+	called := make(chan Task, 2)
+	service.SetDispatcher(fakeDispatcher{called: called})
+	secret := "secret"
+	if _, err = service.PutConnection(ctx, "connection-1", ConnectionInput{Provider: ProviderFeishu, Name: "test", AppID: "app", AppSecret: &secret, Enabled: true, AllowChatIDs: []string{"allowed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = service.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	bindTestGroup(t, store, "allowed", "user-1")
+	conversation, err := store.EnsureConversationRoot(ctx, "connection-1", "allowed", "receipt", "", "group", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.PutConversation(ctx, conversation.ID, ConversationInput{SessionID: "session-1", Enabled: true, AllowedSenderIDs: []string{"user-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.db.Exec(`CREATE TRIGGER fail_processed BEFORE UPDATE OF trigger_status ON channel_messages
+ WHEN NEW.trigger_status='processed' BEGIN SELECT RAISE(ABORT,'test status failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	in := InboundMessage{MessageID: "receipt", ChatID: "allowed", ChatType: "group", Sender: Sender{ID: "user-1"}, Text: "private payload", MentionedBot: true, CreatedAt: time.Now()}
+	if err = adapter.callbacks.Inbound(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case line := <-logs:
+		if !strings.Contains(line, "test status failure") || strings.Contains(line, in.Text) {
+			t.Fatalf("unexpected diagnostics: %s", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing status write failure")
+	}
+	if err = adapter.callbacks.Inbound(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if len(called) != 1 {
+		t.Fatalf("dispatched %d times", len(called))
+	}
+	msg, err := store.GetMessageByProviderID(ctx, "connection-1", "receipt")
+	if err != nil || msg.FinalMessageID != "reply-1" || msg.TriggerStatus != "running" {
+		t.Fatalf("lost recovery state: %v %q %q", err, msg.FinalMessageID, msg.TriggerStatus)
+	}
+	list, err := store.ListMessages(ctx, conversation.ID, 10)
+	if err != nil || len(list) != 1 || !reflect.DeepEqual(msg, list[0]) {
+		t.Fatalf("inconsistent single/list receipt: %v", err)
+	}
+	if err = service.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

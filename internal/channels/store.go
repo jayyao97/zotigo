@@ -844,14 +844,6 @@ func (s *Store) SetMessageProcessed(ctx context.Context, id, finalMessageID stri
 	}
 	return nil
 }
-func (s *Store) ListPendingMessages(ctx context.Context) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageColumns+` FROM channel_messages WHERE trigger_status IN ('received','claimed','running') ORDER BY created_at`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	return scanMessages(rows)
-}
 
 // RecoverPendingMessages closes the previous daemon process's inbox states in
 // one transaction before any adapter can accept events for this process.
@@ -897,18 +889,10 @@ func (s *Store) RecoverPendingMessages(ctx context.Context) ([]Message, error) {
 func scanMessages(rows *sql.Rows) ([]Message, error) {
 	var out []Message
 	for rows.Next() {
-		var m Message
-		var mentioned int
-		var projected int64
-		var created string
-		if err := rows.Scan(&m.ID, &m.ConnectionID, &m.ConversationID, &m.ProviderID, &m.ParentProviderID, &m.Sender.ID, &m.Sender.DisplayName, &m.Text, &mentioned, &m.TriggerStatus, &m.StatusDetail, &m.ReplyMessageID, &m.DeliveryMode, &m.ReplyMode, &m.COTID, &m.ProcessingMarkerID, &m.FinalMessageID, &projected, &created); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			return nil, err
 		}
-		m.MentionedBot = mentioned != 0
-		if projected > 0 {
-			m.ProjectedSeq = uint64(projected)
-		}
-		m.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 		out = append(out, m)
 	}
 	return out, rows.Err()
