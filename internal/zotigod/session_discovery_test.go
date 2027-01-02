@@ -142,7 +142,9 @@ func TestSessionDiscoverySQLPagingAndPlan(t *testing.T) {
 func TestSessionDiscoveryDialogueActivity(t *testing.T) {
 	h, caller := newSessionToolFixture(t)
 	ctx := context.Background()
-	start := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	// The fixture already wrote a user message at the current time. Keep it
+	// outside both windows, even after a calendar year rolls over.
+	start := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 	end := start.Add(24 * time.Hour)
 	for _, item := range []session.DisplayItem{
 		{Type: session.DisplayItemUserMessage, CreatedAt: start},
