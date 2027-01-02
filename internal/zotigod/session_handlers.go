@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jayyao97/zotigo/core/agent"
 	"github.com/jayyao97/zotigo/core/config"
@@ -170,7 +171,13 @@ func (h *handler) handleSessions(w http.ResponseWriter, r *http.Request) {
 			organization, err := h.catalog.AssignSession(r.Context(), session.ID, assignedWorkspaceID)
 			if err != nil {
 				if h.store != nil {
-					_ = h.store.Delete(r.Context(), session.ID)
+					// The request may have been cancelled after Put succeeded.
+					cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+					cleanupErr := h.store.Delete(cleanupCtx, session.ID)
+					cancel()
+					if cleanupErr != nil && h.logger != nil {
+						h.logger.Printf("delete unassigned session %s: %v", session.ID, cleanupErr)
+					}
 				}
 				h.writeCatalogError(w, err)
 				return

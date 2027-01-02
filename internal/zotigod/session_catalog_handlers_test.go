@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -487,5 +488,44 @@ func TestIgnoredSuggestedTitleWritesNothing(t *testing.T) {
 	}
 	if _, err := catalog.GetSessionOrganization(context.Background(), session.ID); !errors.Is(err, zotigoworkspace.ErrNotFound) {
 		t.Fatalf("an ignored suggestion created an organization row: %v", err)
+	}
+}
+
+type cancelAfterPutStore struct {
+	zotigosession.Store
+	cancel context.CancelFunc
+	id     string
+}
+
+func (s *cancelAfterPutStore) Put(ctx context.Context, session *zotigosession.Session) error {
+	if err := s.Store.Put(ctx, session); err != nil {
+		return err
+	}
+	s.id = session.ID
+	s.cancel()
+	return nil
+}
+
+func TestCanceledWorkspaceAssignmentCleansUpPersistedSession(t *testing.T) {
+	_, _, catalog, workspace := newCatalogSessionFixture(t)
+	sessionlogtest.WriteProfileConfig(t, workspace.RootPath)
+	store, err := zotigosession.NewFileStore(catalog.RootDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wrapped := &cancelAfterPutStore{Store: store, cancel: cancel}
+	h := newHandler(newSessionRegistry(), sessionlog.StoredItemSource{Store: store}, handlerOptions{store: wrapped, catalog: catalog})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/sessions", strings.NewReader(`{"workspace_id":`+quotedJSON(t, workspace.ID)+`}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if wrapped.id == "" || rec.Code < 400 {
+		t.Fatalf("assignment not interrupted: %d %s", rec.Code, rec.Body.String())
+	}
+	rows, err := store.List(t.Context(), zotigosession.ListFilter{})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("remaining sessions = %d: %v", len(rows), err)
 	}
 }
