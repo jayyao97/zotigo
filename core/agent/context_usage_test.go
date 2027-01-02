@@ -11,6 +11,11 @@ import (
 	"github.com/jayyao97/zotigo/core/protocol"
 )
 
+func (a *Agent) contextTokensLocked() int {
+	tokens, _ := a.compressor.ContextTokens(a.conversation.history, a.contextPromptLocked())
+	return tokens
+}
+
 func calibratedTestAgent() *Agent {
 	a := &Agent{
 		cfg:          config.ProfileConfig{Provider: "anthropic", Model: "test", ContextWindow: 512000},

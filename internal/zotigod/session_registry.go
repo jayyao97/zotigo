@@ -346,10 +346,6 @@ func (r *sessionRegistry) FailWithCode(id string, code string, message string) (
 	})
 }
 
-func (r *sessionRegistry) FailStarting(id string, message string) (Session, error) {
-	return r.FailStartingWithCode(id, "", message)
-}
-
 func (r *sessionRegistry) FailStartingWithCode(id string, code string, message string) (Session, error) {
 	now := time.Now().UTC()
 	return r.transition(id, []SessionState{SessionStateStarting}, func(session *Session) {

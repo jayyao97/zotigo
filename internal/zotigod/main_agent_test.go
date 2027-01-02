@@ -670,7 +670,7 @@ func TestMainAgentReviewFailureKeepsPartialUsage(t *testing.T) {
 	input <- protocol.Event{Type: protocol.EventTypeError, Usage: &protocol.Usage{InputTokens: 17}}
 	close(input)
 	var result workspace.TriggerReview
-	consumeReview(t.Context(), input, &result)
+	consumeReviewLimit(t.Context(), input, &result, 4096)
 	if result.Error != "provider" || result.Retries != 1 || result.Usage.TotalTokens != 17 {
 		t.Fatalf("%+v", result)
 	}

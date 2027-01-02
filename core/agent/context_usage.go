@@ -41,11 +41,6 @@ func (a *Agent) contextPromptFor(system []protocol.Message) protocol.ContextInpu
 	return prompt
 }
 
-func (a *Agent) contextTokensLocked() int {
-	tokens, _ := a.compressor.ContextTokens(a.conversation.history, a.contextPromptLocked())
-	return tokens
-}
-
 // Uses the same calibrated estimate as compression, including assistant output
 // and tool results since the last request. Caller holds a.mu.
 func (a *Agent) contextUsageLocked(input protocol.ContextInput) *protocol.ContextUsage {

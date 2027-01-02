@@ -624,7 +624,7 @@ func TestReviewPartialReset(t *testing.T) {
 	stream <- protocol.NewErrorEvent(fmt.Errorf("read: %w", syscall.ECONNRESET))
 	close(stream)
 	var result workspace.TriggerReview
-	consumeReview(t.Context(), stream, &result)
+	consumeReviewLimit(t.Context(), stream, &result, 4096)
 	if result.Error != "stream_interrupted" || result.Summary != "" {
 		t.Fatal(result)
 	}

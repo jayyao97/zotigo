@@ -798,10 +798,6 @@ func (h *handler) reviewStillAllowed(ctx context.Context, batch []workspace.Trig
 	return true
 }
 
-func consumeReview(ctx context.Context, stream <-chan protocol.Event, result *workspace.TriggerReview) (request protocol.Message) {
-	return consumeReviewLimit(ctx, stream, result, 4096)
-}
-
 func consumeReviewLimit(ctx context.Context, stream <-chan protocol.Event, result *workspace.TriggerReview, limit int) (request protocol.Message) {
 	var text strings.Builder
 	var parts []protocol.ContentPart
