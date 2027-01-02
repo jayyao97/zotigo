@@ -1227,3 +1227,97 @@ func TestSwitchRuntimeRestoresSourceAfterIndexFailure(t *testing.T) {
 		t.Fatalf("lost original session after failed switch: %+v %v", got, err)
 	}
 }
+
+func TestDeleteRollsBackAllCatalogRowsAndCanRetry(t *testing.T) {
+	store, err := NewFileStore(catalogtest.NewRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	if err := store.Put(ctx, &Session{Metadata: Metadata{ID: "retry", CreatedAt: time.Now(), UpdatedAt: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	db := store.index.db
+	if _, err = db.Exec(`INSERT INTO display_items(session_id,sequence,message_at,dialogue,offset,length) VALUES('retry',1,1,1,0,1);
+	INSERT INTO display_index_files(session_id,size,mtime) VALUES('retry',1,1);
+	INSERT INTO session_read_state(session_id) VALUES('retry');
+	CREATE TRIGGER interrupt_delete BEFORE DELETE ON session_read_state BEGIN SELECT RAISE(ABORT,'interrupted'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		var n int
+		err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM sessions WHERE id='retry') +
+			(SELECT COUNT(*) FROM display_items WHERE session_id='retry') +
+			(SELECT COUNT(*) FROM display_index_files WHERE session_id='retry') +
+			(SELECT COUNT(*) FROM session_read_state WHERE session_id='retry')`).Scan(&n)
+		if err != nil || n != want {
+			t.Fatalf("catalog rows = %d, want %d: %v", n, want, err)
+		}
+	}
+	if err = store.Delete(ctx, "retry"); err == nil {
+		t.Fatal("expected interrupted delete")
+	}
+	check(4)
+	if got, err := store.Get(ctx, "retry"); err != nil || got == nil || got.ID != "retry" {
+		t.Fatalf("session not readable after rollback: %v %v", got, err)
+	}
+	if _, err = db.Exec("DROP TRIGGER interrupt_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Delete(ctx, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+}
+
+func TestSessionWritersSerializeAcrossStores(t *testing.T) {
+	root := catalogtest.NewRoot(t)
+	first, err := NewFileStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := NewFileStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	ctx := t.Context()
+	session := &Session{Metadata: Metadata{ID: "shared", CreatedAt: time.Now(), UpdatedAt: time.Now()}}
+	if err := first.Put(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := first.lockSessionWrite(ctx, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer unlock()
+		for _, write := range []func(context.Context) error{
+			func(ctx context.Context) error { return second.Put(ctx, session) },
+			func(ctx context.Context) error { return second.Delete(ctx, session.ID) },
+			func(ctx context.Context) error { return second.UpdateProfile(ctx, session.ID, "new", time.Now()) },
+			func(ctx context.Context) error {
+				return second.UpdateBackendBinding(ctx, session.ID, "zotigo", "", "c", "1")
+			},
+		} {
+			wait, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+			err := write(wait)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("writer bypassed lock: %v", err)
+			}
+		}
+	}()
+	if err := second.Delete(ctx, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Put(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := second.Get(ctx, session.ID); err != nil || got == nil {
+		t.Fatalf("replacement missing: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/gofrs/flock"
 	"github.com/jayyao97/zotigo/core/agent"
 	"github.com/jayyao97/zotigo/core/config"
 )
@@ -109,8 +111,11 @@ func decodeSession(data []byte, sess *Session) error {
 
 // Put stores a session.
 func (s *FileStore) Put(ctx context.Context, sess *Session) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lockSessionWrite(ctx, sess.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	sess.EnsureInitialized()
 
 	path := s.sessionPath(sess.ID)
@@ -206,8 +211,11 @@ func (s *FileStore) UpdateBackendBinding(ctx context.Context, id string, agentNa
 	if id == "" || agentName == "" || conversationID == "" {
 		return fmt.Errorf("invalid backend binding")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lockSessionWrite(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	path := s.sessionPath(id)
 	previousData, exists, err := readOptionalFile(path)
@@ -264,8 +272,11 @@ type metadataUpdatePlan struct {
 }
 
 func (s *FileStore) updateMetadata(ctx context.Context, id string, update func(*Session) metadataUpdatePlan) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lockSessionWrite(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	path := s.sessionPath(id)
 	previousData, previousExists, err := readOptionalFile(path)
@@ -632,13 +643,21 @@ func (s *FileStore) ListDisplayItemsFromOffset(ctx context.Context, id string, o
 
 // Delete removes a session by ID.
 func (s *FileStore) Delete(ctx context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lockSessionWrite(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
-	// Remove session file
+	// Leave the JSON in place until all SQL statements have succeeded.
 	path := s.sessionPath(id)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to delete session file: %w", err)
+	if err := s.index.delete(ctx, id, func() error {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to delete session file: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Remove lock file if exists
@@ -650,13 +669,6 @@ func (s *FileStore) Delete(ctx context.Context, id string) error {
 	if err := os.RemoveAll(s.imageBlobDir(id)); err != nil {
 		return fmt.Errorf("failed to delete session image blobs: %w", err)
 	}
-	if err := s.index.delete(ctx, id); err != nil {
-		return err
-	}
-	if _, err := s.index.db.ExecContext(ctx, `DELETE FROM display_items WHERE session_id=?; DELETE FROM display_index_files WHERE session_id=?; DELETE FROM session_read_state WHERE session_id=?`, id, id, id); err != nil {
-		return err
-	}
-
 	// Keep the legacy registry file updated for compatibility. List uses SQLite.
 	if err := s.removeFromRegistry(id); err != nil {
 		return err
@@ -823,6 +835,29 @@ func (s *FileStore) imageBlobDir(id string) string {
 
 func (s *FileStore) lockPath(id string) string {
 	return filepath.Join(s.rootDir, "sessions", id+".lock")
+}
+
+// Serialize replacement and deletion of a session JSON across store
+// instances. This is separate from the long-lived runtime ownership lock,
+// which the caller may already hold.
+func (s *FileStore) lockSessionWrite(ctx context.Context, id string) (func(), error) {
+	// Keep a bounded set of stable lock files. Never unlink a lock another
+	// process may still have open. The OS releases it even on abnormal exit.
+	bucket := byte(crc32.ChecksumIEEE([]byte(id)))
+	lock := flock.New(filepath.Join(s.rootDir, fmt.Sprintf("session-write-%02x.lock", bucket)))
+	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	locked, err := lock.TryLockContext(lockCtx, 10*time.Millisecond)
+	if err != nil || !locked {
+		_ = lock.Close()
+		return nil, fmt.Errorf("acquire session write lock: %w", errors.Join(err, lockCtx.Err()))
+	}
+	// Avoid blocking unrelated readers while waiting on another process.
+	s.mu.Lock()
+	return func() {
+		s.mu.Unlock()
+		_ = lock.Close()
+	}, nil
 }
 
 func (s *FileStore) lockDisplayLogAppendLocked(ctx context.Context, id string) (func(), error) {

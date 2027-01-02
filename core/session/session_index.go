@@ -92,8 +92,15 @@ func (i *sessionIndex) upsert(ctx context.Context, meta Metadata) error {
 	return nil
 }
 
-func (i *sessionIndex) delete(ctx context.Context, id string) error {
-	tx, err := i.db.BeginTx(ctx, nil)
+func (i *sessionIndex) delete(ctx context.Context, id string, removeFile func() error) error {
+	conn, err := i.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("open session index for deletion: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	// Allow cancellation while waiting and executing SQL, but do not let
+	// database/sql automatically roll back once the file is gone.
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), nil)
 	if err != nil {
 		return fmt.Errorf("delete session index: %w", err)
 	}
@@ -122,8 +129,25 @@ func (i *sessionIndex) delete(ctx context.Context, id string) error {
  SELECT 1 FROM json_each(entries) WHERE json_extract(value,'$.session')=?))`, id, id); err != nil {
 		return fmt.Errorf("remove session inbox report: %w", err)
 	}
+	// Legacy registry reconciliation may drop an index entry without
+	// deleting its display log. Only explicit deletion owns these rows.
+	if removeFile != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM display_items WHERE session_id=?;
+DELETE FROM display_index_files WHERE session_id=?;
+DELETE FROM session_read_state WHERE session_id=?`, id, id, id); err != nil {
+			return fmt.Errorf("delete session display and read state: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete session index: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if removeFile != nil {
+		if err := removeFile(); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit session index delete: %w", err)
@@ -152,7 +176,7 @@ func (i *sessionIndex) deleteExcept(ctx context.Context, keep map[string]struct{
 		return fmt.Errorf("iterate session index ids: %w", err)
 	}
 	for _, id := range remove {
-		if err := i.delete(ctx, id); err != nil {
+		if err := i.delete(ctx, id, nil); err != nil {
 			return err
 		}
 	}
